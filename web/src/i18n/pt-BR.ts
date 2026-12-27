@@ -305,7 +305,7 @@ export const ptBR = {
         tokens: (formatted: string) => `${formatted} tokens`,
         pageNavigation: 'Páginas desta crônica',
         jumpToSection: 'Ir para uma parte da noite',
-        turnHint: 'Clique em uma p\u00e1gina para vir\u00e1-la, arraste-a ou use as teclas \u2190 e \u2192.',
+        turnHint: 'Clique em uma p\u00e1gina para vir\u00e1-la, arraste-a ou use a roda do mouse ou as teclas \u2190 e \u2192.',
         previousPageHint: 'P\u00e1gina anterior (\u2190)',
         nextPageHint: 'Pr\u00f3xima p\u00e1gina (\u2192)',
         previousPage: 'Página anterior',

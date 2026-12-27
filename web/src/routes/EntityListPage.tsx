@@ -393,6 +393,7 @@ export function EntityListPage() {
                         rows={rows}
                         caption={title}
                         rowKey={rowId}
+                        body={type === 'quests' ? (row) => String(row.description ?? '') : undefined}
                         href={(row) =>
                             rowId(row) ? `/guilds/${guildId}/campaigns/${campaignId}/${entityType}/${rowId(row)}` : ''
                         }

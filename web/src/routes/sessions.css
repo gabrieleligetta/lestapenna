@@ -318,7 +318,7 @@
   display: grid;
   align-items: stretch;
   justify-content: center;
-  margin: 0 auto 1.25rem;
+  margin: 1.25rem auto 0;
   gap: var(--space-2);
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
@@ -423,10 +423,10 @@ span.session-shelf__step {
 .session-book-frame {
   /* A page is as tall as it can be without pushing the app past the viewport:
      the reader is a book you turn, not a document you scroll. The subtrahend
-     is the chrome around it — breadcrumb, index link, page counter, footer.
+     is the chrome around it — breadcrumb, way back, page counter, session links, footer.
      Declared here rather than on .session-book because the closing edge is a
      sibling of the book and has to match its height. */
-  --page-height: clamp(16rem, calc(100dvh - 23rem), 42rem);
+  --page-height: clamp(16rem, calc(100dvh - 24.75rem), 42rem);
 
   position: relative;
   display: flex;

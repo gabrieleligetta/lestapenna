@@ -411,7 +411,7 @@ function EntityActions({
  * commit that keeps the app working throughout.
  */
 export function EntityDetailPage() {
-    // The way back is the breadcrumb trail now, so no per-page "← Back" link.
+    // The way back is in <Breadcrumbs>, so no per-page "← Back" link.
     const { guildId = '', campaignId = '', entityType = '', entityId = '' } = useParams();
     const type = entityType as EntityType;
     const base = `/guilds/${guildId}/campaigns/${campaignId}`;

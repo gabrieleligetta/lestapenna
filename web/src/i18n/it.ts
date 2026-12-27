@@ -305,7 +305,7 @@ export const it = {
         tokens: (formatted: string) => `${formatted} token`,
         pageNavigation: 'Pagine di questa cronaca',
         jumpToSection: 'Salta a una parte della serata',
-        turnHint: 'Clicca una pagina per girarla, trascinala, oppure usa i tasti \u2190 e \u2192.',
+        turnHint: 'Clicca una pagina per girarla, trascinala, oppure usa la rotellina o i tasti \u2190 e \u2192.',
         previousPageHint: 'Pagina precedente (\u2190)',
         nextPageHint: 'Pagina successiva (\u2192)',
         previousPage: 'Pagina precedente',

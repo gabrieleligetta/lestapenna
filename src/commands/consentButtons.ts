@@ -3,9 +3,9 @@ import {
 } from 'discord.js';
 import { getGuildLocale, t, type Locale } from '../i18n';
 import { hasDeclaredAdult, recordLegalAcceptance } from '../services/legalAcceptance';
-import { acceptRecording, refuseRecording } from '../services/recordingConsent';
+import { acceptRecording, recordingAnswer, refuseRecording } from '../services/recordingConsent';
 import { CONSENT_NO, CONSENT_YES, consentFingerprint, noticeMessage } from '../services/recordingNotice';
-import { isGuildServed } from '../utils/guildAccess';
+import { guildAccess, isGuildServed } from '../utils/guildAccess';
 
 /**
  * The buttons that write in the register of consents.
@@ -28,13 +28,17 @@ export async function handleConsentButton(interaction: ButtonInteraction): Promi
     const { customId, guildId, user } = interaction;
     if (!guildId || !(customId === ADULT_YES || customId === CONSENT_NO || customId.startsWith(CONSENT_YES))) return;
 
+    // Another instance on the same token answers there.
+    if (guildAccess(guildId) === 'elsewhere') return;
+
     const locale = getGuildLocale(guildId, interaction.locale);
     const answer = (content: string) => interaction.reply({ content, flags: MessageFlags.Ephemeral });
 
     // Withdrawing works anywhere and at any time, whatever else has changed since.
+    // The refusal first: a reply Discord turns down (late, or taken) must not lose it.
     if (customId === CONSENT_NO) {
-        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-        await refuseRecording(guildId, user.id);
+        const refused = refuseRecording(guildId, user.id);
+        await Promise.all([refused, interaction.deferReply({ flags: MessageFlags.Ephemeral })]);
         await interaction.editReply(t(locale, 'recording.refused'));
         return;
     }
@@ -56,9 +60,12 @@ export async function handleConsentButton(interaction: ButtonInteraction): Promi
         return;
     }
 
+    const isNew = recordingAnswer(guildId, user.id) !== 'accepted';
     acceptRecording(guildId, user.id);
     // Loaded here and not above: the dispatcher needs this file, and must not need the voice stack.
     const { hearNowIfPresent } = await import('../services/recorder');
     hearNowIfPresent(guildId, interaction.member as GuildMember);
-    await answer(t(locale, 'recording.accepted'));
+    // In the open, once: the table sees who is being recorded. A «no» stays between them and the bot.
+    if (isNew) await interaction.reply(`${user} ${t(locale, 'recording.accepted')}`);
+    else await answer(t(locale, 'recording.accepted'));
 }

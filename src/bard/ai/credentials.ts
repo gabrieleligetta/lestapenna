@@ -2,6 +2,8 @@ import { config, type AIProvider } from '../../config';
 import { Secret } from '../../services/secretVault';
 import { tenantSecretsRepository } from '../../db/repositories/TenantSecretsRepository';
 import type { AiScope, ResolvedCredentials } from './types';
+import { aiResource, resourceProtection } from '../../services/resourceProtection';
+import { PROVIDER_CREDENTIAL_POLICIES } from './credentialPolicy';
 
 /**
  * Where the key that pays for a call comes from.
@@ -27,14 +29,9 @@ import type { AiScope, ResolvedCredentials } from './types';
  */
 
 /** Name of the credential in the vault, per provider. */
-export const SECRET_KEY_BY_PROVIDER: Record<AIProvider, string | null> = {
-    openai: 'openai.apiKey',
-    gemini: 'gemini.apiKey',
-    anthropic: 'anthropic.apiKey',
-    'ollama-cloud': 'ollamaCloud.apiKey',
-    // Local Ollama has no credentials: the SDK just wants a non-empty string.
-    ollama: null,
-};
+export const SECRET_KEY_BY_PROVIDER = Object.fromEntries(
+    Object.entries(PROVIDER_CREDENTIAL_POLICIES).map(([provider, policy]) => [provider, policy.secretKey]),
+) as Record<AIProvider, string | null>;
 
 /**
  * Resolves the credentials for a provider in the given scope.
@@ -52,12 +49,25 @@ export function resolveCredentials(provider: AIProvider, scope: AiScope): Resolv
         scope,
         secretKey,
         projectId: provider === 'openai' ? config.ai.openAi.projectId || undefined : undefined,
-        baseUrl: provider === 'ollama-cloud' ? config.ai.ollamaCloud.baseUrl : undefined,
+        baseUrl: undefined,
     };
 
-    // Local Ollama: no credential to resolve, it runs on the table's hardware.
+    // Local Ollama runs on the table's own hardware, so there is no Ollama
+    // credential to resolve — but it is now reached *through the companion app*
+    // (`/ollama/v1` on that machine's one address), and the companion app has a
+    // door. The OpenAI-compatible client sends its api key as
+    // `Authorization: Bearer`, so the machine's own auth token is what belongs
+    // there: send the placeholder instead and every call 401s the moment a
+    // table protects its computer.
     if (secretKey === null) {
-        return { ...base, apiKey: new Secret('ollama'), source: 'tenant' };
+        const machineToken = tenantSecretsRepository.getDecrypted({
+            scope: 'guild',
+            scopeId: scope.guildId,
+            secretKey: 'remoteWhisper.authToken',
+        });
+        // The SDK insists on a non-empty string; a table that set no token gets
+        // the placeholder, and the companion app lets it through as before.
+        return { ...base, apiKey: machineToken ?? new Secret('ollama'), source: 'tenant' };
     }
 
     const fromTenant = tenantSecretsRepository.getDecrypted({
@@ -66,7 +76,8 @@ export function resolveCredentials(provider: AIProvider, scope: AiScope): Resolv
         secretKey,
     });
     if (fromTenant) {
-        return { ...base, apiKey: fromTenant, source: 'tenant' };
+        return { ...base, apiKey: fromTenant, source: 'tenant', credentialVersion:
+            tenantSecretsRepository.getMeta({ scope: 'guild', scopeId: scope.guildId, secretKey })?.updatedAt };
     }
 
     return { ...base, apiKey: null, source: 'none' };
@@ -85,9 +96,20 @@ export function flagCredential(
     detail: string,
 ): void {
     if (credentials.source !== 'tenant' || !credentials.secretKey) return;
+    const identity = { scope: 'guild' as const, scopeId: credentials.scope.guildId, secretKey: credentials.secretKey };
+    const meta = tenantSecretsRepository.getMeta(identity);
+    if (credentials.secretKey !== SECRET_KEY_BY_PROVIDER[credentials.provider]
+        || (credentials.credentialVersion !== undefined && meta?.updatedAt !== credentials.credentialVersion)) return;
     tenantSecretsRepository.markVerification(
         { scope: 'guild', scopeId: credentials.scope.guildId, secretKey: credentials.secretKey },
         status,
         detail.slice(0, 500),
+    );
+    resourceProtection.openIncident(
+        credentials.scope.guildId,
+        aiResource(credentials.provider),
+        status,
+        detail,
+        meta?.updatedBy,
     );
 }

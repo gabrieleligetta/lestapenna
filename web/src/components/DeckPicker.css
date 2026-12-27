@@ -1,0 +1,149 @@
+/*
+ * Choosing the printing of a deck: the deck itself on the left, the three
+ * things one can decide about it on the right.
+ *
+ * The preview is a real deck — the same `guild-deck__stack` the shelf of
+ * servers draws — rather than a picture of one, so what is chosen here and what
+ * appears there cannot drift apart.
+ */
+.deck-picker {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: var(--space-5);
+    margin-top: var(--space-4);
+}
+
+.deck-picker__preview {
+    flex: 0 0 9rem;
+    max-width: 9rem;
+}
+
+.deck-picker__controls {
+    display: grid;
+    flex: 1 1 20rem;
+    gap: var(--space-4);
+    min-width: 0;
+}
+
+.deck-picker__group {
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.deck-picker__group legend {
+    padding: 0;
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+}
+
+.deck-picker__options {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+}
+
+/*
+ * One option. The radio is real and merely invisible: this is a group of
+ * mutually exclusive choices, which arrow keys should walk and a screen reader
+ * should announce as such — a row of buttons would be neither.
+ */
+.deck-option {
+    min-height: 2.75rem;
+    min-width: 2.75rem;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-3);
+    background: var(--surface);
+    color: var(--text);
+    font-size: var(--fs-1);
+    cursor: pointer;
+    transition:
+        border-color var(--motion-fast) ease,
+        box-shadow var(--motion-fast) ease;
+}
+
+.deck-option input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+.deck-option:hover {
+    border-color: color-mix(in srgb, var(--spell) 38%, var(--border));
+}
+
+.deck-option:has(input:focus-visible) {
+    outline: 2px solid var(--spell);
+    outline-offset: 2px;
+}
+
+.deck-option:has(input:disabled) {
+    cursor: default;
+    opacity: 0.55;
+}
+
+.deck-option.is-chosen {
+    border-color: var(--spell);
+    box-shadow: 0 0 0 1px var(--spell) inset;
+}
+
+/* A swatch stands on its own: the colour is the label. */
+.deck-option--swatch {
+    padding: 0.28rem;
+}
+
+.deck-swatch {
+    display: block;
+    width: 1.9rem;
+    height: 2.6rem;
+    border: 1px solid color-mix(in srgb, var(--tarot-edge) 62%, var(--border));
+    border-radius: 0.35rem;
+    background: linear-gradient(150deg, var(--tarot-cover), var(--tarot-cover-deep));
+    box-shadow: inset 0 0 0.8rem color-mix(in srgb, var(--shadow-ink) 45%, transparent);
+}
+
+/* The metal, shown as the gilt rule it would print: the colour of the ink is
+   the whole of what is being chosen. */
+.deck-swatch--metal {
+    position: relative;
+    width: 1.6rem;
+}
+
+.deck-swatch--metal::after {
+    content: '';
+    position: absolute;
+    inset: 0.28rem;
+    border: 1px solid var(--tarot-edge);
+    border-radius: var(--radius-1);
+}
+
+/* A back at the size of a thumbnail, for the row of symbols. */
+.deck-option__back {
+    position: relative;
+    display: block;
+    width: 1.9rem;
+    height: 2.6rem;
+    border: 1px solid color-mix(in srgb, var(--tarot-edge) 62%, var(--border));
+    border-radius: 0.35rem;
+    background: linear-gradient(150deg, var(--tarot-cover), var(--tarot-cover-deep));
+    overflow: hidden;
+}
+
+.deck-option__label {
+    white-space: nowrap;
+}

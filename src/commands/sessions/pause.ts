@@ -2,31 +2,27 @@ import { Command, CommandContext } from '../types';
 import { isRecordingPaused, pauseRecording, resumeRecording } from '../../services/recorder';
 import { getActiveSession } from '../../state/sessionState';
 import { t } from '../../i18n';
-import { assertCampaignWrite } from '../utils/campaignWrite';
+import { assertSessionWrite } from '../utils/sessionScope';
 
 export const pauseCommand: Command = {
     name: 'pause',
     category: 'sessione',
     descriptionKey: 'help.cmd.pause',
     aliases: ['pausa', 'riprendi', 'resume'],
+    // Two commands, not one with a hidden mode: what the alias used to decide.
+    slashAliases: ['resume'],
     requiresCampaign: false,
 
     async execute(ctx: CommandContext): Promise<void> {
         const { message } = ctx;
-        const commandName = message.content.slice(1).split(' ')[0].toLowerCase();
-
-        // Interrupting somebody else's recording is not a read-only act, so the
-        // same table membership `$listen` asks for applies here. The check is
-        // conditional on purpose: when no campaign is set there is no table to
-        // belong to, and refusing would leave a running recording that nobody
-        // is allowed to pause.
-        if (ctx.activeCampaign && !await assertCampaignWrite(ctx)) return;
+        const commandName = ctx.commandName;
 
         const sessionId = await getActiveSession(message.guild!.id);
         if (!sessionId) {
             await message.reply(t(ctx.locale, 'session.noActive'));
             return;
         }
+        if (!await assertSessionWrite(ctx, sessionId)) return;
 
         if (commandName === 'pausa' || commandName === 'pause') {
             if (isRecordingPaused(message.guild!.id)) {

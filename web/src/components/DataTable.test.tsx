@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { DataTable, type Column } from './DataTable';
 import { renderWithProviders } from '../test/renderWithProviders';
 import { setViewportWidth } from '../test/media';
@@ -16,8 +17,8 @@ const ROWS: Row[] = [
 ];
 
 const COLUMNS: Array<Column<Row>> = [
-    { key: 'name', label: 'Name', render: (row) => row.name },
-    { key: 'role', label: 'Role', render: (row) => row.role },
+    { key: 'name', label: 'Name', sortKey: 'name', render: (row) => row.name },
+    { key: 'role', label: 'Role', sortKey: 'role', render: (row) => row.role },
 ];
 
 function render(width: number) {
@@ -57,6 +58,31 @@ describe('DataTable', () => {
         // The header becomes a per-card label, so the data stays self-describing.
         expect(screen.getAllByText('Role')).toHaveLength(2);
         expect(screen.getByRole('link', { name: 'Helena' })).toBeInTheDocument();
+    });
+
+    it('keeps sorting available in card mode', async () => {
+        setViewportWidth(375);
+        const onSort = vi.fn();
+        renderWithProviders(
+            <DataTable
+                columns={COLUMNS}
+                rows={ROWS}
+                rowKey={(row) => row.id}
+                sort={{
+                    key: 'name',
+                    direction: 'asc',
+                    onSort,
+                    label: 'Sort by',
+                    ascendingLabel: 'Ascending',
+                    descendingLabel: 'Descending',
+                }}
+            />,
+        );
+
+        await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Sort by' }), 'role');
+        expect(onSort).toHaveBeenCalledWith('role');
+        await userEvent.click(screen.getByRole('button', { name: 'Ascending' }));
+        expect(onSort).toHaveBeenCalledWith('name');
     });
 
     it('disables protected rows and excludes them from select-all', () => {

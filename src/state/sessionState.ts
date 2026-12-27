@@ -6,8 +6,6 @@
  * NOTE: The old "recording counter + global queue pause" has been REMOVED.
  * It paused the audio queue for ALL guilds when ANY guild was recording,
  * which blocked multi-tenancy. The queue now runs continuously.
- * incrementRecordingCount/decrementRecordingCount are kept as no-ops
- * for backward compatibility during migration.
  */
 
 import Redis from 'ioredis';
@@ -46,6 +44,7 @@ const MAX_PENDING_SESSIONS_PER_GUILD = Math.max(
     Number.parseInt(process.env.MAX_PENDING_SESSIONS_PER_GUILD || '2', 10) || 2,
 );
 const disabledRecordingGuilds = new Set<string>();
+const disabledActiveSessions = new Map<string, string>();
 
 // ============================================
 // SESSION MANAGEMENT
@@ -56,6 +55,10 @@ const disabledRecordingGuilds = new Set<string>();
  * Returns undefined if no active session.
  */
 export async function getActiveSession(guildId: string): Promise<string | undefined> {
+    // Without Redis the in-memory map is the only owner record there is: reading
+    // through to a client that never connected would hang, and claiming a
+    // session here while reading it there is how a guild ends up "free" twice.
+    if (process.env.DISABLE_REDIS === 'true') return disabledActiveSessions.get(guildId);
     const value = await redis.get(`${SESSION_KEY_PREFIX}${guildId}`);
     return value || undefined;
 }
@@ -64,6 +67,10 @@ export async function getActiveSession(guildId: string): Promise<string | undefi
  * Set the active session for a guild.
  */
 export async function setActiveSession(guildId: string, sessionId: string): Promise<void> {
+    if (process.env.DISABLE_REDIS === 'true') {
+        disabledActiveSessions.set(guildId, sessionId);
+        return;
+    }
     await redis.set(`${SESSION_KEY_PREFIX}${guildId}`, sessionId);
 }
 
@@ -71,6 +78,10 @@ export async function setActiveSession(guildId: string, sessionId: string): Prom
  * Delete the active session for a guild.
  */
 export async function deleteActiveSession(guildId: string): Promise<void> {
+    if (process.env.DISABLE_REDIS === 'true') {
+        disabledActiveSessions.delete(guildId);
+        return;
+    }
     await redis.del(`${SESSION_KEY_PREFIX}${guildId}`);
 }
 
@@ -78,16 +89,122 @@ export async function deleteActiveSession(guildId: string): Promise<void> {
  * Check if a guild has an active session.
  */
 export async function hasActiveSession(guildId: string): Promise<boolean> {
+    if (process.env.DISABLE_REDIS === 'true') return disabledActiveSessions.has(guildId);
     const exists = await redis.exists(`${SESSION_KEY_PREFIX}${guildId}`);
     return exists === 1;
 }
 
 export interface RecordingAdmission {
     acquired: boolean;
-    reason?: 'recording_capacity' | 'guild_backlog';
+    reason?: 'recording_capacity' | 'guild_backlog' | 'already_active';
     active: number;
     limit: number;
     pendingForGuild: number;
+}
+
+/**
+ * Atomically owns both the per-guild active-session marker and the global
+ * recording slot. The old get-then-set sequence let two simultaneous /listen
+ * commands start two recorders for the same guild.
+ */
+export async function claimRecordingSession(guildId: string, sessionId: string): Promise<RecordingAdmission> {
+    const pendingForGuild = await countPendingSessions(guildId);
+    if (pendingForGuild >= MAX_PENDING_SESSIONS_PER_GUILD) {
+        return {
+            acquired: false,
+            reason: 'guild_backlog',
+            active: await getActiveRecordingCount(),
+            limit: MAX_CONCURRENT_RECORDING_GUILDS,
+            pendingForGuild,
+        };
+    }
+
+    if (process.env.DISABLE_REDIS === 'true') {
+        if (disabledActiveSessions.has(guildId)) {
+            return { acquired: false, reason: 'already_active', active: disabledRecordingGuilds.size, limit: MAX_CONCURRENT_RECORDING_GUILDS, pendingForGuild };
+        }
+        if (disabledRecordingGuilds.size >= MAX_CONCURRENT_RECORDING_GUILDS) {
+            return { acquired: false, reason: 'recording_capacity', active: disabledRecordingGuilds.size, limit: MAX_CONCURRENT_RECORDING_GUILDS, pendingForGuild };
+        }
+        disabledActiveSessions.set(guildId, sessionId);
+        disabledRecordingGuilds.add(guildId);
+        return { acquired: true, active: disabledRecordingGuilds.size, limit: MAX_CONCURRENT_RECORDING_GUILDS, pendingForGuild };
+    }
+
+    const result = await redis.eval(
+        `local sessionKey = KEYS[1]
+         local capacityKey = KEYS[2]
+         local guild = ARGV[1]
+         local session = ARGV[2]
+         local maxGuilds = tonumber(ARGV[3])
+         if redis.call('EXISTS', sessionKey) == 1 then
+           return {2, redis.call('HLEN', capacityKey)}
+         end
+         local active = redis.call('HLEN', capacityKey)
+         if active >= maxGuilds then return {0, active} end
+         redis.call('SET', sessionKey, session)
+         redis.call('HSET', capacityKey, guild, session)
+         return {1, active + 1}`,
+        2,
+        `${SESSION_KEY_PREFIX}${guildId}`,
+        RECORDING_CAPACITY_KEY,
+        guildId,
+        sessionId,
+        MAX_CONCURRENT_RECORDING_GUILDS,
+    ) as [number, number];
+
+    return {
+        acquired: result[0] === 1,
+        reason: result[0] === 2 ? 'already_active' : result[0] === 0 ? 'recording_capacity' : undefined,
+        active: result[1],
+        limit: MAX_CONCURRENT_RECORDING_GUILDS,
+        pendingForGuild,
+    };
+}
+
+/** Releases state only when it is still owned by this exact session. */
+export async function releaseRecordingSession(guildId: string, sessionId: string): Promise<boolean> {
+    if (process.env.DISABLE_REDIS === 'true') {
+        if (disabledActiveSessions.get(guildId) !== sessionId) return false;
+        disabledActiveSessions.delete(guildId);
+        disabledRecordingGuilds.delete(guildId);
+        return true;
+    }
+    const released = await redis.eval(
+        `local sessionKey = KEYS[1]
+         local capacityKey = KEYS[2]
+         local guild = ARGV[1]
+         local session = ARGV[2]
+         if redis.call('GET', sessionKey) ~= session then return 0 end
+         redis.call('DEL', sessionKey)
+         if redis.call('HGET', capacityKey, guild) == session then
+           redis.call('HDEL', capacityKey, guild)
+         end
+         return 1`,
+        2,
+        `${SESSION_KEY_PREFIX}${guildId}`,
+        RECORDING_CAPACITY_KEY,
+        guildId,
+        sessionId,
+    ) as number;
+    return released === 1;
+}
+
+/** Removes a leaked capacity entry only while no active-session owner exists. */
+export async function releaseOrphanedRecordingCapacity(guildId: string): Promise<boolean> {
+    if (process.env.DISABLE_REDIS === 'true') {
+        if (disabledActiveSessions.has(guildId)) return false;
+        return disabledRecordingGuilds.delete(guildId);
+    }
+    const released = await redis.eval(
+        `if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
+         return redis.call('HDEL', KEYS[2], ARGV[1])`,
+        2,
+        `${SESSION_KEY_PREFIX}${guildId}`,
+        RECORDING_CAPACITY_KEY,
+        guildId,
+    ) as number;
+    return released === 1;
 }
 
 async function countPendingSessions(guildId: string): Promise<number> {
@@ -166,27 +283,6 @@ export function getRecordingCapacityLimit(): number {
     return MAX_CONCURRENT_RECORDING_GUILDS;
 }
 
-// ============================================
-// RECORDING COUNTER — NO-OPS (backward compat)
-// ============================================
-// These functions previously paused/resumed the global audio queue.
-// Now they are no-ops: the queue runs continuously, processing jobs
-// from all guilds without blocking.
-
-/**
- * @deprecated No-op. Queue no longer pauses during recording.
- */
-export async function incrementRecordingCount(): Promise<void> {
-    // No-op: queue runs continuously
-}
-
-/**
- * @deprecated No-op. Queue no longer pauses during recording.
- */
-export async function decrementRecordingCount(guildId?: string): Promise<void> {
-    if (guildId) await releaseRecordingCapacity(guildId);
-}
-
 /**
  * Reset recording state and ensure queue is running.
  * Called at boot to clean up after a crash.
@@ -195,6 +291,7 @@ export async function resetRecordingState(): Promise<void> {
     // Clean up old counter key if it exists
     if (process.env.DISABLE_REDIS === 'true') {
         disabledRecordingGuilds.clear();
+        disabledActiveSessions.clear();
     } else {
         await redis.del('lp:recording_count', RECORDING_GUILDS_KEY, RECORDING_CAPACITY_KEY);
     }

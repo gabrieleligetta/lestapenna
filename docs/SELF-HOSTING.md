@@ -9,8 +9,13 @@ nel README.
 
 - Docker e Docker Compose
 - Un bot Discord con il suo token ([portale sviluppatori](https://discord.com/developers/applications))
-- Un bucket S3-compatibile per l'audio — il progetto usa Oracle Cloud Object
-  Storage, ma qualunque endpoint S3 va bene
+- Un bucket S3-compatibile **per ogni tavolo** — non per l'istanza. Da BYOB in
+  poi registrazioni e immagini vanno sullo storage che ogni gilda collega dalla
+  propria pagina impostazioni, e senza non si registra: non c'è bucket di
+  ripiego. Se sei anche l'unico tavolo, ne colleghi uno e basta. Guida per chi
+  non è tecnico: [BYOB-STORAGE.md](BYOB-STORAGE.md)
+- Opzionale, e solo tuo: un bucket per i backup del database
+  (`OCI_DB_BACKUP_BUCKET`) e uno per le segnalazioni
 - **Almeno una chiave** OpenAI o Gemini, *oppure* un computer con Ollama e il
   server di trascrizione
 
@@ -61,6 +66,8 @@ MAX_PENDING_SESSIONS_PER_GUILD=2
 MAX_CONCURRENT_UPLOADS=2
 MIX_CONCURRENCY_LIMIT=1
 AUDIO_WORKER_CONCURRENCY=2
+SESSION_ORCHESTRATION_CONCURRENCY=10
+SESSION_FINALIZATION_CONCURRENCY=1
 SQLITE_BUSY_TIMEOUT_MS=10000
 ```
 
@@ -70,6 +77,29 @@ dimensionato sul profilo tipico osservato di 4–5 parlanti per tavolo.
 La trascrizione avanza un file alla volta per sessione, ma due gilde possono
 trascrivere in parallelo; in questo modo il PC remoto di un tavolo resta stabile
 senza costringere tutti gli altri ad aspettarlo.
+
+Anche i timeout del ciclo registrazione → pubblicazione sono configurabili. I
+default sono `SESSION_AUTO_LEAVE_MS=60000`, `SESSION_HARD_CAP_MS=36000000`,
+`SESSION_SEGMENT_CLOSE_TIMEOUT_MS=60000`,
+`SESSION_FILE_FINALIZE_TIMEOUT_MS=300000`,
+`SESSION_COMPLETION_POLL_MS=10000`,
+`SESSION_FINALIZATION_WAIT_TIMEOUT_MS=86400000` e
+`SESSION_GPU_LEASE_TTL_MS=600000` e `SESSION_MACHINE_WAIT_MS=21600000` — le
+sei ore che una sessione aspetta il PC del tavolo, se e' spento e non si puo'
+accendere da remoto, prima di fermarsi e dirlo. Modificali come gruppo soltanto se il tuo
+storage o il trascrittore hanno latenze note: ridurre il finalize timeout sotto
+il tempo massimo del provider può lasciare una sessione correttamente accodata
+ma non ancora pubblicabile.
+
+### Aggiornare con le code drenate
+
+La finalizzazione tiene un registro dei passi già completati (riassunto, dati,
+RAG, archivio, pubblicazione, email) e riparte dal primo che manca. Il registro
+nasce con la versione che lo introduce: una sessione **già in corso di
+pubblicazione** durante l'aggiornamento non ne ha uno, e riprendendola potrebbe
+ripubblicare il recap su Discord. Aggiorna quando non ci sono sessioni in coda —
+`$sessione` sul tavolo, o la pagina di stato — oppure lascia finire quelle
+aperte prima di riavviare.
 
 Quando il limite è raggiunto il bot rifiuta una nuova registrazione con una
 spiegazione, invece di accettarla rischiando discontinuità. Per nascondere nei
@@ -232,7 +262,7 @@ Due altre variabili di conservazione, entrambe con default sensati:
 | Variabile | Dove | Default | Cosa fa |
 |---|---|---|---|
 | `TRANSCRIPTION_HISTORY_RETENTION_DAYS` | server Whisper | `7` | Da quanti giorni lo storico di tuning conserva le trascrizioni verbatim su disco. `0` disattiva del tutto la scrittura del testo, tenendo solo le metriche. |
-| `RAW_AUDIO_RETENTION_DAYS` | bot | `30` | Dopo quanti giorni l'audio grezzo per-parlante viene cancellato dal bucket, indipendentemente dallo spazio occupato. `0` disattiva il passaggio a tempo e lascia solo quello per pressione di spazio. |
+| `RAW_AUDIO_RETENTION_DAYS` | bot | `30` | **Il default**, per i tavoli che non hanno scelto il proprio. Dopo quanti giorni l'audio grezzo per-parlante viene cancellato dal bucket *della gilda*. `0` disattiva il passaggio a tempo e lascia solo quello per pressione di spazio. Ogni gilda può alzarlo, abbassarlo o spegnere del tutto la pulizia dalla propria pagina impostazioni: vedi [BYOB-STORAGE.md](BYOB-STORAGE.md). |
 
 ## Memoria della campagna
 
@@ -277,6 +307,21 @@ git pull
 docker compose build && docker compose up -d
 ```
 
-Lo schema si applica da sé all'avvio. Le migrazioni non esistono: c'è un
-baseline unico più `SCHEMA_UPGRADES` idempotenti, quindi un aggiornamento non
-può fallire a metà lasciando il database in uno stato intermedio.
+Lo schema si applica da sé all'avvio: le migrazioni versionate partono al boot,
+ognuna dopo uno snapshot in `data/backups/`.
+
+I container girano come utente `node`, non come root. Il servizio `volume-owner`
+di `docker-compose.prod.yml` sistema i proprietari di volumi e cartelle a ogni
+`up`, quindi un'installazione che girava da root non chiede passaggi a mano:
+basta fermare il bot prima dell'`up`, perché niente crei file mentre passano di
+mano.
+
+## Ripristinare il database
+
+`scripts/restore-db.sh` ha due strade. `snapshot` è la prima da provare: la copia
+atomica fatta ogni notte e a ogni avvio passa da SQLite. `litestream` arriva a
+pochi secondi fa, ma controlla l'integrità e rifiuta il risultato se è rotto: un
+processo ucciso a metà commit può lasciare una replica che si ripristina senza
+errori in un file corrotto
+([litestream#1580](https://github.com/benbjohnson/litestream/issues/1580), aperto,
+presente anche nella 0.3). Per questo la replica non sostituisce lo snapshot.

@@ -1,8 +1,16 @@
 import { Fragment } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
-import { useCampaignOverview, useGuild, useSessionDetail } from '../api/hooks';
+import {
+    useCampaignOverview,
+    useEntityDetail,
+    useGuild,
+    useSessionDetail,
+    useTimelineEventDetail,
+} from '../api/hooks';
 import { useT } from '../i18n';
-import type { EntityType } from '../api/types';
+import type { EntityRow, EntityType, EventedEntityType } from '../api/types';
+import { entityDisplayName } from '../routes/entityConfig';
+import { Icon } from './icons';
 
 interface Crumb {
     label: string;
@@ -25,6 +33,18 @@ export function Breadcrumbs() {
     // The reader requests the same key, so React Query deduplicates this and
     // lets the breadcrumb use a human title instead of exposing an opaque id.
     const { data: session } = useSessionDetail(campaignId, sessionId);
+    const hasEntityDetail = Boolean(
+        entityId
+        && entityType !== 'timeline'
+        && entityType !== 'sessions'
+        && entityType in t.entities,
+    );
+    const detailType = (hasEntityDetail ? entityType : 'npcs') as EventedEntityType;
+    const { data: entity } = useEntityDetail<EntityRow>(campaignId, detailType, hasEntityDetail ? entityId : '');
+    const { data: timelineEvent } = useTimelineEventDetail(
+        campaignId,
+        entityType === 'timeline' ? entityId : '',
+    );
 
     const crumbs: Crumb[] = [{ label: t.nav.servers, to: '/guilds' }];
 
@@ -60,14 +80,29 @@ export function Breadcrumbs() {
         });
     }
     if (entityId) {
-        crumbs.push({ label: entityId });
+        const detail = entityType === 'timeline' ? timelineEvent : entity;
+        const label = detail
+            ? entityDisplayName(detail, entityType as EntityType) || entityId
+            : entityId;
+        crumbs.push({ label });
     }
 
     // A single crumb is the page you are already on: nothing to navigate to.
     if (crumbs.length < 2) return null;
 
+    // On a phone the full trail was six wrapped lines of names the scope seal
+    // already carries, pushing the page itself past half the screen. One step
+    // up is the whole of what a trail is used for there.
+    const parent = [...crumbs].reverse().find((crumb) => crumb.to);
+
     return (
         <nav className="breadcrumbs" aria-label={t.nav.breadcrumbs}>
+            {parent && (
+                <Link className="breadcrumbs__up" to={parent.to!}>
+                    <Icon name="arrowLeft" />
+                    <span>{parent.label}</span>
+                </Link>
+            )}
             <ol>
                 {crumbs.map((crumb, i) => {
                     const isLast = i === crumbs.length - 1;

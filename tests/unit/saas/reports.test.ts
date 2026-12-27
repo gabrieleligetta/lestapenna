@@ -28,6 +28,7 @@ import { type WebSessionData } from '../../../src/api/auth/webSession.store';
 import { signIn } from '../../fixtures/signIn';
 import { config } from '../../../src/config';
 import { ReportsService } from '../../../src/api/reports/reports.service';
+import { TEMP_ROOT } from '../../tempRoot';
 
 const REPORTER_ID = 'reports-user';
 
@@ -97,7 +98,7 @@ describe('Reports API (pulsante Segnala)', () => {
 
     afterAll(async () => {
         await app.close();
-        if (config.reportsStorage.localDirectory.includes('lestapenna_test_reports_')) {
+        if (config.reportsStorage.localDirectory.startsWith(TEMP_ROOT)) {
             await fs.rm(config.reportsStorage.localDirectory, { recursive: true, force: true });
         }
     });

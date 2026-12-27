@@ -34,7 +34,7 @@
     border-radius: var(--radius-pill);
     background: var(--surface);
     color: var(--text);
-    box-shadow: 0 0.35rem 1rem rgb(23 16 32 / 0.08);
+    box-shadow: 0 0.35rem 1rem color-mix(in srgb, var(--shadow-ink) 8%, transparent);
     transition:
         border-color var(--motion-fast, 160ms) ease,
         box-shadow var(--motion-fast, 160ms) ease,
@@ -44,7 +44,7 @@
 .campaign-journals__button:hover:not(:disabled) {
     border-color: var(--gold);
     box-shadow:
-        0 0.35rem 1rem rgb(23 16 32 / 0.1),
+        0 0.35rem 1rem color-mix(in srgb, var(--shadow-ink) 10%, transparent),
         0 0 1rem color-mix(in srgb, var(--gold) 32%, transparent);
     transform: translateY(-1px);
 }
@@ -72,7 +72,6 @@
     overflow-x: auto;
     overscroll-behavior-inline: contain;
     scroll-snap-type: inline mandatory;
-    scrollbar-width: none;
     scroll-padding-inline: var(--journal-edge-padding, 0px);
     /* Room for the lift, the glow and the dealing arc, none of which may be
        clipped by the scroll container. */
@@ -82,11 +81,17 @@
     list-style: none;
 }
 
-.campaign-journals__track::-webkit-scrollbar {
-    display: none;
-}
-
+/*
+ * A card's place in the shelf, and the card fills it exactly.
+ *
+ * The filling is not tidiness. This element is what answers for the card being
+ * hovered — it is the only box in here that the lift and the lean do not move —
+ * so any part of it the card does not cover would light a card up from a
+ * pointer that is not on it. A short card in a row sized by a taller one used to
+ * leave such a strip along the foot.
+ */
 .campaign-journals__item {
+    display: flex;
     flex: 0 0 var(--journal-width);
     min-width: 0;
     scroll-snap-align: center;
@@ -95,6 +100,8 @@
 
 .tarot-deal {
     display: block;
+    flex: 1;
+    min-width: 0;
     transform-style: preserve-3d;
     animation: tarot-deal 900ms cubic-bezier(0.24, 0.9, 0.3, 1) var(--deal-delay, 0ms) backwards;
 }
@@ -143,9 +150,9 @@
  * three elements up.
  */
 @keyframes tarot-glint {
-    0%, 52% { opacity: 0; transform: translateX(-46%); }
-    72% { opacity: 0.9; transform: translateX(-6%); }
-    100% { opacity: 0; transform: translateX(34%); }
+    0%, 52% { opacity: 0; background-position: 0% 0; }
+    72% { opacity: 0.9; background-position: 55% 0; }
+    100% { opacity: 0; background-position: 100% 0; }
 }
 
 /*
@@ -181,26 +188,36 @@
     50%, 100% { opacity: 1; }
 }
 
+/* The colours are not here: they are in `tarotBacks.css`, with the decks these
+   cards are dealt from, so a card and the deck it came out of cannot drift
+   apart. */
 .tarot-card {
-    --tarot-ink: #f8ecd0;
-    --tarot-muted: #d8c9aa;
-    --tarot-edge: #cba45d;
-    --tarot-cover: #352146;
-    --tarot-cover-deep: #1b1128;
     position: relative;
     display: block;
+    height: 100%;
     transform-style: preserve-3d;
     color: var(--tarot-ink);
     text-decoration: none;
-    transition: transform var(--motion-base, 180ms) ease;
     animation: tarot-flip 900ms linear var(--deal-delay, 0ms) backwards;
 }
 
-/* Lifted, and leaning towards the pointer — the lean is a tilt of a few
-   degrees, never a turn: a card that goes past its edge is being read, not
-   pointed at. */
-.tarot-card:hover,
-.tarot-card:focus-visible {
+/*
+ * Lifted, and leaning towards the pointer — the lean is a tilt of a few
+ * degrees, never a turn: a card that goes past its edge is being read, not
+ * pointed at.
+ *
+ * **The link does not move; its face does.** Hovering is asked of the place the
+ * card sits in, so a lifted card cannot lose the pointer it is leaning towards —
+ * but moving the link itself only traded a flicker for something worse: the
+ * anchor swung out from under the pointer, and the card lit up while its own
+ * surface was no longer there to be clicked. Only the middle stayed reachable,
+ * because a lean pivots on the centre and displaces the edges most — which is
+ * exactly the medallion-sized hole that was reported. Transforming the face
+ * instead leaves the anchor exactly on its seat: every pixel of the card is the
+ * link, whatever the card is doing.
+ */
+.campaign-journals__item:hover .tarot-card__front,
+.tarot-card:focus-visible .tarot-card__front {
     transform:
         translateY(-0.3rem)
         scale(1.012)
@@ -213,22 +230,24 @@
 }
 
 /*
- * The back of the card: a gilt lattice and a rosette, in the campaign's own
- * colours. Turned a half-turn away from the reader and hidden from behind, so
- * the only moment it is visible is the one where the card is still face down.
+ * The back of the card: the back of the deck this card was dealt from, in that
+ * deck's colours rather than the campaign's. The deck belongs to the server,
+ * the face to the campaign — so the reader who has just chosen a deck sees the
+ * same printed back turn over into a card.
+ *
+ * Turned a half-turn away and hidden from behind, so the only moment it is
+ * visible is the one where the card is still face down.
  */
 .tarot-card__back {
     position: absolute;
     inset: 0;
+    /* Not `overflow: hidden`, for the same reason the front says no to it:
+       clipping groups an element and flattens it into its parent's plane. The
+       motif keeps itself inside the card instead, by being drawn inset. */
     border: 1px solid color-mix(in srgb, var(--tarot-edge) 62%, var(--border));
-    border-radius: 0.9rem;
-    background:
-        radial-gradient(circle at 50% 50%, color-mix(in srgb, var(--tarot-edge) 34%, transparent) 0 2.2rem, transparent 2.25rem),
-        radial-gradient(circle at 50% 50%, transparent 0 2.6rem, color-mix(in srgb, var(--tarot-edge) 26%, transparent) 2.65rem 2.75rem, transparent 2.8rem),
-        repeating-linear-gradient(45deg, color-mix(in srgb, var(--tarot-edge) 20%, transparent) 0 1px, transparent 1px 0.62rem),
-        repeating-linear-gradient(-45deg, color-mix(in srgb, var(--tarot-edge) 20%, transparent) 0 1px, transparent 1px 0.62rem),
-        linear-gradient(150deg, var(--tarot-cover), var(--tarot-cover-deep));
-    box-shadow: inset 0 0 2.4rem rgb(0 0 0 / 0.5);
+    border-radius: var(--radius-4);
+    background: linear-gradient(150deg, var(--tarot-cover), var(--tarot-cover-deep));
+    box-shadow: inset 0 0 2.4rem color-mix(in srgb, var(--shadow-ink) 50%, transparent);
     /* Face down until the card turns; at rest it is simply not there, so it can
        never surface behind a settled card. */
     opacity: 0;
@@ -243,7 +262,7 @@
     position: absolute;
     inset: 0.55rem;
     border: 1px solid color-mix(in srgb, var(--tarot-edge) 45%, transparent);
-    border-radius: 0.55rem;
+    border-radius: var(--radius-2);
 }
 
 .tarot-card__front {
@@ -251,30 +270,33 @@
     display: flex;
     flex-direction: column;
     align-items: center;
+    height: 100%;
     min-height: 27rem;
     padding: 1.35rem 1.5rem 1.1rem;
     border: 1px solid color-mix(in srgb, var(--tarot-edge) 60%, var(--border));
-    border-radius: 0.9rem;
+    border-radius: var(--radius-4);
     background:
-        radial-gradient(circle at 22% 12%, rgb(255 232 172 / 0.12), transparent 26%),
-        radial-gradient(circle at 78% 84%, rgb(255 232 172 / 0.09), transparent 30%),
+        radial-gradient(circle at 22% 12%, color-mix(in srgb, var(--tarot-edge) 12%, transparent), transparent 26%),
+        radial-gradient(circle at 78% 84%, color-mix(in srgb, var(--tarot-edge) 9%, transparent), transparent 30%),
         /* A thin scatter of stars, fixed rather than random: a card is printed
            once, it does not twinkle differently on every render. */
-        radial-gradient(circle at 18% 34%, rgb(255 247 224 / 0.5) 0 0.045rem, transparent 0.05rem),
-        radial-gradient(circle at 63% 21%, rgb(255 247 224 / 0.38) 0 0.04rem, transparent 0.045rem),
-        radial-gradient(circle at 82% 46%, rgb(255 247 224 / 0.44) 0 0.05rem, transparent 0.055rem),
-        radial-gradient(circle at 34% 72%, rgb(255 247 224 / 0.32) 0 0.04rem, transparent 0.045rem),
-        radial-gradient(circle at 71% 88%, rgb(255 247 224 / 0.4) 0 0.045rem, transparent 0.05rem),
+        radial-gradient(circle at 18% 34%, color-mix(in srgb, var(--tarot-ink) 50%, transparent) 0 0.045rem, transparent 0.05rem),
+        radial-gradient(circle at 63% 21%, color-mix(in srgb, var(--tarot-ink) 38%, transparent) 0 0.04rem, transparent 0.045rem),
+        radial-gradient(circle at 82% 46%, color-mix(in srgb, var(--tarot-ink) 44%, transparent) 0 0.05rem, transparent 0.055rem),
+        radial-gradient(circle at 34% 72%, color-mix(in srgb, var(--tarot-ink) 32%, transparent) 0 0.04rem, transparent 0.045rem),
+        radial-gradient(circle at 71% 88%, color-mix(in srgb, var(--tarot-ink) 40%, transparent) 0 0.045rem, transparent 0.05rem),
         linear-gradient(160deg, var(--tarot-cover), var(--tarot-cover-deep));
     box-shadow:
-        inset 0 0 2.4rem rgb(0 0 0 / 0.42),
-        0 0.7rem 1.6rem rgb(23 16 32 / 0.28);
+        inset 0 0 2.4rem color-mix(in srgb, var(--shadow-ink) 42%, transparent),
+        0 0.7rem 1.6rem color-mix(in srgb, var(--shadow-ink) 28%, transparent);
     /* Not `overflow: hidden`: clipping is a grouping property, and a grouped
        element is flattened into its parent's plane — which is where the front
        went on being drawn, mirrored, while the card was still face down. The
        one thing that needed clipping was the sheen, and it clips itself. */
     backface-visibility: hidden;
-    transition: box-shadow var(--motion-base, 180ms) ease;
+    transition:
+        box-shadow var(--motion-base, 180ms) ease,
+        transform var(--motion-base, 180ms) ease;
     animation: tarot-face-up 900ms linear var(--deal-delay, 0ms) backwards;
 }
 
@@ -285,7 +307,7 @@
     z-index: 0;
     inset: 0.55rem;
     border: 1px solid color-mix(in srgb, var(--tarot-edge) 52%, transparent);
-    border-radius: 0.55rem;
+    border-radius: var(--radius-2);
     background:
         linear-gradient(var(--tarot-edge), var(--tarot-edge)) 0 0 / 0.9rem 1px no-repeat,
         linear-gradient(var(--tarot-edge), var(--tarot-edge)) 0 0 / 1px 0.9rem no-repeat,
@@ -299,46 +321,55 @@
     pointer-events: none;
 }
 
-/* The sheen of a varnished card, swept across on hover. */
+/*
+ * The sheen of a varnished card, swept across on hover.
+ *
+ * The band is exactly the face, and what travels is the light inside it — a
+ * background position, not the element. It used to be a box two and a bit cards
+ * wide, clipped back down to the face and then *translated*: a transform applies
+ * after the clip, so the clipped strip of light slid straight off the card and
+ * lay across the shelf next to it. Nothing here can leave the card any more,
+ * because nothing here moves.
+ */
 .tarot-card__front::after {
     content: '';
     position: absolute;
     z-index: 3;
-    inset: -20% -60%;
+    inset: 0;
+    border-radius: var(--radius-4);
     background: linear-gradient(
         105deg,
         transparent 42%,
-        rgb(255 255 255 / 0.12) 48%,
-        rgb(255 255 255 / 0.03) 54%,
+        color-mix(in srgb, var(--tarot-ink) 12%, transparent) 48%,
+        color-mix(in srgb, var(--tarot-ink) 3%, transparent) 54%,
         transparent 60%
     );
+    background-size: 320% 100%;
+    background-position: var(--sheen-position, 50%) 0;
+    background-repeat: no-repeat;
     opacity: 0;
-    transform: translateX(-32%);
-    /* Back to exactly the card's face: the band's own box is 1.4× its height
-       and 2.2× its width, so the overflow is 0.2/1.4 and 0.6/2.2 of it. */
-    clip-path: inset(14.2857% 27.2727% round 0.9rem);
     transition:
         opacity var(--motion-base, 180ms) ease,
-        transform 620ms ease;
+        background-position 620ms ease;
     /* No fill mode: once the deal is over, hover governs this again. */
     animation: tarot-glint 900ms linear var(--deal-delay, 0ms);
     pointer-events: none;
 }
 
-.tarot-card:hover .tarot-card__front::after,
+.campaign-journals__item:hover .tarot-card__front::after,
 .tarot-card:focus-visible .tarot-card__front::after {
     opacity: 1;
-    /* Follows the pointer when there is one; sweeps across on its own for a
-       card reached by keyboard. */
-    transform: translateX(var(--sheen-shift, 32%));
+    /* Follows the pointer when there is one; sits mid-sweep for a card reached
+       by keyboard, which has no pointer to follow. */
+    background-position: var(--sheen-position, 70%) 0;
 }
 
-.tarot-card:hover .tarot-card__front,
+.campaign-journals__item:hover .tarot-card__front,
 .tarot-card:focus-visible .tarot-card__front {
     border-color: var(--tarot-edge);
     box-shadow:
-        inset 0 0 2.4rem rgb(0 0 0 / 0.42),
-        0 1rem 2.2rem rgb(23 16 32 / 0.34),
+        inset 0 0 2.4rem color-mix(in srgb, var(--shadow-ink) 42%, transparent),
+        0 1rem 2.2rem color-mix(in srgb, var(--shadow-ink) 34%, transparent),
         0 0 1.8rem color-mix(in srgb, var(--tarot-edge) 30%, transparent);
 }
 
@@ -368,15 +399,15 @@
     overflow: hidden;
     border: 1px solid color-mix(in srgb, var(--tarot-edge) 70%, transparent);
     border-radius: 50%;
-    background: radial-gradient(circle at 50% 30%, rgb(255 232 172 / 0.14), transparent 68%);
+    background: radial-gradient(circle at 50% 30%, color-mix(in srgb, var(--tarot-edge) 14%, transparent), transparent 68%);
     box-shadow:
         0 0 0 0.32rem color-mix(in srgb, var(--tarot-cover-deep) 76%, transparent),
         0 0 0 0.36rem color-mix(in srgb, var(--tarot-edge) 34%, transparent),
-        0 0.4rem 1.1rem rgb(0 0 0 / 0.35);
+        0 0.4rem 1.1rem color-mix(in srgb, var(--shadow-ink) 35%, transparent);
     transition: box-shadow var(--motion-base, 180ms) ease;
 }
 
-.tarot-card:hover .tarot-card__medallion {
+.campaign-journals__item:hover .tarot-card__medallion {
     box-shadow:
         0 0 0 0.32rem color-mix(in srgb, var(--tarot-cover-deep) 76%, transparent),
         0 0 0 0.36rem color-mix(in srgb, var(--tarot-edge) 62%, transparent),
@@ -428,7 +459,7 @@
     overflow: hidden;
     color: var(--tarot-ink);
     font-family: var(--font-display, Georgia, serif);
-    font-size: clamp(1.35rem, 3.6vw, 1.7rem);
+    font-size: clamp(1.35rem, 3.6vw, 1.8rem);
     font-weight: 700;
     line-height: 1.14;
     text-align: center;
@@ -448,7 +479,7 @@
 .tarot-card__status .badge-success {
     border-color: color-mix(in srgb, var(--tarot-edge) 72%, transparent);
     color: var(--tarot-ink);
-    background: rgb(255 255 255 / 0.07);
+    background: color-mix(in srgb, var(--tarot-ink) 7%, transparent);
 }
 
 .tarot-card__meta {
@@ -472,40 +503,10 @@
 
 .tarot-card__meta-label {
     color: var(--tarot-edge);
-    font-size: 0.68rem;
+    font-size: var(--fs-0);
     font-weight: 700;
     letter-spacing: 0.1em;
     text-transform: uppercase;
-}
-
-.tarot-card--1 {
-    --tarot-cover: #163c48;
-    --tarot-cover-deep: #09242e;
-    --tarot-edge: #83c6bd;
-}
-
-.tarot-card--2 {
-    --tarot-cover: #58302c;
-    --tarot-cover-deep: #2d1717;
-    --tarot-edge: #dfaa70;
-}
-
-.tarot-card--3 {
-    --tarot-cover: #263f2d;
-    --tarot-cover-deep: #122218;
-    --tarot-edge: #9fc47c;
-}
-
-.tarot-card--4 {
-    --tarot-cover: #26345b;
-    --tarot-cover-deep: #121a35;
-    --tarot-edge: #92aee8;
-}
-
-.tarot-card--5 {
-    --tarot-cover: #493543;
-    --tarot-cover-deep: #271824;
-    --tarot-edge: #d2a3be;
 }
 
 /* The campaign being played now keeps a slow halo, so the shelf says which one
@@ -517,15 +518,15 @@
 @keyframes tarot-aura {
     0%, 100% {
         box-shadow:
-            inset 0 0 2.4rem rgb(0 0 0 / 0.42),
-            0 0.7rem 1.6rem rgb(23 16 32 / 0.28),
+            inset 0 0 2.4rem color-mix(in srgb, var(--shadow-ink) 42%, transparent),
+            0 0.7rem 1.6rem color-mix(in srgb, var(--shadow-ink) 28%, transparent),
             0 0 1rem color-mix(in srgb, var(--tarot-edge) 14%, transparent);
     }
 
     50% {
         box-shadow:
-            inset 0 0 2.4rem rgb(0 0 0 / 0.42),
-            0 0.7rem 1.6rem rgb(23 16 32 / 0.28),
+            inset 0 0 2.4rem color-mix(in srgb, var(--shadow-ink) 42%, transparent),
+            0 0.7rem 1.6rem color-mix(in srgb, var(--shadow-ink) 28%, transparent),
             0 0 2.1rem color-mix(in srgb, var(--tarot-edge) 34%, transparent);
     }
 }
@@ -568,8 +569,8 @@
     }
 
     .campaign-journals__button:hover:not(:disabled),
-    .tarot-card:hover,
-    .tarot-card:focus-visible {
+    .campaign-journals__item:hover .tarot-card__front,
+    .tarot-card:focus-visible .tarot-card__front {
         transform: none;
     }
 
@@ -577,8 +578,29 @@
         animation: none;
     }
 
-    .tarot-card:hover .tarot-card__front::after,
+    .campaign-journals__item:hover .tarot-card__front::after,
     .tarot-card:focus-visible .tarot-card__front::after {
         opacity: 0;
     }
+}
+
+/* The mark of a campaign that cannot be played yet: the same red dot the shelf
+   puts on a server that cannot record, in the same corner, so one glance over
+   the hand says which cards are still owed something. Outside the flipping
+   face, so it does not turn with the card. */
+.tarot-card__alert {
+    position: absolute;
+    top: calc(var(--space-2) * -1);
+    right: calc(var(--space-2) * -1);
+    z-index: 3;
+    display: grid;
+    place-items: center;
+    width: 1.6rem;
+    height: 1.6rem;
+    border-radius: 50%;
+    background: var(--danger);
+    color: var(--surface);
+    font-weight: 700;
+    line-height: 1;
+    box-shadow: var(--shadow-sm);
 }

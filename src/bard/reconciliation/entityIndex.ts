@@ -44,6 +44,19 @@ export interface EntityIndex {
     quests: Map<string, IndexedEntity>;
     monsters: Map<string, IndexedEntity>;
     playerCharacters: Set<string>;              // normalized PC names
+    /**
+     * Every alias a person or a confirmed reconciliation wrote down, normalized.
+     *
+     * It exists to be weighed against the PC guard, which matches fuzzily: the NPC `Vierre` carries
+     * the alias `Pier`, the table has a player character called `Piero`, and one edit out of five
+     * characters is a similarity of 0.8 — over the guard's 0.75, so every mention of `Pier` was
+     * being skipped as a player and never reached the roster the Analyst reads.
+     */
+    aliases: Set<string>;
+    /** The same aliases, pointing at what they name. First writer wins on a clash. */
+    aliasOwners: Map<string, IndexedEntity>;
+    /** Whose campaign this index describes: a confirmed alias is written back to it. */
+    campaignId: number;
     // Trigram inverted index for fast fuzzy lookup
     trigramIndex: Map<string, Set<string>>;     // trigram -> entity keys
 }
@@ -133,11 +146,15 @@ export function buildEntityIndex(campaignId: number): EntityIndex {
         quests: new Map(),
         monsters: new Map(),
         playerCharacters: new Set(),
+        aliases: new Set(),
+        aliasOwners: new Map(),
+        campaignId,
         trigramIndex: new Map()
     };
 
-    // 1. Index Player Characters (for exclusion)
-    const characters = getCampaignCharacters(campaignId);
+    // 1. Index Player Characters (for exclusion) — retired ones too: the index
+    // answers «is this name a PC», which death does not change.
+    const characters = getCampaignCharacters(campaignId, { includeRetired: true });
     for (const char of characters) {
         if (char.character_name) {
             index.playerCharacters.add(normalizeForIndex(char.character_name));
@@ -158,8 +175,10 @@ export function buildEntityIndex(campaignId: number): EntityIndex {
             trigrams,
             type: 'npc',
             role: npc.role || undefined,
-            description: npc.description || undefined
+            description: npc.description || undefined,
+            aliases: parseAliases(npc.aliases),
         };
+        registerAliases(index, entity);
 
         index.npcs.set(normalized, entity);
         addToTrigramIndex(index.trigramIndex, trigrams, `npc:${normalized}`);
@@ -188,7 +207,6 @@ export function buildEntityIndex(campaignId: number): EntityIndex {
         addToTrigramIndex(index.trigramIndex, trigrams, `loc:${key}`);
 
         // Also index by micro name alone for partial matching
-        const microNormalized = normalizeForIndex(loc.micro_location);
         addToTrigramIndex(index.trigramIndex, extractTrigrams(loc.micro_location), `loc:${key}`);
     }
 
@@ -205,8 +223,10 @@ export function buildEntityIndex(campaignId: number): EntityIndex {
             normalizedName: normalized,
             trigrams,
             type: 'faction',
-            description: faction.description || undefined
+            description: faction.description || undefined,
+            aliases: parseAliases(faction.aliases),
         };
+        registerAliases(index, entity);
 
         index.factions.set(normalized, entity);
         addToTrigramIndex(index.trigramIndex, trigrams, `faction:${normalized}`);
@@ -227,8 +247,10 @@ export function buildEntityIndex(campaignId: number): EntityIndex {
                 normalizedName: normalized,
                 trigrams,
                 type: 'artifact',
-                description: artifact.description
+                description: artifact.description,
+                aliases: parseAliases(artifact.aliases),
             };
+            registerAliases(index, entity);
 
             index.artifacts.set(normalized, entity);
             addToTrigramIndex(index.trigramIndex, trigrams, `artifact:${normalized}`);
@@ -313,6 +335,20 @@ export function buildEntityIndex(campaignId: number): EntityIndex {
     return index;
 }
 
+/**
+ * Files an entity's aliases in the index: the flat set the player-character guard
+ * consults, and the map that turns a nickname back into the entity that owns it.
+ * First writer wins, so two entities claiming one alias cannot flip between runs.
+ */
+function registerAliases(index: EntityIndex, entity: IndexedEntity) {
+    for (const alias of entity.aliases ?? []) {
+        const normalized = normalizeForIndex(alias);
+        if (!normalized) continue;
+        index.aliases.add(normalized);
+        if (!index.aliasOwners.has(normalized)) index.aliasOwners.set(normalized, entity);
+    }
+}
+
 function addToTrigramIndex(trigramIndex: Map<string, Set<string>>, trigrams: Set<string>, entityKey: string) {
     for (const trigram of trigrams) {
         if (!trigramIndex.has(trigram)) {
@@ -365,6 +401,14 @@ export function localMatch(
             score: 1.0,
             reason: 'exact_match'
         }];
+    }
+
+    // 1b. A registered alias: a person wrote it on the sheet, or a confirmed
+    //     reconciliation wrote it back. Certainty, so it outranks every score below —
+    //     the same precedence `reconcileNpcName` applies at its step 0b.
+    const aliasOwner = index.aliasOwners.get(normalized);
+    if (aliasOwner && aliasOwner.type === type) {
+        return [{ entity: aliasOwner, score: 1.0, reason: 'registered_alias' }];
     }
 
     // 2. For locations, try context-aware matching
@@ -496,11 +540,23 @@ export function localMatch(
 /**
  * Check if a name matches a player character
  */
+/** `"Pierre,Pier"` → the two names, as the dossier column stores them. */
+function parseAliases(raw: unknown): string[] {
+    return typeof raw === 'string' ? raw.split(',').map(a => a.trim()).filter(Boolean) : [];
+}
+
 export function isPlayerCharacter(index: EntityIndex, name: string): boolean {
     const normalized = normalizeForIndex(name);
 
-    // Exact match
+    // Exact match: a player character named exactly this is a player character, whatever else
+    // claims the name.
     if (index.playerCharacters.has(normalized)) return true;
+
+    // An alias someone wrote down beats a fuzzy resemblance to a player's name. `Pier` is on file
+    // as the paladin Vierre; it merely *looks* like the player `Piero`, and certainty outranks
+    // similarity — the same precedence the reconcilers already apply when they check aliases before
+    // scoring anything.
+    if (index.aliases.has(normalized)) return false;
 
     // Fuzzy match for typos
     for (const pcName of index.playerCharacters) {

@@ -26,8 +26,11 @@ interface ManifestoCache {
 const manifestoCache: Record<number, ManifestoCache> = {};
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 ora
 
-function persistentCachePath(campaignId: number): string {
-    return path.join(process.cwd(), 'data', 'manifesto_cache', `campaign_${campaignId}.json`);
+export function persistentCachePath(campaignId: number): string {
+    const cacheDir = process.env.MANIFESTO_CACHE_DIR
+        ? path.resolve(process.env.MANIFESTO_CACHE_DIR)
+        : path.join(process.cwd(), 'data', 'manifesto_cache');
+    return path.join(cacheDir, `campaign_${campaignId}.json`);
 }
 
 function readPersistentCache(campaignId: number, now: number): ManifestoCache | null {
@@ -100,20 +103,9 @@ export function invalidateManifesto(campaignId: number): void {
 }
 
 /**
- * Checks whether a valid cached manifesto exists for the campaign.
- */
-export function hasManifestoCache(campaignId: number): boolean {
-    const cached = manifestoCache[campaignId];
-    if (!cached) return false;
-    return (Date.now() - cached.timestamp) < CACHE_TTL_MS;
-}
-
-/**
  * Generates the manifesto by aggregating the data and calling the AI.
  */
 async function generateWorldManifesto(campaignId: number): Promise<string> {
-    const startTime = Date.now();
-
     try {
         // 1. Data gathering
         const campaign = campaignRepository.getCampaignById(campaignId);
@@ -129,13 +121,13 @@ async function generateWorldManifesto(campaignId: number): Promise<string> {
 
         // Enrich NPCs with ALL the events (not just the last 5)
         const npcsWithEvents = npcs.map((npc: any) => {
-            const events = npcRepository.getNpcHistory(campaignId, npc.name);
+            const events = npcRepository.getNpcHistory(npc.id);
             return { ...npc, events }; // Every event
         });
 
         // Enrich factions with reputation, members and history
         const factionsWithRep = factions.map((f: any) => {
-            const events = factionRepository.getFactionHistory(campaignId, f.name);
+            const events = factionRepository.getFactionHistory(f.id);
             return {
                 ...f,
                 reputation: factionRepository.getFactionReputation(campaignId, f.id),
@@ -157,17 +149,31 @@ async function generateWorldManifesto(campaignId: number): Promise<string> {
         });
 
         // 3. Compressione AI (Archivista)
+        const route = await getMetadataClient();
         const ai = await generateText({
-            route: await getMetadataClient(),
+            route,
             label: 'manifesto',
             system: 'You are an expert D&D campaign archivist. You compile dense, informative operational manifestos.',
             prompt: ARCHIVISTA_PROMPT(campaign.name, contextData),
             temperature: 1,
-            maxTokens: 10000
+            // No maxTokens cap: a low ceiling is exactly what used to cause this call to run out of
+            // room mid-thought and return empty content. numCtx (resolved for every Ollama call in
+            // llm/generate.ts) is the real limit; reasoningEffort below is what keeps thinking
+            // itself bounded instead.
+            //
+            // Compression needs real deliberation (deciding what to keep), so this isn't the fully
+            // disabled 'low' the Scout call uses for pure extraction (hydration.ts) — but left
+            // unset, a heavy-thinking local model can burn the whole output budget on thinking and
+            // return empty content, silently falling through to the raw, unfiltered dump below.
+            ...(route.provider === 'ollama' ? { reasoningEffort: 'medium' as const } : {})
         });
         const manifesto = ai.content || buildFallbackManifesto(contextData);
 
-        console.log(`[Manifesto] ✅ Generato (${manifesto.length} chars, ${ai.usage.input + ai.usage.output} tokens, ${ai.latencyMs}ms)`);
+        if (ai.content) {
+            console.log(`[Manifesto] ✅ Generato (${manifesto.length} chars, ${ai.usage.input + ai.usage.output} tokens, ${ai.latencyMs}ms)`);
+        } else {
+            console.warn(`[Manifesto] ⚠️ Fallback usato: la compressione AI ha restituito contenuto vuoto (${manifesto.length} chars, ${ai.usage.input + ai.usage.output} tokens, ${ai.latencyMs}ms)`);
+        }
         return manifesto;
 
     } catch (error: any) {
@@ -182,17 +188,16 @@ async function generateWorldManifesto(campaignId: number): Promise<string> {
  * NOTE: No artificial limit - it passes ALL the available context
  */
 function buildContextForArchivista(data: any): string {
-    const { campaign, characters, partyFaction, factions, npcs, artifacts, locations, quests } = data;
+    const { characters, partyFaction, factions, npcs, artifacts, locations, quests } = data;
 
     let ctx = '';
 
     // ============================================
-    // PARTY E PG (COMPLETO)
+    // PARTY E PG (ID/nome soltanto: le bio complete arrivano già via castContext,
+    // costruito indipendentemente da questo manifesto — ripeterle qui è puro spreco.
+    // Bastano gli ID per far agganciare le altre sezioni ai PG.)
     // ============================================
     ctx += `\n## PARTY: ${partyFaction?.name || 'Unnamed Group'} [ID: ${partyFaction?.short_id || 'N/A'}]\n`;
-    if (partyFaction?.description) {
-        ctx += `Description: ${partyFaction.description}\n`;
-    }
     ctx += `\n### Party Members:\n`;
     for (const char of characters) {
         ctx += `- **${char.character_name}** [ID: ${char.short_id || 'N/A'}] (${char.race || ''} ${char.class || ''})`;
@@ -200,9 +205,6 @@ function buildContextForArchivista(data: any): string {
             ctx += ` [${char.alignment_ethical || ''} ${char.alignment_moral || ''}]`;
         }
         ctx += `\n`;
-        if (char.description) {
-            ctx += `  Bio: ${char.description}\n`;
-        }
     }
 
     // ============================================
@@ -355,7 +357,9 @@ function buildContextForArchivista(data: any): string {
  * Fallback on an AI error
  */
 function buildFallbackManifesto(contextData: string): string {
-    return `[[CAMPAIGN MANIFESTO - FALLBACK MODE]]\n${contextData.substring(0, 6000)}`;
+    // Whole. This is the path taken when the AI pass failed, so the raw context is all the campaign
+    // has left to describe itself with — halving it made the degraded case worse than it had to be.
+    return `[[CAMPAIGN MANIFESTO - FALLBACK MODE]]\n${contextData}`;
 }
 
 /** Prompt for the AI Archivist */
@@ -369,31 +373,39 @@ ${contextData}
 ## CRITICAL INSTRUCTIONS:
 1. **PRESERVE ALL [ID: xxxxx]** - They are CRITICAL for linking. The Analyst will use these IDs to link events to existing entities. NO ID = entity lost in linking.
 2. **PRIORITIZE** information by narrative relevance (active conflicts, important relationships, current threats).
-3. **COMPRESS** descriptions while keeping the essential facts and the relationships between entities.
-4. **HIGHLIGHT** relationships between entities (who is allied/enemy of whom, who owns what, who controls what).
+3. **ONE LINE PER ENTRY** - name, ID, and the single fact that matters for orientation. Not a paragraph, not a history.
+4. **HIGHLIGHT** relationships between entities (who is allied/enemy of whom, who owns what, who controls what) — in that one line, not as a separate narrative.
 5. **MAXIMUM 5000 characters** of output.
+
+This is an INDEX, not a dossier. The Analyst has its own tools —
+get_npc_dossier, get_entity_history, get_faction_profile,
+search_historical_rag — to pull the full profile, complete event history
+or detailed description of anything it actually needs while working a
+session. Do not try to reconstruct that detail here: every entry below
+exists so the Analyst knows an entity exists and roughly where it stands,
+not to save it a tool call. The party's own player characters are not
+listed here at all — the Analyst already has their full sheets separately.
 
 ## REQUIRED OUTPUT (Structured format):
 
-### 🎭 PARTY AND PROTAGONISTS
-[For each PC: Name [ID], race/class, distinctive trait, recent key events]
-
 ### ⚔️ FACTIONS IN CONFLICT
-[For each relevant faction: Name [ID], main goal, reputation with the party, key members with [ID]]
+[Name [ID] — one line: reputation with the party + current stance]
 
 ### 👥 KEY NPCS
-[Top 15 NPCs by narrative importance: Name [ID], role, status, relationship with the party, significant recent events]
+[Top 15 NPCs by narrative importance — Name [ID] — one line: role + relationship with the party]
 
 ### ✨ SIGNIFICANT ARTIFACTS
-[Name [ID], known effect, current owner, curses if any]
+[Name [ID] — one line: current owner + effect, "cursed" if applicable]
 
 ### 🗺️ RELEVANT GEOGRAPHY
-[Macro-locations and key places with [ID], narrative importance]
+[Name [ID] — one line: why it matters right now]
 
 ### 📜 OPEN NARRATIVE ARCS
-[Active quests with [ID], current state, next logical objective]
+[Quest [ID] — one line: current state + next objective]
 
 ### ⚡ CURRENT TENSIONS AND THREATS
-[Ongoing conflicts, active enemies, imminent dangers]
+[One line per active conflict, enemy or imminent danger]
 
-Write in a DENSE, INFORMATIVE way. The Analyst must quickly understand "who is who", "what is happening" and "what dynamics are in play" by reading this manifesto.`;
+Write DENSE and terse — one line per entry, no exceptions. The Analyst must
+quickly see "who exists", "what's their deal" and "what's in play" by
+scanning this manifesto, then reach for a tool when it needs more.`;

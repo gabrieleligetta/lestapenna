@@ -134,10 +134,10 @@ describe('preventivo di sessione', () => {
             db.prepare('INSERT INTO recordings (session_id, filename, filepath, timestamp) VALUES (?, ?, ?, ?)')
                 .run(sessionId, `${sessionId}-b.flac`, '/b.flac', 60 * 60_000);
             db.prepare(`
-                INSERT INTO ai_usage_log (session_id, guild_id, phase, provider, model,
+                INSERT INTO ai_usage_log (run_id, session_id, guild_id, phase, provider, model,
                     input_tokens, output_tokens, cost_usd, created_at)
-                VALUES (?, ?, 'analyst', 'openai', 'gpt-5.6-terra', ?, ?, 0, ?)
-            `).run(sessionId, GUILD, 600_000, 60_000, Date.now());
+                VALUES (?, ?, ?, 'analyst', 'openai', 'gpt-5.6-terra', ?, ?, 0, ?)
+            `).run(sessionId, sessionId, GUILD, 600_000, 60_000, Date.now());
         }
 
         const estimate = await estimateSessionCost({ guildId: GUILD }, 60);
@@ -155,9 +155,9 @@ describe('preventivo di sessione', () => {
         db.prepare('INSERT INTO recordings (session_id, filename, filepath, timestamp) VALUES (?, ?, ?, ?)')
             .run('sess-unica', 'b.flac', '/b.flac', 60 * 60_000);
         db.prepare(`
-            INSERT INTO ai_usage_log (session_id, guild_id, phase, provider, model,
+            INSERT INTO ai_usage_log (run_id, session_id, guild_id, phase, provider, model,
                 input_tokens, output_tokens, cost_usd, created_at)
-            VALUES ('sess-unica', ?, 'analyst', 'openai', 'gpt-5.6-terra', 999999, 0, 0, ?)
+            VALUES ('sess-unica', 'sess-unica', ?, 'analyst', 'openai', 'gpt-5.6-terra', 999999, 0, 0, ?)
         `).run(GUILD, Date.now());
 
         const estimate = await estimateSessionCost({ guildId: GUILD }, 60);

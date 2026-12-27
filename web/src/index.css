@@ -23,6 +23,10 @@
   --warning: #fab219;
   --success-text: #087508;
   --warning-text: #765000;
+  --on-accent: #ffffff;
+  --on-discord: #ffffff;
+  --shadow-ink: #000000;
+  --ai-cost: var(--gold);
   --shadow-sm: 0 1px 2px rgb(49 35 24 / 0.06), 0 5px 16px rgb(49 35 24 / 0.05);
   --shadow-md: 0 18px 45px rgb(49 35 24 / 0.12), 0 3px 12px rgb(49 35 24 / 0.08);
   --shadow-arcane: 0 0 0 1px rgb(138 100 29 / 0.18), 0 20px 60px var(--glow);
@@ -75,6 +79,12 @@
   /* Height of the support bar. A token because the AI job dock has to sit
      above it, and two hardcoded copies would drift the first time it changes. */
   --support-bar-h: 2.25rem;
+
+  /* Height of the header. The sidebar column sticks underneath it, and the
+     number used to be written there by hand — as 3.5rem, against a header of
+     4rem, which is how the nav ended up sliding across the header's last half
+     centimetre. */
+  --app-header-h: 4rem;
 
   --radius-1: 0.375rem;
   --radius-2: 0.5rem;
@@ -142,20 +152,25 @@
   --warning: #fab219;
   --success-text: #79e879;
   --warning-text: #ffd477;
+  --on-accent: #1b1128;
+  --on-discord: #ffffff;
+  --shadow-ink: #000000;
+  --ai-cost: var(--gold);
 
   --align-neg: #dd6360;
   --align-neutral: #6a6672;
   --align-pos: #4a8ee0;
 
-  /* The dark arms are stepped for the dark surface, not flipped: intensity
-     climbs in lightness away from the centre, so the poles are the pale ends. */
-  --rep-hostile: #f2a9a6;
+  /* Intensity climbs in darkness away from the centre: a pole should read as
+     the strongest mark on the strip, and the neutral tier has to stay clearly
+     visible against the dark surface rather than sink into it. */
+  --rep-hostile: #c23a38;
   --rep-distrustful: #dd6360;
-  --rep-cold: #c23a38;
-  --rep-neutral: #544e5e;
-  --rep-cordial: #2a78d6;
+  --rep-cold: #f2a9a6;
+  --rep-neutral: #b0abb8;
+  --rep-cordial: #9ec5f4;
   --rep-friendly: #4a8ee0;
-  --rep-allied: #9ec5f4;
+  --rep-allied: #2a78d6;
 
   --track: #2c2338;
 
@@ -168,13 +183,53 @@
   box-sizing: border-box;
 }
 
+/* Scrollbars are part of the navigation contract: they reveal overflow and let
+ * a pointer user drag straight to the middle of a long chronicle or drawer. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text-muted) 45%, transparent) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 0.65rem;
+  height: 0.65rem;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-muted) 42%, transparent);
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--text) 55%, transparent);
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
 body {
   margin: 0;
   min-width: 320px;
   min-height: 100svh;
+  /*
+   * The page never scrolls sideways. Down is a reading direction; across is a
+   * layout that did not fit and said so at the reader's expense — the answer is
+   * a breakpoint, not a bar.
+   *
+   * `clip` and not `hidden`: `hidden` would make the body a scroll container,
+   * and every sticky thing in the shell — the header, the nav column, the
+   * support bar — sticks against the viewport. A scroll container between them
+   * and it would take that away. `clip` cuts without scrolling, so the sticky
+   * behaviour is untouched, and a component that really does scroll sideways
+   * (the shelf of campaigns) keeps doing so inside its own box.
+   */
+  overflow-x: clip;
   background:
     radial-gradient(circle at 82% -10%, var(--glow), transparent 32rem),
-    radial-gradient(circle at -10% 78%, rgb(117 215 231 / 0.07), transparent 28rem),
+    radial-gradient(circle at -10% 78%, color-mix(in srgb, var(--aether) 7%, transparent), transparent 28rem),
     var(--bg);
   font-family: var(--font-ui);
   text-rendering: optimizeLegibility;
@@ -205,6 +260,10 @@ input,
 select,
 textarea {
   font: inherit;
+}
+
+input:is([type='checkbox'], [type='radio']) {
+  accent-color: var(--spell);
 }
 
 button,

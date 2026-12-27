@@ -1,30 +1,12 @@
-import {
-    DeleteObjectCommand,
-    GetObjectCommand,
-    ListObjectsV2Command,
-    PutObjectCommand,
-} from '@aws-sdk/client-s3';
 import { promises as fs } from 'fs';
 import type { Dirent } from 'fs';
 import * as path from 'path';
 import { config } from '../config';
-import { getS3Client } from './backup';
+import { operatorObjectStore } from './storageAdapters/s3';
+import { assertObjectKey, localObjectPath } from './storageObjectKey';
 
-const OBJECT_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9/_.-]*$/;
-
-function validateObjectKey(key: string): void {
-    if (!OBJECT_KEY_RE.test(key) || key.includes('..') || key.startsWith('/')) {
-        throw new Error('Invalid report object key');
-    }
-}
-
-function localPathFor(key: string): string {
-    validateObjectKey(key);
-    const root = path.resolve(config.reportsStorage.localDirectory);
-    const target = path.resolve(root, key);
-    if (!target.startsWith(`${root}${path.sep}`)) throw new Error('Report path escapes local storage root');
-    return target;
-}
+const validateObjectKey = (key: string) => assertObjectKey(key, 'report');
+const localPathFor = (key: string) => localObjectPath(key, config.reportsStorage.localDirectory, 'report');
 
 /**
  * Stores user-submitted bug/issue reports as JSON in the same private bucket
@@ -88,17 +70,9 @@ export class ReportsStorage {
         const keys: string[] = [];
         let token: string | undefined;
         do {
-            const res = await getS3Client().send(
-                new ListObjectsV2Command({
-                    Bucket: config.reportsStorage.bucketName!,
-                    Prefix: prefix,
-                    ContinuationToken: token,
-                }),
-            );
-            for (const obj of res.Contents ?? []) {
-                if (obj.Key) keys.push(obj.Key);
-            }
-            token = res.IsTruncated ? res.NextContinuationToken : undefined;
+            const res = await operatorObjectStore(config.reportsStorage.bucketName!).list(prefix, token);
+            keys.push(...res.objects.map(obj => obj.key));
+            token = res.continuationToken;
         } while (token);
         return keys.sort();
     }
@@ -115,12 +89,7 @@ export class ReportsStorage {
                 throw error;
             }
         }
-        const res = await getS3Client().send(
-            new GetObjectCommand({ Bucket: config.reportsStorage.bucketName!, Key: key }),
-        );
-        if (!res.Body) return null;
-        const bytes = await res.Body.transformToByteArray();
-        return Buffer.from(bytes);
+        return operatorObjectStore(config.reportsStorage.bucketName!).getBytes(key);
     }
 
     /** Write a report JSON object with `no-store` (the agent mutates it). */
@@ -135,14 +104,8 @@ export class ReportsStorage {
             await fs.rename(temporary, target);
             return;
         }
-        await getS3Client().send(
-            new PutObjectCommand({
-                Bucket: config.reportsStorage.bucketName!,
-                Key: key,
-                Body: body,
-                ContentType: 'application/json; charset=utf-8',
-                CacheControl: 'no-store',
-            }),
+        await operatorObjectStore(config.reportsStorage.bucketName!).putBytes(
+            key, body, 'application/json; charset=utf-8', 'no-store',
         );
     }
 
@@ -158,14 +121,8 @@ export class ReportsStorage {
             await fs.rename(temporary, target);
             return;
         }
-        await getS3Client().send(
-            new PutObjectCommand({
-                Bucket: config.reportsStorage.bucketName!,
-                Key: key,
-                Body: body,
-                ContentType: 'image/webp',
-                CacheControl: 'private, max-age=31536000, immutable',
-            }),
+        await operatorObjectStore(config.reportsStorage.bucketName!).putBytes(
+            key, body, 'image/webp', 'private, max-age=31536000, immutable',
         );
     }
 
@@ -180,8 +137,6 @@ export class ReportsStorage {
             }
             return;
         }
-        await getS3Client().send(
-            new DeleteObjectCommand({ Bucket: config.reportsStorage.bucketName!, Key: key }),
-        );
+        await operatorObjectStore(config.reportsStorage.bucketName!).remove(key);
     }
 }

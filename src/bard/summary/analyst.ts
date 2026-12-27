@@ -3,7 +3,8 @@
  * (agentic loop with a legacy fallback).
  */
 
-import { getSessionCampaignId, locationRepository, normalizeQuestStatus, normalizeQuestType, QuestStatus } from '../../db';
+import { getSessionCampaignId, normalizeQuestStatus, normalizeQuestType, QuestStatus } from '../../db';
+import { buildCampaignRoster } from './campaignRoster';
 import { getAnalystClient } from '../config';
 import { contextLimitsFor, isAgenticSummaryEnabled } from '../ai/resolver';
 import { scopeForCampaign } from '../ai/scope';
@@ -13,44 +14,23 @@ import { monitor } from '../../monitor';
 import { config } from '../../config';
 import { generateJson } from '../llm/generate';
 import { ANALYST_PROMPT } from '../prompts';
-import { aiOutputDirective, getCampaignLocale } from '../../i18n';
+import { DEFAULT_LOCALE, aiOutputDirective, getCampaignLocale, t, type Locale } from '../../i18n';
 import { runAnalystAgent } from '../agent/summaryAgents';
 import { normalizeMonsterList } from '../monsterContract';
+import { normalizeLocationNames } from '../reconciliation/location';
 import { saveDebugFile } from './debug';
 
-/**
- * Utility: Normalize location names
- */
-export function normalizeLocationNames(macro: string, micro: string): { macro: string; micro: string } {
-    if (micro.startsWith(macro + " - ")) {
-        micro = micro.substring(macro.length + 3);
-    }
-    return { macro, micro };
-}
+type NpcLocation = { name: string; npc_id?: string; location_id?: string; macro?: string; micro?: string };
 
-export function buildAnalystAtlasContext(campaignId: number | null | undefined): string {
-    if (!campaignId) return "";
-
-    const locations = locationRepository.listAllAtlasEntries(campaignId);
-    if (!locations.length) {
-        return `\n## CANONICAL ATLAS (0 places)\nNo places in the atlas. For new places, use the same macro/micro in travel_sequence, location_updates and npc_locations.\n`;
-    }
-
-    const rows = locations.map((loc: any) => {
-        const id = loc.short_id ? `[ID: ${loc.short_id}] ` : "";
-        return `- ${id}${loc.macro_location} - ${loc.micro_location}`;
-    });
-
-    return `\n## CANONICAL ATLAS (${locations.length} places)\nUse this list to pick location_id/macro/micro in npc_locations when the NPC is in an already-known place. Do not invent IDs.\n${rows.join('\n')}\n`;
-}
-
-export function normalizeNpcLocations(value: any): Array<{ name: string; location_id?: string; macro?: string; micro?: string }> {
+/** Rebuilt field by field, so every field the schema asks for is carried here too. */
+export function normalizeNpcLocations(value: any): NpcLocation[] {
     if (!Array.isArray(value)) return [];
 
     return value.map((entry: any) => {
         if (!entry || typeof entry !== 'object') return null;
 
         const name = typeof entry.name === 'string' ? entry.name.trim() : "";
+        const npcId = typeof entry.npc_id === 'string' ? entry.npc_id.replace(/^#/, '').trim() : '';
         const locationId = typeof entry.location_id === 'string'
             ? entry.location_id.replace(/^#/, '').trim()
             : (typeof entry.id === 'string' ? entry.id.replace(/^#/, '').trim() : "");
@@ -62,15 +42,16 @@ export function normalizeNpcLocations(value: any): Array<{ name: string; locatio
         const normalized = macro && micro ? normalizeLocationNames(macro, micro) : { macro, micro };
         return {
             name,
+            ...(npcId ? { npc_id: npcId } : {}),
             ...(locationId ? { location_id: locationId } : {}),
             ...(normalized.macro ? { macro: normalized.macro } : {}),
             ...(normalized.micro ? { micro: normalized.micro } : {})
         };
-    }).filter(Boolean) as Array<{ name: string; location_id?: string; macro?: string; micro?: string }>;
+    }).filter(Boolean) as NpcLocation[];
 }
 
-export function dedupeNpcLocationsLastWins(locations: Array<{ name: string; location_id?: string; macro?: string; micro?: string }>): Array<{ name: string; location_id?: string; macro?: string; micro?: string }> {
-    const byNpc = new Map<string, { name: string; location_id?: string; macro?: string; micro?: string }>();
+export function dedupeNpcLocationsLastWins(locations: NpcLocation[]): NpcLocation[] {
+    const byNpc = new Map<string, NpcLocation>();
 
     for (const loc of locations || []) {
         if (!loc?.name) continue;
@@ -83,13 +64,39 @@ export function dedupeNpcLocationsLastWins(locations: Array<{ name: string; loca
 export function emptyAnalystOutput(): AnalystOutput {
     return {
         loot: [], loot_removed: [], quests: [], monsters: [],
-        npc_dossier_updates: [], location_updates: [], travel_sequence: [], present_npcs: [], npc_locations: [],
+        npc_dossier_updates: [], location_updates: [], travel_sequence: [], scenes: [], present_npcs: [], npc_locations: [],
         log: [], character_growth: [], npc_events: [], world_events: [],
         faction_updates: [], faction_affiliations: [], artifacts: [], artifact_events: []
     };
 }
 
-export function normalizeAnalystOutput(parsed: any): AnalystOutput {
+/** Every fact list in the prompt must be present, even when it is empty. */
+export function hasAnalystOutputShape(value: unknown): value is Record<string, unknown> {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const result = value as Record<string, unknown>;
+    return Object.keys(emptyAnalystOutput()).every(key => Array.isArray(result[key]));
+}
+
+/**
+ * What the model writes when it has nothing to say, in the language it was told
+ * to write in.
+ *
+ * The two literals this replaces were Italian and English, so on a Spanish table
+ * «Sin descripción» went into the database as if it were a description, and from
+ * there into the RAG card and the picture prompt. The English pair stays in the
+ * list whatever the locale: a model told to answer in Spanish still falls back
+ * to «no description» often enough to matter.
+ */
+function placeholderPhrases(locale: Locale): string[] {
+    return [
+        'no notes',
+        'no description',
+        t(locale, 'ingest.noNotes').toLowerCase(),
+        t(locale, 'ingest.noDescription').toLowerCase(),
+    ];
+}
+
+export function normalizeAnalystOutput(parsed: any, campaignLocale: Locale = DEFAULT_LOCALE): AnalystOutput {
     const validStatuses = ['ALIVE', 'DEAD', 'MISSING'] as const;
     const normalizedNpcUpdates = Array.isArray(parsed?.npc_dossier_updates)
         ? parsed.npc_dossier_updates.map((npc: any) => ({
@@ -101,7 +108,8 @@ export function normalizeAnalystOutput(parsed: any): AnalystOutput {
             alignment_moral: npc.alignment_moral,
             alignment_ethical: npc.alignment_ethical
         }))
-            .filter((npc: any) => npc.description && npc.description.length > 5 && !['nessuna nota', 'no notes'].some(p => npc.description.toLowerCase().includes(p)))
+            .filter((npc: any) => npc.description && npc.description.length > 5
+                && !placeholderPhrases(campaignLocale).some(p => npc.description.toLowerCase().includes(p)))
         : [];
 
     const normalizedLocationUpdates = (Array.isArray(parsed?.location_updates) ? parsed.location_updates : []).map((loc: any) => {
@@ -110,7 +118,8 @@ export function normalizeAnalystOutput(parsed: any): AnalystOutput {
             return { ...loc, macro: normalized.macro, micro: normalized.micro };
         }
         return loc;
-    }).filter((loc: any) => loc.description && loc.description.trim().length > 10 && !['nessuna descrizione', 'no description'].some(p => loc.description.toLowerCase().includes(p)));
+    }).filter((loc: any) => loc.description && loc.description.trim().length > 10
+        && !placeholderPhrases(campaignLocale).some(p => loc.description.toLowerCase().includes(p)));
 
     const normalizedTravelSequence = (Array.isArray(parsed?.travel_sequence) ? parsed.travel_sequence : []).map((step: any) => {
         if (step.macro && step.micro) {
@@ -119,6 +128,20 @@ export function normalizeAnalystOutput(parsed: any): AnalystOutput {
         }
         return step;
     });
+
+    /*
+     * The scenes, kept whole.
+     *
+     * No name normalisation here: a heading is prose, not a place, so there is no atlas to
+     * agree with. Only the empty ones go, because an unnamed scene is a boundary with
+     * nothing to show above it.
+     */
+    const normalizedScenes = (Array.isArray(parsed?.scenes) ? parsed.scenes : [])
+        .map((scene: any) => ({
+            atMinute: typeof scene?.atMinute === 'number' ? scene.atMinute : undefined,
+            title: typeof scene?.title === 'string' ? scene.title.trim() : '',
+        }))
+        .filter((scene: any) => scene.title.length > 0);
 
     const normalizedQuests = (Array.isArray(parsed?.quests) ? parsed.quests : []).map((q: any) => {
         if (typeof q === 'string') {
@@ -141,6 +164,7 @@ export function normalizeAnalystOutput(parsed: any): AnalystOutput {
         npc_dossier_updates: normalizedNpcUpdates,
         location_updates: normalizedLocationUpdates,
         travel_sequence: normalizedTravelSequence,
+        scenes: normalizedScenes,
         present_npcs: normalizeStringList(parsed?.present_npcs),
         npc_locations: normalizeNpcLocations(parsed?.npc_locations),
         log: normalizeStringList(parsed?.log),
@@ -155,17 +179,17 @@ export function normalizeAnalystOutput(parsed: any): AnalystOutput {
     };
 }
 
-export async function extractStructuredData(sessionId: string, narrativeText: string, castContext: string, memoryContext: string, partContext?: string, manifesto: string = ""): Promise<{ data: AnalystOutput, tokens: { input: number, output: number, inputChars: number, outputChars: number } }> {
-    console.log(`[Analista] 📊 Estrazione dati strutturati (${narrativeText.length} chars)${partContext ? ` [${partContext}]` : ''}...`);
+export async function extractStructuredData(sessionId: string, narrativeText: string, castContext: string, memoryContext: string, manifesto: string = ""): Promise<{ data: AnalystOutput, tokens: { input: number, output: number, inputChars: number, outputChars: number } }> {
+    console.log(`[Analista] 📊 Estrazione dati strutturati (${narrativeText.length} chars)...`);
 
-    // Inject the part's context when present
-    const effectiveText = partContext ? `[[${partContext}]]\n\n${narrativeText}` : narrativeText;
     const campaignId = getSessionCampaignId(sessionId);
     const strictAgentic = Boolean((config.features as any).enableLocalStructuredPipeline || process.env.AGENTIC_STRICT === 'true');
-    const atlasContext = buildAnalystAtlasContext(campaignId);
+    // The roster supersedes the location-only atlas this used to build: same short-id contract,
+    // extended to NPCs, quests, factions and artifacts, and shared by all three Analyst paths.
+    const roster = buildCampaignRoster(campaignId);
     // The extracted texts (events, descriptions) end up in the DB: campaign language.
     const langDirective = campaignId ? aiOutputDirective(getCampaignLocale(campaignId)) : '';
-    const prompt = ANALYST_PROMPT(castContext, memoryContext, effectiveText, atlasContext) + langDirective;
+    const prompt = ANALYST_PROMPT(castContext, memoryContext, narrativeText, roster.text) + langDirective;
     saveDebugFile(sessionId, 'analyst_prompt.txt', prompt);
 
     const startAI = Date.now();
@@ -178,15 +202,14 @@ export async function extractStructuredData(sessionId: string, narrativeText: st
                 narrativeText,
                 castContext,
                 memoryContext,
-                atlasContext,
-                partContext,
+                roster,
                 manifesto
             });
 
-            saveDebugFile(sessionId, partContext ? `analyst_agent_${partContext.replace(/\s+/g, '_').toLowerCase()}.json` : 'analyst_agent.json', agentResult.debug);
+            saveDebugFile(sessionId, 'analyst_agent.json', agentResult.debug);
 
-            if (agentResult.data && typeof agentResult.data === 'object') {
-                const normalized = normalizeAnalystOutput(agentResult.data);
+            if (hasAnalystOutputShape(agentResult.data)) {
+                const normalized = normalizeAnalystOutput(agentResult.data, getCampaignLocale(campaignId));
                 const hasSignal = normalized.log.length > 0 ||
                     normalized.present_npcs.length > 0 ||
                     normalized.quests.length > 0 ||
@@ -244,21 +267,23 @@ export async function extractStructuredData(sessionId: string, narrativeText: st
         const content = ai.content || "{}";
         saveDebugFile(sessionId, 'analyst_response.txt', content);
         const parsed = ai.parsed;
+        if (!hasAnalystOutputShape(parsed)) {
+            throw new Error('ANALYST_OUTPUT_INVALID: elenchi strutturati assenti o incompleti');
+        }
 
         // 🔍 DEBUG: Check artifacts in parsed JSON
-        console.log(`[Analista] 🔍 DEBUG parsed.artifacts: ${JSON.stringify(parsed?.artifacts?.slice(0, 2) || 'undefined/null')}`);
+        console.log(`[Analista] 🔍 DEBUG parsed.artifacts: ${JSON.stringify((parsed.artifacts as unknown[]).slice(0, 2))}`);
 
         return {
-            data: normalizeAnalystOutput(parsed),
+            data: normalizeAnalystOutput(parsed, campaignId ? getCampaignLocale(campaignId) : DEFAULT_LOCALE),
             tokens: { input: inputTokens, output: outputTokens, inputChars: prompt.length, outputChars: content.length }
         };
 
     } catch (e: any) {
         console.error('[Analista] ❌ Errore estrazione dati:', e.message);
-        monitor.logAIRequestWithCost('analyst', 'openai', 'gpt-4o-mini', 0, 0, 0, Date.now() - startAI, true);
-        return {
-            data: emptyAnalystOutput(),
-            tokens: { input: 0, output: 0, inputChars: 0, outputChars: 0 }
-        };
+        // A missing response or failed normalization cannot mean "no events".
+        // Keep the session retryable instead of publishing a plausible but
+        // incomplete chronicle that silently loses the Analyst's facts.
+        throw e;
     }
 }

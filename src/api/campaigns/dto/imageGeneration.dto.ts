@@ -12,16 +12,61 @@ import {
     REFERENCE_ROLES,
     type ReferenceRole,
 } from '../../../bard/imageReferences';
+import { MENTION_KINDS, type MentionKind } from '../../../bard/promptMentions';
 
 export class ReferenceDirectiveDto {
     @ApiProperty({ description: 'Candidate id, for example `media:<uuid>`.' })
     id!: string;
-    @ApiProperty({ isArray: true, enum: REFERENCE_ROLES })
-    roles!: ReferenceRole[];
+    @ApiPropertyOptional({ isArray: true, enum: REFERENCE_ROLES, deprecated: true })
+    roles?: ReferenceRole[];
     @ApiPropertyOptional({ type: String, nullable: true, maxLength: MAX_REFERENCE_INSTRUCTION_CHARS })
     instruction?: string | null;
-    @ApiProperty({ minimum: 1 })
-    priority!: number;
+    @ApiPropertyOptional({ minimum: 1, deprecated: true })
+    priority?: number;
+}
+
+/**
+ * One thing the person pointed at from inside their own description.
+ *
+ * The text keeps the word they typed — `@Kishot` — and the pointer travels
+ * beside it. Not markup inside the prompt, because a prompt is also an audit
+ * record: a name that changes afterwards must not turn a saved request into a
+ * different request, and a name typed by hand must not silently become somebody.
+ */
+export class PromptMentionDto {
+    @ApiProperty({ enum: MENTION_KINDS })
+    kind!: MentionKind;
+    @ApiProperty({ description: 'Public id. Empty for `party`, which is the table itself.' })
+    key!: string;
+    @ApiProperty({ description: 'The word written after the `@`, exactly as typed.' })
+    display!: string;
+}
+
+/** What one mention ended up giving the model, decided before anybody pays. */
+export class CastContributionDto {
+    @ApiProperty({ enum: MENTION_KINDS })
+    kind!: MentionKind;
+    @ApiProperty() name!: string;
+    @ApiProperty({
+        enum: ['image', 'text', 'name-only'],
+        description:
+            '`image` got a reference slot; `text` only its recorded appearance;'
+            + ' `name-only` has neither, and will be analysed first.',
+    })
+    contribution!: 'image' | 'text' | 'name-only';
+}
+
+/** One row of the list a description picks its `@` names from. */
+export class MentionOptionDto {
+    @ApiProperty({ enum: MENTION_KINDS }) kind!: MentionKind;
+    @ApiProperty() key!: string;
+    @ApiProperty() name!: string;
+    @ApiProperty({ description: 'What is written after the `@`. Never contains a space.' })
+    token!: string;
+    @ApiProperty({ description: 'There is a picture of it to hand the model.' })
+    has_image!: boolean;
+    @ApiProperty({ description: 'Its appearance has been analysed, so there are words for it.' })
+    has_dossier!: boolean;
 }
 
 export class GenerateEntityImageDto {
@@ -60,6 +105,12 @@ export class GenerateEntityImageDto {
         description: 'Provider-neutral reference manifest. Takes precedence over legacy `reference_ids`.',
     })
     references?: ReferenceDirectiveDto[];
+    @ApiPropertyOptional({
+        isArray: true,
+        type: PromptMentionDto,
+        description: 'Entities named with `@` inside `prompt`. Ignored in `auto` mode.',
+    })
+    mentions?: PromptMentionDto[];
 }
 
 /** A picture that could be sent as a reference, for the picker to list. */
@@ -104,38 +155,20 @@ export class ImageGenerationEstimateDto {
         description: 'False when selected reference-token rates cannot be estimated; the total is then unavailable.',
     })
     reference_input_cost_included!: boolean;
+    @ApiProperty({
+        isArray: true,
+        type: CastContributionDto,
+        description:
+            'What each `@` mention will give the model. Shown before paying, because'
+            + ' a name that reached the model as words rather than a picture is the'
+            + ' difference somebody would otherwise only see in the result.',
+    })
+    cast!: CastContributionDto[];
+    @ApiProperty({
+        description:
+            'How many mentioned subjects have no recorded appearance and will be'
+            + ' analysed first, on the table\'s own account, before the picture is drawn.',
+    })
+    appearance_analyses!: number;
     @ApiProperty({ type: AiExchangeRateDto }) exchange_rate!: AiExchangeRateDto;
-}
-
-/**
- * A picture waiting for a decision.
- *
- * The bytes travel as base64 rather than a URL because there is nothing to
- * address yet: the picture is not stored until it is accepted. A `data:` URI is
- * already allowed by the app's CSP, so nothing had to be loosened for it.
- */
-export class ImageGenerationDraftDto {
-    @ApiProperty() draft_id!: string;
-    @ApiProperty({ description: 'Base64 WebP, for the preview only.' }) preview!: string;
-    @ApiProperty() preview_mime_type!: string;
-    @ApiProperty() width!: number;
-    @ApiProperty() height!: number;
-    @ApiProperty({ enum: IMAGE_GENERATION_MODES }) mode!: ImageGenerationMode;
-    @ApiProperty({ nullable: true, description: 'The user\'s own words, echoed back for a repeat run.' })
-    prompt!: string | null;
-    /**
-     * What the picture was drawn from. `dossier` is the analysed appearance
-     * record and is the campaign-based source; `sheet`/`rag` remain readable on
-     * jobs created before the dossier requirement was introduced.
-     */
-    @ApiProperty({ isArray: true, enum: ['dossier', 'sheet', 'rag', 'user'] })
-    sources!: Array<'dossier' | 'sheet' | 'rag' | 'user'>;
-    @ApiProperty() provider!: string;
-    @ApiProperty() model!: string;
-    @ApiProperty({ description: 'Epoch milliseconds. After this the preview is gone.' })
-    expires_at!: number;
-    @ApiProperty({ nullable: true, description: 'What this actually cost. Null means unknown, never free.' })
-    cost_usd!: number | null;
-    @ApiProperty({ nullable: true }) cost_eur!: number | null;
-    @ApiProperty() pricing_available!: boolean;
 }

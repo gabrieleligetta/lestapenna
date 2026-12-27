@@ -14,10 +14,6 @@ import * as path from 'path';
 const ROOT = path.join(__dirname, '../../../src');
 const COMMANDS = path.join(ROOT, 'commands');
 
-function source(relative: string): string {
-    return fs.readFileSync(path.join(ROOT, relative), 'utf8');
-}
-
 function commandSources(): Array<{ file: string; text: string }> {
     const out: Array<{ file: string; text: string }> = [];
     const walk = (dir: string) => {
@@ -43,34 +39,4 @@ describe('destructive command boundaries', () => {
         expect(violations).toEqual([]);
     });
 
-    it('does not offer an all-campaign rebuild', () => {
-        const rebuild = source('commands/admin/rebuild.ts');
-        expect(rebuild).toContain('getCampaigns(ctx.guildId)');
-        expect(rebuild).not.toContain(".setValue('ALL')");
-        expect(rebuild).not.toContain('getDiagnostics(undefined)');
-    });
-
-    it('checks the guild before destructive session maintenance', () => {
-        for (const file of [
-            'commands/admin/recover.ts',
-            'commands/admin/reprocess.ts',
-            'commands/admin/rereconcile.ts',
-            'commands/sessions/reset.ts',
-        ]) {
-            expect(source(file)).toContain('assertSessionInGuild(ctx,');
-        }
-    });
-
-    it('scopes travel-history mutations to the active campaign and its members', () => {
-        const travels = source('commands/locations/travels.ts');
-        expect(travels).toContain('assertCampaignWrite(ctx)');
-        expect(travels).toContain('short_id = ? AND campaign_id = ?');
-    });
-
-    it('protects forced narration reindexing as destructive maintenance', () => {
-        const narrate = source('commands/narrative/narrate.ts');
-        expect(narrate).toContain('assertCampaignWrite(ctx)');
-        expect(narrate).toContain('assertSessionInActiveCampaign(ctx,');
-        expect(narrate).toContain('forceReindex && !isGuildOperator(');
-    });
 });

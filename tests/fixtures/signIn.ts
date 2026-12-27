@@ -15,5 +15,5 @@ import { recordLegalAcceptance } from '../../src/services/legalAcceptance';
  */
 export async function signIn(cookie: string, session: WebSessionData): Promise<void> {
     await createWebSession(cookie, session);
-    recordLegalAcceptance(session.discordUserId, ['terms', 'privacy']);
+    recordLegalAcceptance(session.discordUserId, ['terms', 'privacy', 'adult']);
 }

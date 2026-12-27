@@ -6,7 +6,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
  * Adding a type here and in the `merge-entity.registry.ts` registry enables the
  * same HTTP contract and the same wizard, without creating ad-hoc endpoints.
  */
-export const MERGEABLE_ENTITY_TYPES = ['artifacts', 'npcs', 'factions'] as const;
+export const MERGEABLE_ENTITY_TYPES = ['artifacts', 'npcs', 'factions', 'quests', 'inventory', 'bestiary', 'locations'] as const;
 export type MergeableEntityType = typeof MERGEABLE_ENTITY_TYPES[number];
 
 /** Membro di un cluster di duplicati (output di GET /duplicates). */
@@ -128,6 +128,9 @@ export class MergeReportDto {
 
     @ApiProperty({ description: 'True when is_manual/manual_description was carried over from the loser.' })
     manual_propagated!: boolean;
+
+    @ApiProperty({ description: "Pictures moved onto the survivor's gallery from the losers." })
+    media_moved!: number;
 
     @ApiPropertyOptional({ nullable: true, description: 'True when the bios were merged through the LLM.' })
     bio_auto_merged?: boolean;

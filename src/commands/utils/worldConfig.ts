@@ -1,8 +1,8 @@
+import { arriveAt, describePlace } from '../../services/atlasEntries';
 import {
     ActionRowBuilder,
     ButtonBuilder,
     ButtonStyle,
-    ComponentType,
     ModalBuilder,
     TextInputBuilder,
     TextInputStyle,
@@ -10,19 +10,18 @@ import {
     StringSelectMenuOptionBuilder,
     Message,
     ButtonInteraction,
-    CommandInteraction,
-    Interaction
+    CommandInteraction
 } from 'discord.js';
 import {
     listAtlasEntries,
-    updateLocation,
-    getAtlasEntryFull,
-    updateAtlasEntry,
+    findAtlasEntryByName,
     setCampaignYear,
     addWorldEvent,
-    factionRepository
+    factionRepository,
+    movePartyTo,
 } from '../../db';
 import { Locale, getGuildLocale, getCampaignLocale, t } from '../../i18n';
+import { renameEntityCascade } from '../../services/entityRename';
 
 export async function startWorldConfigurationFlow(
     target: Message | ButtonInteraction | CommandInteraction,
@@ -60,15 +59,14 @@ export async function startWorldConfigurationFlow(
 
         const content = t(locale, 'world.choosePlace');
 
-        let response;
         if (target instanceof Message) {
-            response = await target.reply({ content, components: [rowSelect, rowBtn] });
+            await target.reply({ content, components: [rowSelect, rowBtn] });
         } else {
             // Interaction: use reply (ephemeral true if it's a button click from listener to keep chat clean?)
             // If it's a command interaction (slash), ephemeral depends. 
             // For now, let's say ephemeral true for button clicks to avoid clutter.
             await target.reply({ content, components: [rowSelect, rowBtn], ephemeral: true });
-            response = await target.fetchReply();
+            await target.fetchReply();
         }
 
         // Create collector on the channel (or message if possible, but fetchReply gives us the message)
@@ -90,7 +88,7 @@ export async function startWorldConfigurationFlow(
                 const location = existingLocations.find((l: any) => l.id === locId);
 
                 if (location) {
-                    updateLocation(campaignId, location.macro_location, location.micro_location, 'SETUP');
+                    movePartyTo(location.id, { sessionId: 'SETUP' });
                     console.log(`[Setup] 📍 Selezionato luogo esistente: ${location.macro_location} | ${location.micro_location}`);
                     await showWorldConfigModal(subInt, campaignId, partyFaction?.name, false, locale);
                     collector.stop();
@@ -229,19 +227,24 @@ export async function showWorldConfigModal(
             }
 
             if (mac && mic) {
-                const existingLoc = getAtlasEntryFull(campaignId, mac, mic);
+                const existingLoc = findAtlasEntryByName(campaignId, mac, mic);
                 if (!existingLoc) {
-                    updateAtlasEntry(campaignId, mac, mic, t(getCampaignLocale(campaignId), 'world.initialLocationDesc'), 'SETUP', true);
+                    describePlace(campaignId, mac, mic, { description: t(getCampaignLocale(campaignId), 'world.initialLocationDesc'), sessionId: 'SETUP', isManual: true });
                     console.log(`[Setup] 🗺️ Creata nuova location Atlas: ${mac} | ${mic}`);
                 }
             }
-            updateLocation(campaignId, mac, mic, 'SETUP');
+            arriveAt(campaignId, mac, mic, { sessionId: 'SETUP' });
         }
 
         // 3. Set Party Name
         const partyFaction = factionRepository.getPartyFaction(campaignId);
         if (partyFaction) {
-            factionRepository.renameFaction(campaignId, partyFaction.name, pName);
+            factionRepository.renameFaction(partyFaction.id, pName);
+            // Same cascade the web settings page runs: the party's card has to follow its
+            // name, and this path reaches the same rows from Discord.
+            await renameEntityCascade(
+                campaignId, 'factions', partyFaction as never, { ...partyFaction, name: pName } as never,
+            ).catch((error: unknown) => console.warn('[World] cascata rinomina non riuscita:', error));
         } else {
             factionRepository.createPartyFaction(campaignId, pName);
         }

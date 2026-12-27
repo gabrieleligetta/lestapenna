@@ -10,11 +10,14 @@
  */
 export function FormFeedback({
     error,
+    errorLabel,
     saved,
     savedLabel,
 }: {
     /** The failure, already localised or straight from the API. */
     error?: string | null;
+    /** Localised, user-facing copy when `error` came straight from the API. */
+    errorLabel?: string;
     /** Whether the last submission succeeded. */
     saved?: boolean;
     /** What to say when it did. */
@@ -22,8 +25,10 @@ export function FormFeedback({
 }) {
     return (
         <>
-            {error && <p className="form-error" role="alert">{error}</p>}
-            {saved && savedLabel && <p className="status" role="status">{savedLabel}</p>}
+            {error && <p className="form-error" role="alert">{errorLabel ?? error}</p>}
+            {saved && savedLabel && (
+                <p className="inline-feedback inline-feedback--success" role="status">{savedLabel}</p>
+            )}
         </>
     );
 }

@@ -10,6 +10,33 @@ export interface UserProfile {
     moral_score?: number; // 🆕
     ethical_score?: number; // 🆕
     manual_description?: string | null; // 🆕 Manual Backup
+    /** A person wrote the prose in `description`, so no regeneration may replace it. */
+    is_manual?: number;
+}
+
+/**
+ * What became of a character.
+ *
+ * `RETIRED` and `DEAD` differ only to the table telling the story — both mean
+ * «no longer the sheet this player plays» — but a chronicle that cannot tell a
+ * death from a farewell is missing the thing the table cared about.
+ */
+export type CharacterStatus = 'ACTIVE' | 'INACTIVE' | 'RETIRED' | 'DEAD';
+
+/** A row of `characters`, as stored. */
+export interface CharacterRow extends UserProfile {
+    /** The row. What `faction_affiliations` and `entity_media` address. */
+    id: number;
+    /** The public one: the URL, `#xxxxx`, `entity_profile`. */
+    short_id: string | null;
+    user_id: string;
+    campaign_id: number;
+    foundation_description: string | null;
+    status: CharacterStatus;
+    retired_at: number | null;
+    is_manual?: number;
+    rag_sync_needed?: number;
+    last_synced_history_id?: number;
 }
 
 export interface NpcEntry {
@@ -29,6 +56,27 @@ export interface NpcEntry {
     moral_score?: number; // 🆕
     ethical_score?: number; // 🆕
     manual_description?: string | null; // 🆕 Manual Backup
+    /** A person wrote the prose in `description`, so no regeneration may replace it. */
+    is_manual?: number;
+}
+
+/**
+ * What one fragment's sound measured, kept so the words can be judged against it later.
+ *
+ * Three numbers rather than the raw ffmpeg output: they are what every rule in
+ * `services/audioConvert.ts#hallucinationSuspicion` reads, and they survive the
+ * file being deleted.
+ */
+export interface AudioProbe {
+    durationSec: number;
+    /** Duration minus the stretches ffmpeg reported as silence. */
+    speechSec: number;
+    /** Seconds whose waveform is periodic at a human pitch, capped once half a second is proven. */
+    voicedSec: number;
+    /** Silero VAD's top voice probability, stopped at 0.95 (`probeVoiceNet`); absent before 30-11-2026 or when it failed. */
+    vadMax?: number;
+    /** What the table's own Whisper heard, and how many of the engine's words it shares (`services/secondOpinion.ts`). */
+    secondOpinion?: { text: string; similarity: number };
 }
 
 export interface Recording {
@@ -39,13 +87,27 @@ export interface Recording {
     user_id: string;
     timestamp: number;
     status: string;
+    error_log?: string | null;
     transcription_text: string | null;
     raw_transcription_text?: string | null; // 🆕 Grezzo di Whisper
     macro_location?: string | null;
     micro_location?: string | null;
     present_npcs?: string | null;
     character_name_snapshot?: string | null;
+    /** The sheet that name belonged to when the recording was made (1011). */
+    character_id?: number | null;
     year?: number | null;
+    /** Why this fragment's words are doubted, or null when nobody doubts them. */
+    hallucination_reason?: string | null;
+    /** `AudioProbe` as JSON: what the sound measured, before the file was deleted. */
+    audio_probe?: string | null;
+    /** 1 when a person typed these words because no engine could read the audio. */
+    is_manual?: number | null;
+    /** Bounded re-transcription after a stored transcript became unreadable. */
+    transcript_recovery_attempts?: number;
+    transcript_recovery_state?: 'needed' | 'remote_attempted' | 'exhausted' | null;
+    /** Known daily Gemini quota reset for a queued cloud transcription. */
+    transcription_retry_at?: number | null;
 }
 
 // Compatible with transcriptUtils.ts
@@ -57,6 +119,15 @@ export interface TranscriptEntry {
     micro_location?: string | null;
     user_id?: string;
     character_name_snapshot?: string | null; // Extra field
+    /** The sheet behind that snapshot, when the recording froze one (1011). */
+    character_id?: number | null;
+    filename?: string;
+    /** Why these words are doubted, or null when nobody doubts them. */
+    hallucination_reason?: string | null;
+    /** A person listened and said the words are real (hallucination_label verdict 0). */
+    verified?: boolean;
+    /** What the places pass called the stretch of evening this fragment sits in. */
+    scene_title?: string | null;
 }
 
 export interface SessionSummary {
@@ -67,6 +138,11 @@ export interface SessionSummary {
     campaign_id?: number; // Added for filtering
     session_number?: number | null;
     title?: string | null;
+    /** Readiness from local rows only; checking archived audio needs storage. */
+    chronicle_ready?: number;
+    audio_degraded?: number;
+    transcript_ready?: number;
+    processing_phase?: string | null;
 }
 
 export interface SessionNavigationItem {
@@ -84,6 +160,10 @@ export interface SessionNavigation {
 export interface SessionParticipant {
     user_id: string;
     character_name: string | null;
+    /** The character they played that evening, which may no longer be theirs. */
+    character_id: number | null;
+    /** The same character's public id — what a link to their sheet carries. */
+    character_short_id: string | null;
 }
 
 export interface Campaign {
@@ -95,6 +175,34 @@ export interface Campaign {
     current_macro_location?: string;
     current_micro_location?: string;
     current_year?: number; // NUOVO
+    /**
+     * How many people sit at this table, the one running it included.
+     *
+     * Declared when the campaign is created. The seat register only knows who
+     * has already turned up, so without this number nothing can say who is still
+     * missing — only who is present.
+     */
+    expected_players?: number;
+    /**
+     * The model this campaign's memory is written with, once it is fixed.
+     *
+     * Null until somebody chooses or the first indexing chooses for them. What is
+     * written in one language is not found by searching in another, so this is
+     * settled before the first session rather than discovered after it.
+     */
+    embedding_model?: string | null;
+    embedding_dimension?: number | null;
+    embedding_confirmed_at?: number | null;
+    embedding_confirmed_by?: string | null;
+    /**
+     * This campaign's own channels, when it has them.
+     *
+     * Null means «the server's», which is where every campaign started. They are
+     * not unique: two campaigns may share a channel, and then the channel says
+     * nothing about which of them a command is for.
+     */
+    cmd_channel_id?: string | null;
+    summary_channel_id?: string | null;
     allow_auto_character_update?: number; // NUOVO
     party_alignment_moral?: 'GOOD' | 'NEUTRAL' | 'EVIL';
     party_alignment_ethical?: 'LAWFUL' | 'NEUTRAL' | 'CHAOTIC';
@@ -117,6 +225,8 @@ export interface Campaign {
      * (`services/tarotArcana.ts`).
      */
     tarot_arcana?: string | null;
+    /** One of the six grounds, or null while the site is choosing. */
+    card_ground?: number | null;
     /**
      * The picture shown on the campaign's card, in two variants.
      *
@@ -132,10 +242,20 @@ export interface Campaign {
 export interface KnowledgeFragment {
     id: number;
     campaign_id: number;
-    session_id: string;
+    /** NULL on an official card: a card belongs to no session. */
+    session_id: string | null;
+    /** Which official card this is (`DOSSIER_UPDATE`…), NULL on a session fragment. */
+    card_kind: string | null;
     content: string;
-    embedding_json: string;
-    /** Vettore Float32 raw (fonte primaria in lettura; embedding_json = fallback/rollback). */
+    /**
+     * The vector, as raw Float32 and as the only copy.
+     *
+     * There was an `embedding_json` beside it with the same numbers written as
+     * text — 64 KB a row against these 12 — kept as a rollback while the
+     * conversion to BLOB was running. It is gone: `decodeFragmentVector` reads
+     * this one, and a vector that cannot be decoded is recomputed from
+     * `content` with `npm run reindex_embeddings`.
+     */
     embedding?: Buffer | null;
     embedding_model: string;
     vector_dimension: number;
@@ -144,7 +264,6 @@ export interface KnowledgeFragment {
     macro_location?: string | null;
     micro_location?: string | null;
     associated_npcs?: string | null;
-    associated_npc_ids?: string | null; // 🔄 Legacy - per retrocompatibilità
     associated_entity_ids?: string | null; // 🆕 Entity Refs (npc:1, pc:15, quest:42)
 }
 
@@ -181,6 +300,8 @@ export interface NpcEntry {
     alignment_moral?: string | null; // 🆕
     alignment_ethical?: string | null; // 🆕
     manual_description?: string | null; // 🆕 Manual Backup
+    /** A person wrote the prose in `description`, so no regeneration may replace it. */
+    is_manual?: number;
 }
 
 export enum QuestStatus {
@@ -238,6 +359,8 @@ export interface Quest {
     session_id?: string;
     short_id?: string; // 🆕 Stable ID
     manual_description?: string | null; // 🆕 Manual Backup
+    /** A person wrote the prose in `description`, so no regeneration may replace it. */
+    is_manual?: number;
 }
 
 export const QUEST_LIFECYCLE_ACTIONS = ['CREATE', 'STATUS_CHANGE'] as const;
@@ -290,15 +413,10 @@ export interface InventoryItem {
     notes?: string;
     short_id?: string; // 🆕 Stable ID
     manual_description?: string | null; // 🆕 Manual Backup
-}
-
-export interface PendingMerge {
-    message_id: string;
-    campaign_id: number;
-    detected_name: string;
-    target_name: string;
-    new_description: string;
-    role: string;
+    /** A person wrote the prose in `description`, so no regeneration may replace it. */
+    is_manual?: number;
+    /** The artifact this row is the party's copy of (migration 1008). */
+    artifact_id?: number | null;
 }
 
 // Spell out exactly what the snapshot holds
@@ -331,6 +449,8 @@ export interface BestiaryEntry {
     first_session_id: string | null;
     short_id?: string; // 🆕 Stable ID
     manual_description?: string | null; // 🆕 Manual Backup
+    /** A person wrote the prose in `description`, so no regeneration may replace it. */
+    is_manual?: number;
 }
 
 export interface MonsterDetails {
@@ -344,8 +464,23 @@ export interface MonsterDetails {
 /**
  * Entity Reference Types - typed prefixes to disambiguate entities in the RAG
  * Format: "type:id", e.g. "npc:1", "pc:15", "quest:42", "loc:7", "faction:3"
+ *
+ * One entry per family of official card (`bard/sync/*.ts`), plus `generic`:
+ * npc, atlas→`loc`, quest, artifact, bestiary→`monster`, faction,
+ * inventory→`item`, character→`pc`. `artifact` was missing, which is why the
+ * artifact card had no way to name itself.
+ *
+ * `ENTITY_TYPES` below is the runtime twin of this union, and the only list a
+ * parser may check against — `parseEntityRef` used to carry its own copy, and
+ * that copy had lost `faction`, so a faction ref was silently dropped.
  */
-export type EntityType = 'npc' | 'pc' | 'quest' | 'loc' | 'item' | 'monster' | 'faction' | 'generic';
+export type EntityType =
+    | 'npc' | 'pc' | 'quest' | 'loc' | 'item' | 'monster' | 'faction' | 'artifact' | 'generic';
+
+/** Every `EntityType`, at runtime. The `satisfies` keeps it honest against the union. */
+export const ENTITY_TYPES = [
+    'npc', 'pc', 'quest', 'loc', 'item', 'monster', 'faction', 'artifact', 'generic',
+] as const satisfies readonly EntityType[];
 
 export interface EntityRef {
     type: EntityType;
@@ -365,6 +500,8 @@ export interface AtlasEntryFull {
     rag_sync_needed?: number;
     short_id?: string; // 🆕 Stable ID
     manual_description?: string | null; // 🆕 Manual Backup
+    /** A person wrote the prose in `description`, so no regeneration may replace it. */
+    is_manual?: number;
 }
 
 // =============================================
@@ -413,17 +550,8 @@ export interface FactionEntry {
     ethical_score?: number; // 🆕
     /** The column has always been there; the type had simply never declared it. */
     manual_description?: string | null;
-}
-
-export interface FactionReputation {
-    id: number;
-    campaign_id: number;
-    faction_id: number;
-    reputation: ReputationLevel;
-    reputation_score: number; // 🆕
-    last_updated: string;
-    // Joined fields (optional, for queries with JOIN)
-    faction_name?: string;
+    /** Names this faction has answered to, comma separated: written by a merge or a confirmed reconciliation. */
+    aliases?: string | null;
 }
 
 export interface FactionAffiliation {
@@ -445,24 +573,13 @@ export interface FactionHistoryEntry {
     campaign_id: number;
     faction_name: string;
     session_id: string | null;
-    event_type: 'REPUTATION_CHANGE' | 'MEMBER_JOIN' | 'MEMBER_LEAVE' | 'CONFLICT' | 'ALLIANCE' | 'DISSOLUTION' | 'GENERIC';
+    event_type: 'REPUTATION_CHANGE' | 'MEMBER_JOIN' | 'MEMBER_LEAVE' | 'CONFLICT' | 'ALLIANCE' | 'DISSOLUTION' | 'GENERIC' | 'INITIAL_ALIGNMENT';
     description: string;
     timestamp: number;
     is_manual: number;
     reputation_change_value?: number; // 🆕
     moral_weight?: number; // 🆕
     ethical_weight?: number; // 🆕
-}
-
-export interface LocationHistoryEntry {
-    id: number;
-    campaign_id: number;
-    location: string;
-    session_id?: string;
-    description?: string;
-    timestamp: number;
-    is_manual?: number;
-    reason?: string;
 }
 
 export interface WorldHistoryEntry {
@@ -493,38 +610,12 @@ export type ArtifactStatus = 'FUNCTIONAL' | 'DESTROYED' | 'LOST' | 'SEALED' | 'D
  */
 export type ArtifactOwnerType = 'PC' | 'NPC' | 'FACTION' | 'LOCATION' | 'NONE';
 
-export interface QuestHistoryEntry {
-    id: number;
-    campaign_id: number;
-    quest_name: string;
-    session_id?: string;
-    event_type: 'STARTED' | 'UPDATED' | 'COMPLETED' | 'FAILED' | 'ABANDONED';
-    description: string;
-    timestamp: number;
-    moral_weight?: number; // 🆕
-    ethical_weight?: number; // 🆕
-}
-
 export interface CharacterHistoryEntry {
     id: number;
     campaign_id: number;
     character_name: string;
     session_id?: string;
     event_type: 'BACKGROUND' | 'TRAUMA' | 'RELATIONSHIP' | 'ACHIEVEMENT' | 'GOAL_CHANGE';
-    description: string;
-    timestamp: number;
-    is_manual?: number;
-    moral_weight?: number; // 🆕
-    ethical_weight?: number; // 🆕
-    faction_id?: number; // 🆕 Added
-}
-
-export interface NpcHistoryEntry {
-    id: number;
-    campaign_id: number;
-    npc_name: string;
-    session_id?: string;
-    event_type: 'REVELATION' | 'BETRAYAL' | 'DEATH' | 'ALLIANCE' | 'STATUS_CHANGE';
     description: string;
     timestamp: number;
     is_manual?: number;
@@ -542,7 +633,12 @@ export interface ArtifactEntry {
     is_cursed: number;
     curse_description: string | null;
     owner_type: ArtifactOwnerType | null;
-    owner_id: number | null;
+    /** Resolved from `owner_type` + `owner_name` by a trigger; at most one is set. */
+    owner_npc_id?: number | null;
+    owner_character_id?: number | null;
+    owner_faction_id?: number | null;
+    owner_location_id?: number | null;
+    location_id?: number | null;
     owner_name: string | null;
     location_macro: string | null;
     location_micro: string | null;
@@ -554,6 +650,8 @@ export interface ArtifactEntry {
     is_manual: number;
     short_id?: string;
     manual_description?: string | null; // 🆕 Manual Backup
+    /** Names this artifact has answered to, comma separated: written by a merge or a confirmed reconciliation. */
+    aliases?: string | null;
 }
 
 export interface ArtifactHistoryEntry {
@@ -567,7 +665,7 @@ export interface ArtifactHistoryEntry {
     is_manual: number;
 }
 
-export const ENTITY_MEDIA_TYPES = ['npc', 'location', 'character', 'artifact'] as const;
+export const ENTITY_MEDIA_TYPES = ['npc', 'location', 'character', 'artifact', 'monster'] as const;
 export type EntityMediaType = typeof ENTITY_MEDIA_TYPES[number];
 
 export interface EntityMediaEntry {
@@ -597,6 +695,11 @@ export interface EntityMediaEntry {
     reference_instruction: string | null;
     /** Whether this picture is normally preselected; the primary picture is always pertinent. */
     reference_auto_select: number;
+    /**
+     * 1 on a multi-view reference sheet — the picture made to be drawn *from*.
+     * A scene prefers it to the card's portrait; the card never shows it.
+     */
+    is_reference_sheet: number;
     /** 1 on the one picture the sheet shows; the rest are the gallery. */
     is_primary: number;
     uploaded_by: string;
@@ -652,6 +755,19 @@ export type TraitConfidence = typeof TRAIT_CONFIDENCES[number];
  * no physical detail at all.
  */
 export interface PersonAppearance {
+    /**
+     * The three the sheet already knows, and the card did not.
+     *
+     * A picture of a person starts from what kind of person they are: a gnome
+     * barbarian and a human warlock share every other field in this list and look
+     * nothing alike. For a player character all three are written on the sheet by
+     * hand, so the analyst does not have to find them in the recordings — nobody at
+     * a table says out loud «I am a minotaur», and demanding a transcript quote for
+     * it was asking the table to prove its own character sheet.
+     */
+    sex?: string;
+    race?: string;
+    class?: string;
     age_band?: string;
     build?: string;
     height?: string;
@@ -665,6 +781,20 @@ export interface PersonAppearance {
     insignia?: string;
     weapons?: string[];
     bearing?: string;
+    /**
+     * What this person is habitually seen doing or holding, when no other field holds it.
+     *
+     * The escape hatch the closed vocabulary needed. A cigar between the teeth, dice
+     * turning in one hand, a root being chewed: recurring, visible, and belonging to
+     * none of the fields above — so until now they were extracted, found to match no
+     * field name, and discarded before the database.
+     *
+     * The relaxation is deliberate and it is only one: what a habit may be is open, but
+     * the evidence requirement is not. A habit still needs its quote, and it still has
+     * to be something a picture can show — «gambles» is drawable, «is loyal to the
+     * empire» is not, and rule 3 of the analysis prompt already draws that line.
+     */
+    habits?: string[];
 }
 
 export interface PlaceAppearance {
@@ -731,6 +861,45 @@ export interface EntityProfileEntry {
 export const REFERENCE_SCOPES = ['campaign', 'faction', 'entity'] as const;
 export type ReferenceScope = typeof REFERENCE_SCOPES[number];
 
+/** A picture of the campaign that belongs to no one entity. */
+export interface CampaignMediaEntry {
+    id: string;
+    campaign_id: number;
+    title: string | null;
+    display_object_key: string;
+    thumbnail_object_key: string;
+    width: number;
+    height: number;
+    size_bytes: number;
+    prompt: string | null;
+    generation_request_json: string | null;
+    created_by: string;
+    created_at: number;
+    updated_at: number;
+}
+
+/** One subject a scene shows, derived from the names its description pointed at. */
+export interface CampaignMediaSubject {
+    media_id: string;
+    entity_type: EntityMediaType | 'faction';
+    entity_key: string;
+    name: string;
+}
+
+/** A named reference selection, reusable on any subject of the campaign. */
+export interface ReferencePresetEntry {
+    id: string;
+    campaign_id: number;
+    name: string;
+    /** Whose look this is; null for a recipe that belongs to no one subject. */
+    entity_type: EntityMediaType | null;
+    entity_key: string | null;
+    /** A `ReferenceSelection[]`: ids with their tags, instruction and order. */
+    entries_json: string;
+    created_by: string;
+    created_at: number;
+}
+
 export interface ReferenceImageEntry {
     id: string;
     campaign_id: number;
@@ -779,21 +948,13 @@ export interface Tenant {
     admin_discord_id: string | null;
 }
 
-export interface UsageTracking {
-    id: number;
-    guild_id: string;
-    month: string; // '2026-03'
-    sessions_used: number;
-    audio_minutes_used: number;
-    ai_cost_usd: number;
-    /** NULL means the total contains legacy/unconverted USD costs. */
-    ai_cost_eur: number | null;
-    storage_bytes: number;
-}
 
 export interface AiUsageLogEntry {
     id: number;
-    session_id: string;
+    /** What the spend is filed under: a session id, `ASK:<conversation>`, `AIJOB:<job>`… */
+    run_id: string;
+    /** Set only when the run is a recorded session. */
+    session_id: string | null;
     guild_id: string | null;
     campaign_id: number | null;
     phase: string;

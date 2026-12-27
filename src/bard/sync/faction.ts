@@ -4,60 +4,55 @@
  */
 
 import { factionRepository } from '../../db';
-import { ingestEntitySnapshot, ingestGenericEvent } from '../rag';
-import { generateBio } from '../bio';
-import { syncDirtyInBatches, formatHistoryEvents, RAG_PRIORITY_FOOTER } from './entitySync';
+import { ingestEntitySnapshot } from '../rag';
+import { syncDirtyInBatches, formatHistoryEvents, manualBioOverride, RAG_PRIORITY_FOOTER } from './entitySync';
+import { officialFactionHeader } from '../rag/cardHeaders';
+import { createEntityRef } from '../../db/utils';
+import { logger } from '../../utils/logger';
+
+const log = logger('Sync/Faction');
 
 function buildFactionRagContent(campaignId: number, faction: any, bio: string): string {
-    const members = factionRepository.countFactionMembers(faction.id);
+    const members = factionRepository.listFactionMembersDetailed(faction.id);
     const reputation = factionRepository.getFactionReputation(campaignId, faction.id);
+    // Names and roles, not counts: «who leads the Cult of Tyr» and «where does
+    // the Empire sit» are the questions a table asks about a faction.
+    const named = (type: string) => members
+        .filter(member => member.entity_type === type)
+        .map(member => `${member.name ?? '?'} (${member.role})`)
+        .join(', ') || 'none';
 
-    return `[[SCHEDA FAZIONE UFFICIALE: ${faction.name}]]
-TIPO: ${faction.type}
-STATO: ${faction.status}
-REPUTAZIONE CON IL PARTY: ${reputation}
-MEMBRI: ${members.npcs} NPC, ${members.pcs} PG, ${members.locations} Luoghi affiliati
-DESCRIZIONE COMPLETA: ${bio}
+    return `${officialFactionHeader(faction.name)}
+TYPE: ${faction.type}
+STATUS: ${faction.status}
+ALIGNMENT: ${faction.alignment_ethical ?? 'NEUTRAL'} ${faction.alignment_moral ?? 'NEUTRAL'}
+REPUTATION WITH THE PARTY: ${reputation}
+NPC MEMBERS: ${named('npc')}
+CHARACTER MEMBERS: ${named('pc')}
+PLACES: ${named('location')}
+FULL DESCRIPTION: ${bio}
 ${RAG_PRIORITY_FOOTER}`;
 }
 
-async function ingestFaction(campaignId: number, faction: any, bio: string): Promise<void> {
-    await ingestEntitySnapshot(campaignId, 'FACTION_UPDATE', buildFactionRagContent(campaignId, faction, bio), [faction.name], 'FACTION');
-    factionRepository.clearFactionDirtyFlag(campaignId, faction.name);
+/** Writes the card and lowers the flag, and lowers it only if the card was written. */
+async function ingestFaction(campaignId: number, faction: any, bio: string): Promise<boolean> {
+    const written = await ingestEntitySnapshot(campaignId, 'FACTION_UPDATE', buildFactionRagContent(campaignId, faction, bio), [faction.name],
+        undefined, createEntityRef('faction', faction.id));
+    if (written) factionRepository.clearFactionDirtyFlag(faction.id);
+    return written;
 }
 
 /**
- * Syncs a Faction into the RAG (LAZY - only when needed).
+ * The faction's card, written from what is already stored.
+ *
+ * No model is asked anything, which is what makes it usable on a rename and on a hand-written
+ * edit: the name or the words change, and the words are already there. Same shape as
+ * `rebuildAtlasCard` and `rebuildNpcCard`, which the rename cascade already uses.
  */
-export async function syncFactionEntryIfNeeded(
-    campaignId: number,
-    factionName: string,
-    force: boolean = false
-): Promise<string | null> {
-    const faction = factionRepository.getFaction(campaignId, factionName);
-    if (!faction) return null;
-
-    const needsSync = faction.rag_sync_needed === 1;
-    if (!force && !needsSync) {
-        console.log(`[Sync] Fazione "${factionName}" già sincronizzata, skip.`);
-        return faction.description;
-    }
-
-    console.log(`[Sync] Avvio sync per fazione "${factionName}"...`);
-
-    const history = factionRepository.getFactionHistory(campaignId, factionName);
-
-    // generateBio already persists the description (see bio.ts, FACTION branch)
-    const newBio = await generateBio('FACTION', {
-        campaignId,
-        name: factionName,
-        currentDesc: faction.description || '',
-        manualDescription: (faction as any).manual_description || undefined
-    }, history);
-
-    await ingestFaction(campaignId, faction, newBio);
-    console.log(`[Sync] Fazione "${factionName}" sincronizzata.`);
-    return newBio;
+export async function rebuildFactionCard(campaignId: number, factionId: number): Promise<boolean> {
+    const faction = factionRepository.getFactionById(factionId);
+    if (!faction?.description) return false;
+    return ingestFaction(campaignId, faction, faction.description);
 }
 
 /**
@@ -67,11 +62,13 @@ export async function syncAllDirtyFactions(campaignId: number): Promise<number> 
     const dirtyFactions = factionRepository.getDirtyFactions(campaignId);
 
     if (dirtyFactions.length === 0) {
-        console.log('[Sync] Nessuna fazione da sincronizzare.');
+        log.info(`Campaign ${campaignId}: no faction is waiting.`);
         return 0;
     }
 
-    console.log(`[Sync] 📥 Inizio sync per ${dirtyFactions.length} fazioni...`);
+    log.info(`Campaign ${campaignId}: ${dirtyFactions.length} factions to sync`, {
+        entities: dirtyFactions.map((faction: any) => faction.name).join(', '),
+    });
 
     return syncDirtyInBatches(dirtyFactions, 'FACTION',
         (faction: any) => ({
@@ -81,28 +78,13 @@ export async function syncAllDirtyFactions(campaignId: number): Promise<number> 
                 name: faction.name,
                 campaignId,
                 currentDesc: faction.description || '',
-                manualDescription: (faction as any).manual_description || undefined
+                manualDescription: manualBioOverride(faction) ?? undefined,
             },
-            history: formatHistoryEvents(factionRepository.getFactionHistory(campaignId, faction.name) as any)
+            history: formatHistoryEvents(factionRepository.getFactionHistory(faction.id) as any)
         }),
         async (faction: any, newDesc: string) => {
-            factionRepository.updateFaction(campaignId, faction.name, { description: newDesc }, false);
+            factionRepository.updateFaction(faction.id, { description: newDesc }, false);
             await ingestFaction(campaignId, faction, newDesc);
-            console.log(`[Sync] ✅ Fazione "${faction.name}" sincronizzata.`);
         }
     );
-}
-
-/**
- * Manual sync of a faction (without bio generation).
- */
-export async function syncFaction(
-    campaignId: number,
-    factionName: string,
-    description: string,
-    type: string
-): Promise<void> {
-    const content = `FAZIONE: ${factionName}. TIPO: ${type}. DESCRIZIONE: ${description}`;
-    console.log(`[RAG] 🔄 Sync Fazione "${factionName}"...`);
-    await ingestGenericEvent(campaignId, 'FACTION_SYNC', content, [factionName], 'FACTION');
 }

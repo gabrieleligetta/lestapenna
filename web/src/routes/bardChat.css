@@ -39,6 +39,11 @@
     width: 100%;
 }
 
+.bard-rail__search {
+    width: 100%;
+    min-width: 0;
+}
+
 .bard-rail__list {
     list-style: none;
     margin: 0;
@@ -77,8 +82,8 @@
 }
 
 .bard-rail__item.is-active {
-    border-color: var(--spell);
-    box-shadow: 0 0 0 1px var(--spell);
+    border-color: color-mix(in srgb, var(--spell) 52%, var(--border));
+    background: color-mix(in srgb, var(--spell) 7%, var(--surface));
 }
 
 .bard-rail__title {
@@ -92,12 +97,17 @@
     overflow: hidden;
 }
 
+.bard-rail__item:focus-visible .bard-rail__title {
+    display: block;
+    overflow: visible;
+}
+
 .bard-rail__meta {
     display: flex;
     align-items: center;
     gap: var(--space-2);
     flex-wrap: wrap;
-    font-size: 0.8rem;
+    font-size: var(--fs-1);
     color: var(--text-muted);
 }
 
@@ -140,7 +150,7 @@
 
 .bard-thread-panel__title {
     margin: 0;
-    font-size: 1.1rem;
+    font-size: var(--fs-3);
     min-width: 0;
     overflow-wrap: anywhere;
 }
@@ -150,6 +160,11 @@
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-2);
+}
+
+.bard-thread-panel__delete {
+    margin-inline-start: auto;
+    border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
 }
 
 .bard-rename input {
@@ -289,20 +304,11 @@
 
 .bard-cost__wallet {
     color: var(--text-muted);
+    max-width: 38rem;
 }
 
-.bard-cost__send {
+.bard-cost__action {
     flex: 0 0 auto;
-}
-
-.bard-blocked {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: var(--space-2);
-    margin: 0;
-    color: var(--warning-text);
-    font-size: 0.85rem;
 }
 
 .bard-readonly {

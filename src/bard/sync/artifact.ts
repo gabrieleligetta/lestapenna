@@ -3,61 +3,51 @@
  * Single card builder + shared batch loop (see entitySync.ts).
  */
 
-import { getArtifactByName, clearArtifactDirtyFlag, getDirtyArtifacts } from '../../db';
+import { clearArtifactDirtyFlag, getDirtyArtifacts } from '../../db';
 import { artifactRepository } from '../../db/repositories/ArtifactRepository';
 import { ingestEntitySnapshot } from '../rag';
-import { generateBio } from '../bio';
-import { syncDirtyInBatches, formatHistoryEvents, RAG_PRIORITY_FOOTER } from './entitySync';
+import { syncDirtyInBatches, formatHistoryEvents, manualBioOverride, RAG_PRIORITY_FOOTER } from './entitySync';
+import { officialArtifactHeader } from '../rag/cardHeaders';
+import { createEntityRef } from '../../db/utils';
+import { logger } from '../../utils/logger';
+
+const log = logger('Sync/Artifact');
 
 function buildArtifactRagContent(artifact: any, bio: string): string {
-    let ragContent = `[[SCHEDA ARTEFATTO UFFICIALE: ${artifact.name}]]\n`;
-    ragContent += `DESCRIZIONE COMPLETA: ${bio}\n`;
-    if (artifact.effects) ragContent += `EFFETTI CONOSCIUTI: ${artifact.effects}\n`;
-    if (artifact.status) ragContent += `STATO: ${artifact.status}\n`;
+    let ragContent = `${officialArtifactHeader(artifact.name)}\n`;
+    ragContent += `FULL DESCRIPTION: ${bio}\n`;
+    if (artifact.effects) ragContent += `KNOWN EFFECTS: ${artifact.effects}\n`;
+    if (artifact.status) ragContent += `STATUS: ${artifact.status}\n`;
     if (artifact.is_cursed) {
-        ragContent += `MALEDETTO: Sì\n`;
-        if (artifact.curse_description) ragContent += `MALEDIZIONE: ${artifact.curse_description}\n`;
+        ragContent += `CURSED: yes\n`;
+        if (artifact.curse_description) ragContent += `CURSE: ${artifact.curse_description}\n`;
     }
-    if (artifact.owner_name) ragContent += `POSSESSORE ATTUALE: ${artifact.owner_name} (${artifact.owner_type})\n`;
+    if (artifact.owner_name) ragContent += `CURRENT OWNER: ${artifact.owner_name} (${artifact.owner_type})\n`;
     if (artifact.location_macro || artifact.location_micro) {
-        ragContent += `POSIZIONE: ${artifact.location_macro || ''} ${artifact.location_micro ? '- ' + artifact.location_micro : ''}\n`;
+        ragContent += `LOCATION: ${artifact.location_macro || ''} ${artifact.location_micro ? '- ' + artifact.location_micro : ''}\n`;
     }
     return ragContent + RAG_PRIORITY_FOOTER;
 }
 
-async function ingestArtifact(campaignId: number, artifact: any, bio: string): Promise<void> {
-    await ingestEntitySnapshot(campaignId, 'ARTIFACT_UPDATE', buildArtifactRagContent(artifact, bio), [artifact.name], 'ARTIFACT');
-    clearArtifactDirtyFlag(campaignId, artifact.name);
+/** Writes the card and lowers the flag, and lowers it only if the card was written. */
+async function ingestArtifact(campaignId: number, artifact: any, bio: string): Promise<boolean> {
+    const written = await ingestEntitySnapshot(campaignId, 'ARTIFACT_UPDATE', buildArtifactRagContent(artifact, bio), [artifact.name],
+        undefined, createEntityRef('artifact', artifact.id));
+    if (written) clearArtifactDirtyFlag(artifact.id);
+    return written;
 }
 
 /**
- * Syncs a single artifact into the RAG.
+ * The artifact's card, written from what is already stored.
+ *
+ * No model is asked anything, which is what makes it usable on a rename and on a hand-written
+ * edit: the name or the words change, and the words are already there. Same shape as
+ * `rebuildAtlasCard` and `rebuildNpcCard`, which the rename cascade already uses.
  */
-export async function syncArtifactEntryIfNeeded(
-    campaignId: number,
-    artifactName: string,
-    force: boolean = false
-): Promise<void> {
-    const artifact = getArtifactByName(campaignId, artifactName);
-    if (!artifact) return;
-
-    const needsSync = (artifact as any).rag_sync_needed === 1;
-    if (!force && !needsSync) return;
-
-    console.log(`[Sync] Avvio sync Artefatto: ${artifactName}...`);
-
-    const history = artifactRepository.getArtifactHistory(campaignId, artifactName);
-
-    // generateBio already persists the description (see bio.ts, ARTIFACT branch)
-    const newBio = await generateBio('ARTIFACT', {
-        campaignId,
-        name: artifactName,
-        currentDesc: artifact.description || '',
-        manualDescription: (artifact as any).manual_description || undefined
-    }, history);
-
-    await ingestArtifact(campaignId, artifact, newBio);
-    console.log(`[Sync] Artefatto ${artifactName} sincronizzato.`);
+export async function rebuildArtifactCard(campaignId: number, artifactId: number): Promise<boolean> {
+    const artifact = artifactRepository.getArtifact(artifactId);
+    if (!artifact) return false;
+    return ingestArtifact(campaignId, artifact, artifact.description ?? '');
 }
 
 /**
@@ -65,9 +55,14 @@ export async function syncArtifactEntryIfNeeded(
  */
 export async function syncAllDirtyArtifacts(campaignId: number): Promise<number> {
     const dirty = getDirtyArtifacts(campaignId);
-    if (dirty.length === 0) return 0;
+    if (dirty.length === 0) {
+        log.info(`Campaign ${campaignId}: no artifact is waiting.`);
+        return 0;
+    }
 
-    console.log(`[Sync] 📥 Inizio sync per ${dirty.length} artefatti...`);
+    log.info(`Campaign ${campaignId}: ${dirty.length} artifacts to sync`, {
+        entities: dirty.map((artifact: any) => artifact.name).join(', '),
+    });
 
     return syncDirtyInBatches(dirty, 'ARTIFACT',
         (artifact: any) => ({
@@ -77,14 +72,13 @@ export async function syncAllDirtyArtifacts(campaignId: number): Promise<number>
                 name: artifact.name,
                 campaignId,
                 currentDesc: artifact.description || '',
-                manualDescription: (artifact as any).manual_description || undefined
+                manualDescription: manualBioOverride(artifact) ?? undefined,
             },
-            history: formatHistoryEvents(artifactRepository.getArtifactHistory(campaignId, artifact.name) as any) || 'Nessun evento.'
+            history: formatHistoryEvents(artifactRepository.getArtifactHistory(artifact.id) as any) || 'No events.'
         }),
         async (artifact: any, newDesc: string) => {
-            artifactRepository.updateArtifactDescription(campaignId, artifact.name, newDesc);
+            artifactRepository.updateArtifactDescription(artifact.id, newDesc);
             await ingestArtifact(campaignId, artifact, newDesc);
-            console.log(`[Sync] ✅ Artefatto ${artifact.name} sincronizzato.`);
         }
     );
 }

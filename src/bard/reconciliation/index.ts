@@ -38,8 +38,7 @@ export {
     aiConfirmSamePerson,
     reconcileNpcName,
     deduplicateNpcBatch,
-    smartMergeBios,
-    resolveIdentityCandidate
+    smartMergeBios
 } from './npc';
 
 export {
@@ -65,8 +64,8 @@ export {
 } from './quest';
 
 export {
-    mergeNpcsByName,
-    mergeArtifactsByName,
+    mergeNpcs,
+    mergeArtifacts,
     MergeNpcOptions,
     NpcMergeReport
 } from './merge';

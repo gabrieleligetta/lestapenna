@@ -3,7 +3,8 @@
  */
 
 import { Command, CommandContext } from '../types';
-import { getCampaignLocation, updateLocation } from '../../db';
+import { getCampaignLocation } from '../../db';
+import { arriveAt } from '../../services/atlasEntries';
 import { getActiveSession } from '../../state/sessionState';
 import { t } from '../../i18n';
 
@@ -49,7 +50,7 @@ export const locationCommand: Command = {
         // the definitive chronology is built by the AI via travel_sequence at the end of the session.
         // Outside a session (sessionId = null) we record normally.
         const skipHistory = !!sessionId;
-        updateLocation(ctx.activeCampaign!.id, newMacro, newMicro, sessionId, undefined, undefined, true, skipHistory);
+        arriveAt(ctx.activeCampaign!.id, newMacro, newMicro, { sessionId, isManual: true, skipHistory });
 
         await ctx.message.reply(t(ctx.locale, 'loc.manualSet', { macro: newMacro || '-', micro: newMicro || '-' }));
     }

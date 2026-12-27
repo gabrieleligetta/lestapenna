@@ -1,20 +1,85 @@
 import { getAnalystClient, getSummaryClient } from '../config';
 import { AnalystOutput, ToneKey } from '../types';
 import { ANALYST_PROMPT, WRITER_BARDO_PROMPT, WRITER_DM_PROMPT } from '../prompts';
-import { runAgent, unloadAgentModel, isPaidCloudProvider } from './runtime';
+import { runAgent, unloadAgentModel, isPaidCloudProvider, agentContextWindow, localContextProbeEnabled, addAgentUsage, agentUsageFromError } from './runtime';
+import { agentToolCallingMode, hasMeasuredContext } from '../ai/resolver';
+import { AGENT_PROMPT_IN_PREFIX, AGENT_PROMPT_IN_PREFIX_CODE, sessionAgentSystemPrompt, sessionTranscriptPrefix, TRANSCRIPT_IN_PREFIX, withAgentPrompt } from './sessionCache';
 import { createAgentTools } from './tools';
 import { SessionRagIndex } from './sessionRag';
-import { AIProvider } from '../../config';
-import { ANALYST_OUTPUT_SCHEMA, WRITER_OUTPUT_SCHEMA } from './outputSchemas';
+import { CampaignRoster } from '../summary/campaignRoster';
+import { ANALYST_OUTPUT_SCHEMA, COVERAGE_VERDICT_SCHEMA, WRITER_OUTPUT_SCHEMA } from './outputSchemas';
 import { aiOutputDirective, getCampaignLocale } from '../../i18n';
-import { normalizeMonsterList } from '../monsterContract';
+import { countTokens } from '../ai/tokenEstimate';
+import { listFactions } from '../../db';
+import { applyCoverageVerdicts, combatNpcEventName, coverageVerificationPrompt, validateAnalystCoverage } from './analystCoverage';
+import { saveDebugFile } from '../summary/debug';
+import { cleanName } from '../helpers';
+import type { AIProvider } from '../../config';
 
-// Paid providers behind an API key (Gemini, OpenAI, Ollama cloud, etc.): a monolithic
-// prompt + limited native tools, instead of the fragmented loop designed for
-// local models constrained by the remote PC's VRAM — see isPaidCloudProvider
-// in ./runtime for the reason (cost, not just VRAM/context).
-function isCloudLegacyProvider(provider: AIProvider): boolean {
-    return isPaidCloudProvider(provider);
+/**
+ * How much of the window the input may occupy for the session to go in one call — everything left
+ * over is what the answer (and the tool round trips before it) has to fit in.
+ *
+ * Not tuned by guessing a safe reserve: the dominant unknown is thinking-token volume at high
+ * reasoning effort, which scales with the reasoning level, not with input size — no input-relative
+ * ratio can predict it. So this stays high (input almost never the bottleneck) and the real signal
+ * is empirical: if a run's output gets cut off (finish_reason `length`, or the model runs out of
+ * room mid-turn), that is measured directly from the run, and the fix is lowering
+ * `AGENTIC_ANALYST_REASONING_EFFORT` for that phase/model, not shrinking this further.
+ */
+const MONOLITHIC_INPUT_SHARE = 0.9;
+
+/**
+ * Tools the run must have called before its answer is accepted.
+ *
+ * A probe knob, empty by default. `runAgent` already knew how to insist — it sends the model back
+ * with the list of what it still has not called — but no call site ever gave it anything to insist
+ * on, so the feature was unreachable.
+ *
+ * It exists because of a measurement: given eight tool calls, the local model used three, all on
+ * this session's transcript, and never once asked the campaign's memory. That was not laziness —
+ * the analyst prompt gates `search_historical_rag` behind "only if historical context is needed"
+ * and the writer prompt does not name it at all. Forcing the calls is how we find out whether the
+ * evidence those tools return is worth the turns it costs to fetch it.
+ *
+ * ⚠️ Every required tool can cost a turn, and running out of turns returns `output: null` — the
+ * whole extraction lost. Raise `AGENTIC_GEMINI_LEGACY_MAX_TURNS` well above the list's length.
+ */
+function requiredToolsFromEnv(fallback: string[] = []): string[] {
+    const declared = (process.env.AGENTIC_REQUIRED_TOOLS || '')
+        .split(',').map(name => name.trim()).filter(Boolean);
+    return declared.length > 0 ? declared : fallback;
+}
+
+/**
+ * A session is summarised in one context, or it is not summarised.
+ *
+ * There used to be two ways round a session that did not fit: cut it into acts one layer up
+ * (`summary/index.ts`), and one layer down a «fragmented» Analyst and a «reduced» Writer that
+ * never read the transcript at all — they got evidence the code had picked. Neither was ever
+ * measured against the one-call path, both were marked WIP, and both answered a capacity problem
+ * with a worse extraction presented as a normal one. Decided on 2026-09-25: the model reads the
+ * whole session, or the run stops and says why, with the numbers to act on.
+ *
+ * A paid provider is not asked: nothing here measures its window, and every one of them offers
+ * several times what a session needs. The check is for a local node, whose window is measured.
+ */
+export class SessionTooLargeError extends Error {
+    constructor(phase: string, readonly neededTokens: number, readonly availableTokens: number, readonly model: string) {
+        super(
+            `Session too large for one context (${phase}): ${neededTokens.toLocaleString('en-US')} input tokens, `
+            + `${availableTokens.toLocaleString('en-US')} available on ${model}. `
+            + 'Choose a model with a larger context window, then retry the session.',
+        );
+        this.name = 'SessionTooLargeError';
+    }
+}
+
+export function assertFitsOneCall(phase: string, provider: AIProvider, model: string, numCtx: number, inputBlocks: string[]): void {
+    if (isPaidCloudProvider(provider)) return;
+    const inputTokens = countTokens(inputBlocks.join('\n\n'));
+    const affordable = Math.floor(numCtx * MONOLITHIC_INPUT_SHARE);
+    if (inputTokens > affordable) throw new SessionTooLargeError(phase, inputTokens, affordable, model);
 }
 
 export interface AgentTokens {
@@ -31,8 +96,7 @@ export interface AnalystAgentInput {
     narrativeText: string;
     castContext: string;
     memoryContext: string;
-    atlasContext: string;
-    partContext?: string;
+    roster: CampaignRoster;
     manifesto?: string;
 }
 
@@ -40,8 +104,6 @@ export interface WriterAgentInput {
     campaignId: number;
     sessionId: string;
     tone: ToneKey;
-    actNumber: number;
-    totalActs: number;
     narrativeText: string;
     castContext: string;
     memoryContext: string;
@@ -49,437 +111,286 @@ export interface WriterAgentInput {
     manifesto?: string;
 }
 
-type AnalystFragment = {
-    key: string;
-    buildPrompt: (chunk: string, stateBrief: string) => string;
-    maxTurns: number;
-    requiredTools: string[];
-};
+/**
+ * Minimum length the Writer's `narrative` field must reach, enforced inside code mode as a retry
+ * error (see `minFieldLengths` in `AgentRunOptions`). A placeholder like `narrative: "..."` passes
+ * the output-schema check (which only verifies the key is present) but fails this one and comes
+ * back to the model as a correction — the same channel every other code-mode defect uses. 500 is
+ * far below the prompt's own floor ("at least 3000-5000 characters") so a real tale never trips it;
+ * a run that cannot clear it within its turns falls through to the non-agentic Writer fallback.
+ */
+export const WRITER_MIN_NARRATIVE_LEN = parseInt(process.env.WRITER_MIN_NARRATIVE_LEN || '500', 10);
 
-const AGENTIC_ANALYST_CHUNK_CHARS = parseInt(process.env.AGENTIC_ANALYST_CHUNK_CHARS || '30000', 10);
-const AGENTIC_ANALYST_CHUNK_OVERLAP = parseInt(process.env.AGENTIC_ANALYST_CHUNK_OVERLAP || '1800', 10);
-
-function splitForLocalContext(text: string, chunkSize: number = AGENTIC_ANALYST_CHUNK_CHARS, overlap: number = AGENTIC_ANALYST_CHUNK_OVERLAP): string[] {
-    if (text.length <= chunkSize) return [text];
-    const chunks: string[] = [];
-    let cursor = 0;
-    while (cursor < text.length) {
-        let end = Math.min(cursor + chunkSize, text.length);
-        if (end < text.length) {
-            const breakAt = Math.max(text.lastIndexOf('\n', end), text.lastIndexOf('.', end));
-            if (breakAt > cursor + Math.floor(chunkSize * 0.65)) end = breakAt + 1;
-        }
-        chunks.push(text.substring(cursor, end));
-        if (end >= text.length) break;
-        cursor = Math.max(end - overlap, cursor + 1);
-    }
-    return chunks;
+/**
+ * The Analyst has one more repair slot than the Writer. Structural schema correction and the
+ * cross-register coverage audit can legitimately consume two separate retries on a weak local
+ * model; five leaves one final reserve while remaining a ceiling that costs nothing on success.
+ */
+function analystMaxTurns(): number {
+    return parseInt(
+        process.env.AGENTIC_ANALYST_MAX_TURNS
+        || process.env.AGENTIC_GEMINI_LEGACY_MAX_TURNS
+        || '5',
+        10,
+    );
 }
 
-function compactText(value: string, maxChars: number): string {
-    if (!value || value.length <= maxChars) return value || '';
-    const head = value.substring(0, Math.floor(maxChars * 0.35));
-    const tail = value.substring(value.length - Math.floor(maxChars * 0.65));
-    return `${head}\n\n[...compacted context...]\n\n${tail}`;
-}
-
-function emptyAnalystOutput(): AnalystOutput {
-    return {
-        loot: [], loot_removed: [], quests: [], monsters: [],
-        npc_dossier_updates: [], location_updates: [], travel_sequence: [], present_npcs: [], npc_locations: [],
-        log: [], character_growth: [], npc_events: [], world_events: [],
-        faction_updates: [], faction_affiliations: [], artifacts: [], artifact_events: []
-    };
-}
-
-function cleanName(value: any): string {
-    return String(value || '').replace(/\(.*?\)/g, '').replace(/\s+/g, ' ').trim();
-}
-
-function arrayOf(value: any): any[] {
-    return Array.isArray(value) ? value : [];
-}
-
-function normalizeFragmentOutput(raw: any): Partial<AnalystOutput> {
-    const data = raw?.output && typeof raw.output === 'object' ? raw.output : raw;
-    if (!data || typeof data !== 'object') return {};
-
-    return {
-        loot: arrayOf(data.loot).filter((x: any) => x?.name),
-        loot_removed: arrayOf(data.loot_removed).filter((x: any) => x?.name),
-        quests: arrayOf(data.quests).filter((x: any) => x?.title),
-        monsters: normalizeMonsterList(data.monsters),
-        npc_dossier_updates: arrayOf(data.npc_dossier_updates)
-            .map((x: any) => ({ ...x, name: cleanName(x?.name) }))
-            .filter((x: any) => x.name && x.description),
-        location_updates: arrayOf(data.location_updates).filter((x: any) => x?.macro && x?.micro),
-        travel_sequence: arrayOf(data.travel_sequence).filter((x: any) => x?.macro && x?.micro),
-        present_npcs: arrayOf(data.present_npcs).map(cleanName).filter(Boolean),
-        npc_locations: arrayOf(data.npc_locations)
-            .map((x: any) => ({ ...x, name: cleanName(x?.name) }))
-            .filter((x: any) => x.name && (x.location_id || (x.macro && x.micro))),
-        log: arrayOf(data.log).map((x: any) => String(x || '').trim()).filter(Boolean),
-        character_growth: arrayOf(data.character_growth).filter((x: any) => x?.name && x?.event),
-        npc_events: arrayOf(data.npc_events)
-            .map((x: any) => ({ ...x, name: cleanName(x?.name) }))
-            .filter((x: any) => x.name && x.event),
-        world_events: arrayOf(data.world_events).filter((x: any) => x?.event),
-        faction_updates: arrayOf(data.faction_updates).filter((x: any) => x?.name),
-        faction_affiliations: arrayOf(data.faction_affiliations).filter((x: any) => x?.entity_name && x?.faction_name),
-        party_alignment_change: data.party_alignment_change?.reason ? data.party_alignment_change : undefined,
-        artifacts: arrayOf(data.artifacts).filter((x: any) => x?.name),
-        artifact_events: arrayOf(data.artifact_events).filter((x: any) => x?.name && x?.event)
-    };
-}
-
-function appendUniqueByText<T>(target: T[], values: T[], keyFn: (value: T) => string): void {
-    const seen = new Set(target.map(keyFn));
-    for (const value of values || []) {
-        const key = keyFn(value);
-        if (!key || seen.has(key)) continue;
-        seen.add(key);
-        target.push(value);
-    }
-}
-
-function mergeAnalystData(target: AnalystOutput, patch: Partial<AnalystOutput>): AnalystOutput {
-    appendUniqueByText(target.loot, patch.loot || [], (x: any) => `${cleanName(x.name).toLowerCase()}|${x.description || ''}`);
-    appendUniqueByText(target.loot_removed, patch.loot_removed || [], (x: any) => `${cleanName(x.name).toLowerCase()}|${x.description || ''}`);
-    appendUniqueByText(target.quests, patch.quests || [], (x: any) => `${String(x.title || '').toLowerCase()}|${x.status || ''}|${x.description || ''}`);
-    appendUniqueByText(target.monsters, patch.monsters || [], (x: any) => `${cleanName(x.name).toLowerCase()}|${x.status || ''}`);
-    appendUniqueByText(target.npc_dossier_updates, patch.npc_dossier_updates || [], (x: any) => `${cleanName(x.name).toLowerCase()}|${x.description || ''}`);
-    appendUniqueByText(target.location_updates, patch.location_updates || [], (x: any) => `${x.macro}|${x.micro}|${x.description || ''}`.toLowerCase());
-    appendUniqueByText(target.travel_sequence, patch.travel_sequence || [], (x: any) => `${x.macro}|${x.micro}|${x.reason || ''}`.toLowerCase());
-    appendUniqueByText(target.present_npcs, patch.present_npcs || [], (x: any) => cleanName(x).toLowerCase());
-    appendUniqueByText(target.log, patch.log || [], (x: any) => String(x || '').toLowerCase());
-    appendUniqueByText(target.character_growth, patch.character_growth || [], (x: any) => `${cleanName(x.name).toLowerCase()}|${x.event || ''}`);
-    appendUniqueByText(target.npc_events, patch.npc_events || [], (x: any) => `${cleanName(x.name).toLowerCase()}|${x.event || ''}|${x.type || ''}`);
-    appendUniqueByText(target.world_events, patch.world_events || [], (x: any) => `${x.event || ''}|${x.type || ''}`.toLowerCase());
-    appendUniqueByText(target.faction_updates, patch.faction_updates || [], (x: any) => `${cleanName(x.name).toLowerCase()}|${x.description || ''}|${x.reputation_change?.reason || ''}`);
-    appendUniqueByText(target.faction_affiliations, patch.faction_affiliations || [], (x: any) => `${x.entity_type}|${cleanName(x.entity_name).toLowerCase()}|${cleanName(x.faction_name).toLowerCase()}|${x.action}`);
-    appendUniqueByText(target.artifacts, patch.artifacts || [], (x: any) => `${cleanName(x.name).toLowerCase()}|${x.status || ''}|${x.description || ''}`);
-    appendUniqueByText(target.artifact_events, patch.artifact_events || [], (x: any) => `${cleanName(x.name).toLowerCase()}|${x.event || ''}|${x.type || ''}`);
-
-    for (const loc of patch.npc_locations || []) {
-        const idx = target.npc_locations.findIndex(existing => cleanName(existing.name).toLowerCase() === cleanName(loc.name).toLowerCase());
-        if (idx >= 0) target.npc_locations[idx] = loc;
-        else target.npc_locations.push(loc);
-    }
-
-    if (patch.party_alignment_change?.reason) {
-        target.party_alignment_change = patch.party_alignment_change;
-    }
-
-    return target;
-}
-
-function hasAnalystSignal(data: Partial<AnalystOutput>): boolean {
-    return [
-        data.loot, data.loot_removed, data.quests, data.monsters, data.npc_dossier_updates,
-        data.location_updates, data.travel_sequence, data.present_npcs, data.npc_locations,
-        data.log, data.character_growth, data.npc_events, data.world_events, data.faction_updates,
-        data.faction_affiliations, data.artifacts, data.artifact_events
-    ].some(value => Array.isArray(value) && value.length > 0) || Boolean(data.party_alignment_change?.reason);
-}
-
-function accumulatorBrief(data: AnalystOutput): string {
-    const names = (values: any[], key: string = 'name') => values.map(v => cleanName(v?.[key] ?? v)).filter(Boolean);
-    return JSON.stringify({
-        present_npcs: names(data.present_npcs).slice(-20),
-        quests: names(data.quests, 'title').slice(-10),
-        npc_events: data.npc_events.length,
-        character_growth: data.character_growth.length,
-        world_events: data.world_events.length,
-        loot: names(data.loot).slice(-10),
-        monsters: names(data.monsters).slice(-10),
-        factions: names(data.faction_updates).slice(-10),
-        artifacts: names(data.artifacts).slice(-10),
-        travel_sequence: data.travel_sequence.slice(-8),
-        log: data.log.slice(-8)
-    }, null, 2);
-}
-
-function finalSchemaReminder(): string {
-    return `Return directly a valid JSON object with these keys: loot, loot_removed, quests, monsters, npc_dossier_updates, location_updates, travel_sequence, present_npcs, npc_locations, log, character_growth, npc_events, world_events, faction_updates, faction_affiliations, party_alignment_change, artifacts, artifact_events. Use empty arrays for missing data. Do not use markdown.`;
-}
-
-function agenticLegacyAnalystPrompt(castContext: string, memoryContext: string, narrativeText: string, atlasContext: string): string {
-    return `${ANALYST_PROMPT(castContext, memoryContext, narrativeText, atlasContext)}
+function agenticLegacyAnalystPrompt(castContext: string, memoryContext: string, narrativeText: string, rosterContext: string): string {
+    return `${ANALYST_PROMPT(castContext, memoryContext, narrativeText, rosterContext)}
 
 ## AGENTIC INSTRUCTIONS
-Before the final JSON, use at least one native tool to verify evidence or identities:
-- first use search_session_rag or list_transcript_mentions with concrete names/items/quests from the text;
-- use get_transcript_window when you need the full context around a scene;
-- use find_entities to validate NPCs, locations, quests, items, factions and artifacts;
-- use get_entity_history/get_npc_dossier only for already-known or ambiguous entities;
-- use search_historical_rag/search_manifesto only if historical context is needed.
-Tool budget: few targeted calls, maximum quality. Do not call generic tools if the text is already explicit.
+The SESSION INDEX right after the transcript already gives you what the first tools used to: the
+overview (size, speakers, places), the recurring proper names with their frequency, and every
+scene with the register entities it names. Do not call get_transcript_overview,
+list_candidate_names or list_scenes to read those again.
+Every candidate name has to end up in your output or be left out on purpose — that list is what
+stops omissions, and it also shows where the transcription spelled one name several ways. It covers
+PEOPLE and PLACES only: items, purchases, payments, crafted goods, missions and faction activity are
+not in it.
+The tools are for what the index cannot tell you. Spend them only where they change the answer:
+1. find_entities before naming an entity that may already exist under another spelling, so a
+   variant does not become a duplicate; resolve_entity only if it stays ambiguous;
+2. search_session_rag / list_transcript_mentions / get_scene to check an item, a quest or a faction
+   the candidate list does not cover, or a claim you are about to make;
+3. get_npc_dossier / get_entity_history / search_historical_rag / search_manifesto only for
+   continuity with past sessions.
+If nothing needs checking, answer at once: a tool call is never required. The transcript is in
+front of you: use the tools to verify and to avoid omissions, never to discover what you can
+already read.
 After gathering evidence, return ONLY the legacy JSON required by the prompt above.
 
 ## MANDATORY FINAL CHECKLIST (anti-omission)
 Before emitting the JSON, re-scan the text and explicitly verify these often-forgotten fields. Do NOT invent: include only what the text supports, but do NOT omit what is there.
+- temporal boundary: first identify recaps of yesterday/the previous session/"last time". Exclude
+  their historical actions from EVERY current-session array; only present-time consequences count.
+- quests: emit an entry whenever the party ACCEPTS, is ASSIGNED or commits to a new objective/mission, and whenever an existing objective makes concrete progress or completes. A mission briefed by an NPC, a quest given by the emperor, a contract accepted are all quests. Do NOT omit a quest just because it was only announced or received this session.
+- loot: include items ACQUIRED, FOUND, BOUGHT, CRAFTED or RECEIVED — not only removed ones.
+  Purchases, crafted potions/scrolls, payments and rewards received, gifts, found items, quest
+  spoils. Money spent, items bought and goods crafted during the session are all loot; if the
+  transcript shows a purchase, a payment or a crafting attempt, that item belongs here.
+  Treat maps, permits/passes, travel rations and supplies as loot too. Do not count an item merely
+  shown or used if the party already owned it before this session. Do not re-extract acquisitions
+  narrated in a recap of yesterday/the previous session: explicit past events are still historical.
 - loot_removed: include items CONSUMED, USED, LOST, SPENT or GIVEN AWAY (not only found ones). Potions drunk, arrows/ammo used, items donated or stolen from the party.
-- faction_updates: for EVERY faction the party interacts with (help, alliance, insult, attack, betrayal) create an entry WITH reputation_change, including HOSTILE/negative actions (negative value). Do not leave reputation_change empty if there was a relevant action.
-- artifacts: every magic/legendary/unique item with a PROPER NAME or described as significant goes in artifacts (not just the most striking ones).
+- faction_updates: create an entry for EVERY faction that ACTS or is ACTED UPON in the session — including ones the party merely witnesses (e.g. a faction's messengers intercepted, an army on the move, a cult mentioned as active). reputation_change is OPTIONAL: add it (positive or negative) only when the party's standing toward that faction actually changed; omit it for neutral contact, or set value 0 with a reason to log a witnessed world event the party did not cause. Do not drop a faction just because the party did not change its reputation. moral_impact/ethical_impact (-10..10) with impact_reason only when the faction ITSELF acts as a body with moral/ethical weight (decree, purge, ritual, sheltering refugees, breaking a treaty) — never for the party's own faction, never for one member's act (that is npc_events with faction_id).
+- artifacts: every magic/legendary/unique item with a PROPER NAME or described as significant goes in artifacts (not just the most striking ones). Every physical copy is a separate record: if a second copy is forged/given to another owner, do not collapse both copies into one description/owner.
 - artifact_events: for each artifact create event entries even at low intensity: OBSERVATION (the artifact reacts/pulses), REVELATION (a property is discovered), ACTIVATION, TRANSFER, DISCOVERY.
 - character_growth: BINDING RULE — EVERY CAST PC must have AT LEAST ONE event, even minor (observation, decision, reaction). No cast PC can be left without an entry.
-- npc_locations: for each NPC in present_npcs whose observable physical place the text shows, emit their LAST seen position (respect the NOTICE: never stamp everyone on the party's last location).`;
+- NPC cross-field coverage: a proper-named enemy who physically speaks, acts or fights belongs in present_npcs and npc_events even when it is also in monsters; add npc_dossier_updates when the text reveals a durable fact. A first remote appearance (dream, vision, letter or voice) still creates the NPC with FIRST_APPEARANCE plus a dossier, but is not physical presence and gets no npc_location. Generic creature types stay only in monsters.
+- npc_locations: for each NPC in present_npcs whose observable physical place the text shows, emit their LAST seen position (respect the NOTICE: never stamp everyone on the party's last location).
+- location_updates coverage: every distinct place in travel_sequence must also appear once in location_updates, using its canonical Atlas name/ID when known and recording what was observed, learned or changed there. A known place is not exempt merely because it already exists in the DB.
+- location_updates / travel_sequence macro: for a NEW place (no existing atlas entry), use the geographic region or biome as macro (e.g. 'Deserto Anomalo', 'Terre Selvagge', 'Est') — not the political kingdom/empire (e.g. 'Impero di Caelum'). Reserve the political name for the capital city itself. If the place already exists in the atlas, copy its macro exactly (do not invent a new one).`;
 }
 
-function agenticLegacyWriterPrompt(input: WriterAgentInput, analystJson: string): string {
+function agenticLegacyWriterPrompt(input: WriterAgentInput, analystJson: string, transcript: string): string {
     const base = input.tone === 'DM'
         ? WRITER_DM_PROMPT(input.castContext, input.memoryContext, analystJson)
         : WRITER_BARDO_PROMPT(input.tone, input.castContext, input.memoryContext, analystJson);
 
-    const partNote = input.totalActs > 1
-        ? `\n\n[NOTE FOR THE AI: This is PART ${input.actNumber} of ${input.totalActs}. ${input.actNumber > 1 ? 'Continue consistently with the previous parts.' : 'Set the initial tone and context.'}]`
-        : '';
-
     return `${base}
 
-${partNote}
-
-TRANSCRIPT PART ${input.actNumber}:
-${input.narrativeText}
+TRANSCRIPT:
+${transcript}
 
 ## AGENTIC INSTRUCTIONS
-Before the final JSON, use at least one native tool to verify continuity or details:
-- get_transcript_window/search_session_rag for specific scenes;
-- search_manifesto/search_historical_rag/get_entity_history for historical consistency.
+The SESSION INDEX right after the transcript already gives the shape of the session: overview,
+recurring names and every scene. Use the native tools only where they add something:
+1. get_scene / get_transcript_window / search_session_rag to reread one specific passage;
+2. search_manifesto / search_historical_rag / get_entity_history for consistency with past sessions.
+If nothing needs checking, write at once: a tool call is never required.
+Do not rewrite or correct the structured data: use it as a constraint.
 Then return ONLY the legacy JSON required by the Writer prompt.`;
 }
 
-function analystTask(kind: string, castContext: string, memoryContext: string, atlasContext: string, overview: string, candidateNames: string, stateBrief: string): string {
-    const shared = `## COMPACT CONTEXT
-${castContext}
+/**
+ * The party is not a cast of NPCs.
+ *
+ * `present_npcs` asks for "ALL NPC names that are PHYSICALLY PRESENT, ACT or SPEAK" and never says
+ * that the player characters are not among them — so a model watching Tommy speak for a hundred
+ * turns lists Tommy, reasonably. Measured on session 12: three of the eight names returned were
+ * PCs, and they arrived in `npc_locations` too, on their way to the NPC dossier.
+ *
+ * The prompt is not the place to fix *this* half. The roster already *knows* who the party is, so
+ * the guarantee belongs where it cannot be argued with — the same reason
+ * `normalizeAppearanceOutput` discards traits without evidence instead of asking the model nicely.
+ *
+ * But a filter can only remove. Session 17 showed the other half: the model returned the four PCs
+ * and the DM, this stripped all five, and the list came back empty — while Trillo (named eleven
+ * times) and Ding Dong (six) were never considered at all. Forcing the scene index on it, which
+ * reports `known: ["Trillo"]` on six scenes straight from the register, changed nothing and cost
+ * 2.8x the time. So the prompt now also *says* the party are not candidates and that a familiar
+ * listed under NPCS is one — the two work together, neither replaces the other. Session 17 later
+ * exposed the same contradiction in reverse: three named Avatars had COMBAT events but were left
+ * out of `present_npcs` because they were also monsters. Those categories answer different
+ * questions, so a COMBAT event that also names a fought monster closes that exact gap
+ * deterministically. Other event types deliberately do not: a dream, vision or remote message is
+ * lore about an NPC, not physical presence and not a location.
+ */
+export function normalizeNpcPresence(data: any, playerCharacterNames: string[]): any {
+    if (!data || typeof data !== 'object') return data;
+    const key = (name: unknown) => cleanName(String(name ?? '')).trim().toLowerCase();
+    const party = new Set(playerCharacterNames.map(key).filter(Boolean));
+    const presentNpcs: string[] = [];
+    const seen = new Set<string>();
+    const foughtMonsterNames = new Set(
+        (Array.isArray(data.monsters) ? data.monsters : [])
+            .map((monster: any) => key(monster?.name))
+            .filter(Boolean),
+    );
+    const addPresent = (name: unknown) => {
+        const cleaned = cleanName(String(name ?? '')).trim();
+        const normalized = key(cleaned);
+        if (!cleaned || !normalized || seen.has(normalized) || party.has(normalized)) return;
+        seen.add(normalized);
+        presentNpcs.push(cleaned);
+    };
 
-## COMPACT DYNAMIC MEMORY
-${memoryContext}
-
-## COMPACT ATLAS
-${atlasContext}
-
-## CURRENT TRANSCRIPT OVERVIEW
-${overview}
-
-## DETERMINISTIC PROPER-NAME CANDIDATES
-${candidateNames}
-
-## STATE ACCUMULATED SO FAR
-${stateBrief}
-
-Use the native tools to retrieve targeted evidence from the transcript, the manifesto, the DB and the historical RAG. You do not need to read the whole transcript in the prompt: overview and candidates are already below.
-Tool strategy: you must call native tools before the final JSON. Prefer search_session_rag, list_transcript_mentions, get_transcript_window and find_entities with concrete names/terms from the candidate list. Use resolve_entity only as a secondary cleanup step if needed.
-
-Mandatory first strategy:
-1. start from the overview/candidates included in the prompt;
-2. query list_transcript_mentions/search_session_rag using names or places that emerged from the candidates, not invented hypothetical phrases;
-3. validate ambiguous entities with find_entities; if still ambiguous use resolve_entity;
-4. after a few good proofs, finalize.`;
-
-    if (kind === 'presence') {
-        return `${shared}
-
-## TASK
-Extract ONLY NPC presence, NPC positions, place sequence and location_updates.
-Critical rules:
-- present_npcs: only physically present NPCs that speak/act, not cast PCs and not merely mentioned ones.
-- npc_locations: last observed physical position of each NPC in the current text; do not assign a default place to everyone.
-- If a place exists in the atlas use canonical location_id/macro/micro; otherwise macro/micro consistent with travel_sequence.
-${finalSchemaReminder()}`;
+    if (Array.isArray(data.present_npcs)) data.present_npcs.forEach(addPresent);
+    if (Array.isArray(data.npc_events)) {
+        (data.npc_events as any[])
+            .map(combatNpcEventName)
+            .filter((name: string | null): name is string => Boolean(name) && foughtMonsterNames.has(key(name)))
+            .forEach(addPresent);
     }
 
-    if (kind === 'events') {
-        return `${shared}
-
-## TASK
-Extract ONLY NPC events, dossier updates, PC growth, world_events and party_alignment_change.
-Rules:
-- Every new NPC that acts must have FIRST_APPEARANCE.
-- Every cast PC must have at least one character_growth if they acted/suffered/discovered something in this part.
-- Moral/ethical impacts -10..+10; neutral = 0.
-- party_alignment_change only if the group's choice truly changes the moral/ethical profile.
-${finalSchemaReminder()}`;
-    }
-
-    if (kind === 'items') {
-        return `${shared}
-
-## TASK
-Extract ONLY loot, loot_removed, quests, monsters, artifacts, artifact_events, faction_updates and faction_affiliations.
-Rules:
-- Loot only items obtained now; loot_removed only items lost/used now.
-- Monsters only hostile creatures fought now.
-- Quest enum contract is exact: status = OPEN | IN_PROGRESS | COMPLETED | FAILED; type = MAJOR | MINOR. Never translate or invent enum values.
-- Factions: do not attribute reputation_change to the party's own faction as a self-referential subject; use the external faction whose reputation changes.
-${finalSchemaReminder()}`;
-    }
-
-    return `${shared}
-
-## TASK
-Produce ONLY a chronological technical log for the DM: "[Place] Who -> Action -> Result".
-Answer directly with JSON: {"log":[...]} without markdown.`;
+    return {
+        ...data,
+        present_npcs: presentNpcs,
+        npc_locations: Array.isArray(data.npc_locations)
+            ? data.npc_locations.filter((entry: any) => seen.has(key(entry?.name)))
+            : data.npc_locations,
+    };
 }
 
 export async function runAnalystAgent(input: AnalystAgentInput): Promise<{ data: any | null; tokens: AgentTokens; debug: string; provider: AIProvider; model: string }> {
     // The extracted texts (events, descriptions) end up in the DB: campaign language.
     const langDirective = aiOutputDirective(getCampaignLocale(input.campaignId));
-    const effectiveText = input.partContext ? `[[${input.partContext}]]\n\n${input.narrativeText}` : input.narrativeText;
-    const sessionRag = new SessionRagIndex(effectiveText);
+    const sessionRag = new SessionRagIndex(input.narrativeText);
     const tools = createAgentTools(input.campaignId, sessionRag, input.manifesto || '');
-    const { client, model, provider, creds } = await getAnalystClient();
+    const {
+        client, model, provider, creds, scope,
+        reasoningEffort: chosenEffort, temperature, contextTokens,
+    } = await getAnalystClient();
 
-    if (isCloudLegacyProvider(provider) && process.env.AGENTIC_GEMINI_LEGACY_PROMPTS !== 'false') {
-        console.log(`[Analista/Agent] ${provider}: uso prompt legacy monolitico + tool nativi.`);
-        const result = await runAgent({
-            name: `Analista:legacy-${provider}`,
-            client,
-            model,
-            provider,
-            creds,
-            maxTurns: parseInt(process.env.AGENTIC_GEMINI_LEGACY_MAX_TURNS || '4', 10),
-            jsonMode: true,
-            outputSchema: ANALYST_OUTPUT_SCHEMA,
-            tools,
-            requireToolUse: true,
-            requiredTools: [],
-            maxToolCalls: parseInt(process.env.AGENTIC_GEMINI_MAX_TOOL_CALLS || '3', 10),
-            systemPrompt: input.manifesto
-                ? `You are a D&D data analyst. Use the WORLD MANIFESTO as global context, the native tools to verify evidence, and return only valid JSON.\n\nWORLD MANIFESTO:\n${input.manifesto}`
-                : 'You are a D&D data analyst. Use native tools to verify evidence and return only valid JSON.',
-            userPrompt: agenticLegacyAnalystPrompt(input.castContext, input.memoryContext, effectiveText, input.atlasContext) + langDirective
-        });
-
-        return {
-            data: result.output,
-            tokens: result.usage,
-            debug: JSON.stringify(result.transcript, null, 2),
-            provider,
-            model
-        };
-    }
-
-    if (provider === 'ollama' && process.env.AGENTIC_UNLOAD_BEFORE_PHASE !== 'false') {
+    // Measuring loads the model, so the unload has to come first or it would throw away the load
+    // it is about to make. Non-Ollama providers skip both and get the historical constant.
+    //
+    // But only when a measurement is actually going to happen — and «the probe is on» was not
+    // that question. On a node that has already measured this model no ladder runs, so the
+    // unload threw away the very model the next line loads again: seen twice in one session on
+    // 2026-09-09, twenty gigabytes reloaded to arrive at the same number already in the table,
+    // plus every token of KV cache the node had built.
+    if (provider === 'ollama'
+        && process.env.AGENTIC_UNLOAD_BEFORE_PHASE !== 'false'
+        && localContextProbeEnabled()
+        && !hasMeasuredContext(model, creds.baseUrl || '')) {
         console.log(`[Analista/Agent] 🧹 Unload modello prima della fase: ${model}`);
-        await unloadAgentModel(model);
+        await unloadAgentModel(model, creds.baseUrl);
     }
-    const castContext = compactText(input.castContext, 5000);
-    const memoryContext = compactText(input.memoryContext, 14000);
-    const atlasContext = compactText(input.atlasContext, 12000);
-    const chunks = splitForLocalContext(effectiveText);
-    const aggregated = emptyAnalystOutput();
-    const totalTokens: AgentTokens = { input: 0, output: 0, inputChars: 0, outputChars: 0 };
-    const debug: any[] = [];
+    const numCtx = await agentContextWindow(provider, model, creds.baseUrl, contextTokens);
+    assertFitsOneCall('Analista', provider, model, numCtx, [
+        input.narrativeText, input.castContext, input.memoryContext, input.roster.text, input.manifesto || ''
+    ]);
 
-    const fragments: AnalystFragment[] = [
-        {
-            key: 'presence',
-            maxTurns: 5,
-            requiredTools: [],
-            buildPrompt: (_chunk, stateBrief) => analystTask('presence', castContext, memoryContext, atlasContext, JSON.stringify(sessionRag.overview(), null, 2), JSON.stringify(sessionRag.candidateNames(80), null, 2), stateBrief)
-        },
-        {
-            key: 'events',
-            maxTurns: 5,
-            requiredTools: [],
-            buildPrompt: (_chunk, stateBrief) => analystTask('events', castContext, memoryContext, atlasContext, JSON.stringify(sessionRag.overview(), null, 2), JSON.stringify(sessionRag.candidateNames(80), null, 2), stateBrief)
-        },
-        {
-            key: 'items',
-            maxTurns: 5,
-            requiredTools: [],
-            buildPrompt: (_chunk, stateBrief) => analystTask('items', castContext, memoryContext, atlasContext, JSON.stringify(sessionRag.overview(), null, 2), JSON.stringify(sessionRag.candidateNames(80), null, 2), stateBrief)
-        },
-        {
-            key: 'log',
-            maxTurns: 4,
-            requiredTools: [],
-            buildPrompt: (_chunk, stateBrief) => analystTask('log', castContext, memoryContext, atlasContext, JSON.stringify(sessionRag.overview(), null, 2), JSON.stringify(sessionRag.candidateNames(80), null, 2), stateBrief)
-        }
-    ];
+    console.log(`[Analista/Agent] ${provider}: una chiamata sola, trascrizione intera + tool nativi (numCtx ${numCtx}).`);
+    // The Analyst's instructions ride in its own cache with the session block (`withAgentPrompt`):
+    // its turns are real checks now, and each one used to pay them in full. The coverage check
+    // below reads the same cache.
+    const cachedPrefix = withAgentPrompt(
+        sessionTranscriptPrefix(input.sessionId, input.narrativeText, input.campaignId),
+        agenticLegacyAnalystPrompt(input.castContext, input.memoryContext, TRANSCRIPT_IN_PREFIX, input.roster.text) + langDirective,
+    );
+    const systemPrompt = sessionAgentSystemPrompt(input.manifesto || '');
+    const result = await runAgent({
+        name: `Analista:legacy-${provider}`,
+        client,
+        model,
+        provider,
+        creds,
+        scope,
+        temperature,
+        contextTokens,
+        maxTurns: analystMaxTurns(),
+        // Unset by default: the first pass gets whatever the provider's own default is (on
+        // native Ollama that is unset `think`, which falls through to the model's own).
+        // The first measurement of what that costs was taken on 2026-09-05 — 18.332 tokens
+        // of thinking on one turn of a two-sentence session, which never produced an answer,
+        // against 688 at `medium` — but one session is not a policy, and the other phases
+        // have no number at all yet. `AGENTIC_REASONING_EFFORT` (agent/runtime.ts) sets them
+        // all at once for a run; this one stays per-phase, `max` being Ollama's own top tier.
+        // The table's per-phase choice first, the env knob after it: one is a
+        // setting somebody made on their own hardware, the other a lever for
+        // measuring runs.
+        ...(chosenEffort ?? process.env.AGENTIC_ANALYST_REASONING_EFFORT
+            ? { reasoningEffort: (chosenEffort ?? process.env.AGENTIC_ANALYST_REASONING_EFFORT) as 'low' | 'medium' | 'high' | 'max' }
+            : {}),
+        // The first pass may reason over the whole session. A retry already has a complete
+        // script plus precise validation errors — 'medium' per no-more-'low' policy; the risk
+        // this used to dodge (a small repair ballooning into another full-session analysis on
+        // Ornith) is about turn budget, not effort level, and is bounded by maxTurns instead.
+        retryReasoningEffort: 'medium',
+        jsonMode: true,
+        outputSchema: ANALYST_OUTPUT_SCHEMA,
+        tools,
+        // No mandatory call. The one that used to be required, get_transcript_overview, is now
+        // in the cached SESSION INDEX along with the other two every run spent its budget on
+        // (sessions 19-22: three calls, always those three, each turn after the third paying the
+        // whole transcript again). What a tool can still add is a check, and a check is optional.
+        requiredTools: requiredToolsFromEnv(),
+        ...(chosenEffort ? { reasoningEffort: chosenEffort } : {}),
+        maxToolCalls: parseInt(process.env.AGENTIC_GEMINI_MAX_TOOL_CALLS || '3', 10),
+        // Off Gemini, or with the cache off, `inlineCachedPrefix` puts the block straight back.
+        cachedPrefix,
+        systemPrompt,
+        userPrompt: agentToolCallingMode(scope) === 'code' ? AGENT_PROMPT_IN_PREFIX_CODE : AGENT_PROMPT_IN_PREFIX
+    });
 
-    for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
-        const chunk = chunks[chunkIndex];
-        const chunkHeader = `Chunk ${chunkIndex + 1}/${chunks.length}${input.partContext ? ` - ${input.partContext}` : ''}`;
-        console.log(`[Analista/Agent] ${chunkHeader}: ${chunk.length} chars, ${fragments.length} frammenti.`);
-
-        for (const fragment of fragments) {
-            const stateBrief = accumulatorBrief(aggregated);
-            const result = await runAgent({
-                name: `Analista:${fragment.key}`,
-                client,
-                model,
-                provider,
-                creds,
-                maxTurns: fragment.maxTurns,
+    let data = normalizeNpcPresence(result.output, input.roster.playerCharacterNames);
+    const usage = { ...result.usage };
+    const issues = data ? validateAnalystCoverage(data, {
+        transcript: input.narrativeText,
+        factions: listFactions(input.campaignId).map(faction => ({
+            id: faction.short_id,
+            name: faction.name,
+            isParty: faction.is_party === 1,
+        })),
+    }) : [];
+    if (issues.length > 0) {
+        // One small question on the same cache, not a rewrite: see `coverageVerificationPrompt`.
+        // A failure here keeps the extraction as it is — the check is advice, and the extraction
+        // it would amend has already been paid for.
+        try {
+            const check = await runAgent({
+                name: `Analista:coverage-${provider}`,
+                client, model, provider, creds, scope, temperature, contextTokens,
+                maxTurns: 3,
                 jsonMode: true,
-                outputSchema: ANALYST_OUTPUT_SCHEMA,
-                numCtx: 32768,
+                outputSchema: COVERAGE_VERDICT_SCHEMA,
                 tools,
-                requireToolUse: true,
-                requiredTools: fragment.requiredTools,
-                maxToolCalls: parseInt(process.env.AGENTIC_MAX_TOOL_CALLS || '8', 10),
-                unloadAfter: process.env.AGENTIC_UNLOAD_BETWEEN_FRAGMENTS === 'true',
-                systemPrompt: `You are a D&D data analyst. You use read-only native tools to retrieve evidence from the transcript, the DB, the historical RAG and the manifesto. Produce only valid final JSON. Do not invent: every relevant datum must be supported by tools or by the compact context.`,
-                userPrompt: `${fragment.buildPrompt(chunk, stateBrief)}\n\nYou must call at least one native tool before the final JSON. For entity validation call find_entities with type/query; for transcript evidence call search_session_rag or list_transcript_mentions with concrete names from the candidate list.${langDirective}`
+                maxToolCalls: 2,
+                cachedPrefix,
+                systemPrompt,
+                userPrompt: coverageVerificationPrompt(issues, data) + langDirective,
             });
-
-            totalTokens.input += result.usage.input;
-            totalTokens.output += result.usage.output;
-            totalTokens.inputChars += result.usage.inputChars;
-            totalTokens.outputChars += result.usage.outputChars;
-
-            const normalized = normalizeFragmentOutput(result.output);
-            mergeAnalystData(aggregated, normalized);
-            debug.push({ chunk: chunkIndex + 1, fragment: fragment.key, output: result.output, transcript: result.transcript });
-        }
-    }
-
-    if (process.env.AGENTIC_ANALYST_CONSOLIDATE !== 'false') {
-        const aggregateJson = JSON.stringify(aggregated, null, 2);
-        const result = await runAgent({
-            name: 'Analista:consolidate',
-            client,
-            model,
-            provider,
-            creds,
-            maxTurns: 5,
-            jsonMode: true,
-            outputSchema: ANALYST_OUTPUT_SCHEMA,
-            numCtx: 32768,
-            tools,
-            requireToolUse: true,
-            requiredTools: [],
-            maxToolCalls: parseInt(process.env.AGENTIC_MAX_TOOL_CALLS || '8', 10),
-            unloadAfter: process.env.AGENTIC_UNLOAD_AFTER_ANALYST === 'true',
-            systemPrompt: `You are the D&D Analyst's final validator. You use native tools to compare partial extractions, DB/RAG, manifesto and current transcript. Do not invent: fix duplicates, dirty names, IDs and categories.`,
-            userPrompt: `## AGGREGATED EXTRACTION TO VALIDATE\n${compactText(aggregateJson, 36000)}\n\n## INSTRUCTIONS\n- Use at least one native tool: search_session_rag/list_transcript_mentions to verify important events or find_entities/resolve_entity for entities.\n- Keep all relevant metadata already extracted, but remove obvious duplicates and names with roles in parentheses.\n- If you find important omissions in the transcript/RAG, add them.\n${finalSchemaReminder()}${langDirective}`
-        });
-
-        totalTokens.input += result.usage.input;
-        totalTokens.output += result.usage.output;
-        totalTokens.inputChars += result.usage.inputChars;
-        totalTokens.outputChars += result.usage.outputChars;
-
-        const consolidated = normalizeFragmentOutput(result.output);
-        if (hasAnalystSignal(consolidated)) {
-            const finalData = mergeAnalystData(mergeAnalystData(emptyAnalystOutput(), aggregated), consolidated);
-            debug.push({ chunk: 'final', fragment: 'consolidate', output: result.output, transcript: result.transcript });
-            return {
-                data: finalData,
-                tokens: totalTokens,
-                debug: JSON.stringify(debug, null, 2),
-                provider,
-                model
-            };
+            addAgentUsage(usage, check.usage, 0);
+            const applied = applyCoverageVerdicts(data, check.output?.verdicts);
+            data = normalizeNpcPresence(applied.output, input.roster.playerCharacterNames);
+            console.log(`[Analista/Agent] 🔎 copertura: ${issues.length} punti → ${applied.added} aggiunti, ${applied.declined} respinti, ${applied.discarded} scartati senza prova.`);
+            saveDebugFile(input.sessionId, 'analyst_coverage.json', JSON.stringify({
+                issues, verdicts: check.output?.verdicts ?? null, applied: { added: applied.added, declined: applied.declined, discarded: applied.discarded },
+                transcript: check.transcript,
+            }, null, 2));
+        } catch (error: any) {
+            const spent = agentUsageFromError(error);
+            if (spent) addAgentUsage(usage, spent, 0);
+            console.warn(`[Analista/Agent] ⚠️ verifica di copertura non riuscita, tengo l'estrazione: ${error?.message || error}`);
         }
     }
 
     return {
-        data: aggregated,
-        tokens: totalTokens,
-        debug: JSON.stringify(debug, null, 2),
+        data,
+        tokens: usage,
+        debug: JSON.stringify(result.transcript, null, 2),
         provider,
         model
     };
@@ -491,92 +402,66 @@ export async function runWriterAgent(input: WriterAgentInput): Promise<{ data: a
     const sessionRag = new SessionRagIndex(input.narrativeText);
     const tools = createAgentTools(input.campaignId, sessionRag, input.manifesto || '');
     const analystJson = JSON.stringify(input.analystData, null, 2);
-    const { client, model, provider, creds } = await getSummaryClient();
+    const {
+        client, model, provider, creds, scope,
+        reasoningEffort: chosenEffort, temperature, contextTokens,
+    } = await getSummaryClient();
 
-    if (isCloudLegacyProvider(provider) && process.env.AGENTIC_GEMINI_LEGACY_PROMPTS !== 'false') {
-        console.log(`[Scrittore/Agent] ${provider}: uso prompt legacy monolitico + tool nativi.`);
-        const result = await runAgent({
-            name: `Scrittore:legacy-${provider}`,
-            client,
-            model,
-            provider,
-            creds,
-            maxTurns: parseInt(process.env.AGENTIC_GEMINI_LEGACY_MAX_TURNS || '4', 10),
-            jsonMode: true,
-            outputSchema: WRITER_OUTPUT_SCHEMA,
-            tools,
-            requireToolUse: true,
-            requiredTools: [],
-            maxToolCalls: parseInt(process.env.AGENTIC_GEMINI_MAX_TOOL_CALLS || '3', 10),
-            systemPrompt: input.manifesto
-                ? `You are an expert D&D writer. Use the WORLD MANIFESTO as global context, the native tools to verify consistency, and return only valid JSON.\n\nWORLD MANIFESTO:\n${input.manifesto}`
-                : 'You are an expert D&D writer. Use native tools to verify consistency and return only valid JSON.',
-            userPrompt: agenticLegacyWriterPrompt(input, analystJson) + langDirective
-        });
-
-        return {
-            data: result.output,
-            tokens: result.usage,
-            debug: JSON.stringify(result.transcript, null, 2),
-            provider,
-            model
-        };
-    }
-
-    const isMultiPart = input.totalActs > 1;
-    const writerNote = isMultiPart
-        ? `This is PART ${input.actNumber} of ${input.totalActs}. ${input.actNumber > 1 ? 'Continue consistently with the previous parts.' : 'Set the initial tone and context.'}`
-        : 'Single-part session.';
-    const toneInstruction = input.tone === 'DM'
-        ? 'DM tone: clear, useful at the table, with narrative and technical highlights.'
-        : `Tone ${input.tone}: respect the requested style without altering the structured data.`;
-    const prompt = `## AGENTIC WRITER TASK
-${writerNote}
-${toneInstruction}
-
-## COMPACT CAST
-${compactText(input.castContext, 5000)}
-
-## COMPACT DYNAMIC MEMORY
-${compactText(input.memoryContext, 10000)}
-
-## VALIDATED ANALYST DATA
-${compactText(analystJson, 18000)}
-
-## TRANSCRIPT OVERVIEW
-${JSON.stringify(sessionRag.overview(), null, 2)}
-
-Use the native tools to retrieve relevant transcript windows, manifesto sections and historical details. Do not rewrite or correct the structured data: use it as a constraint.
-
-Answer directly with valid JSON:
-{
-  "title": "short title",
-  "summary": "narrative summary",
-  "narrative": "complete tale of this part",
-  "narrativeBrief": "maximum 1800 characters"
-}`;
-
-    if (provider === 'ollama' && process.env.AGENTIC_UNLOAD_BEFORE_PHASE !== 'false') {
+    // Same order as the Analyst, for the same reason: measuring loads the model, so the unload
+    // has to happen first or it throws away the load it is about to make.
+    // Same rule as the Analyst: unload only ahead of a measurement that will reload anyway.
+    if (provider === 'ollama'
+        && process.env.AGENTIC_UNLOAD_BEFORE_PHASE !== 'false'
+        && localContextProbeEnabled()
+        && !hasMeasuredContext(model, creds.baseUrl || '')) {
         console.log(`[Scrittore/Agent] 🧹 Unload modello prima della fase: ${model}`);
-        await unloadAgentModel(model);
+        await unloadAgentModel(model, creds.baseUrl);
     }
+    const numCtx = await agentContextWindow(provider, model, creds.baseUrl, contextTokens);
+
+    // The Writer never receives the transcript on either path — it narrates from validated data —
+    // so what has to fit is the cast, the memory and the Analyst's JSON, and it fits easily.
+    //
+    // The two prompts had drifted apart, and not in small ways. The tuned one asks for "novelistic
+    // prose, dialogue, atmospheric descriptions, the characters' emotions — at least 3000-5000
+    // characters"; the local one asked for a "complete tale of this part" and nothing else, then
+    // capped the Analyst's data at 18000 chars, the cast at 5000 and the memory at 10000 — numbers
+    // chosen against a 32768 window. Measured on the same session, the local prompt produced 2214
+    // characters of narration against the tuned one's 4884. The model was not writing less: it was
+    // asked for less.
+    assertFitsOneCall('Scrittore', provider, model, numCtx, [input.castContext, input.memoryContext, analystJson, input.manifesto || '']);
+
+    console.log(`[Scrittore/Agent] ${provider}: una chiamata sola, prompt narrativo completo + tool nativi (numCtx ${numCtx}).`);
     const result = await runAgent({
-        name: 'Scrittore',
+        name: `Scrittore:legacy-${provider}`,
         client,
         model,
         provider,
         creds,
-        maxTurns: 4,
+        scope,
+        temperature,
+        contextTokens,
+        maxTurns: parseInt(process.env.AGENTIC_GEMINI_LEGACY_MAX_TURNS || '4', 10),
         jsonMode: true,
         outputSchema: WRITER_OUTPUT_SCHEMA,
-        numCtx: 32768,
         tools,
-        requireToolUse: true,
-        requiredTools: [],
-        maxToolCalls: parseInt(process.env.AGENTIC_MAX_TOOL_CALLS || '8', 10),
-        unloadAfter: process.env.AGENTIC_UNLOAD_AFTER_WRITER === 'true',
-        systemPrompt: `You are an expert D&D writer. You use read-only native tools to verify continuity, identities and historical details. Do not modify the structured data: write consistent narrative and return only valid final JSON.`,
-        userPrompt: `${prompt}\n\nYou must call at least one native tool before the final JSON. Prefer get_transcript_window, search_session_rag, search_manifesto or get_entity_history with concrete names/terms from analyst data.${langDirective}`
+        // Optional for the same reason as the Analyst's: the shape of the session is in the
+        // cached SESSION INDEX, so a mandatory overview call only bought a turn.
+        requiredTools: requiredToolsFromEnv(),
+        // The table's per-phase level, same as every other agent. Without it this branch —
+        // the one that actually runs — fell through to the model's own default, which on a
+        // local hybrid model means it thinks until it stops wanting to: 18.332 tokens on one
+        // turn that never answered, measured 2026-09-05, against 688 at `medium`. The reduced
+        // fallback below always passed it; only this path dropped it.
+        ...(chosenEffort ? { reasoningEffort: chosenEffort } : {}),
+        maxToolCalls: parseInt(process.env.AGENTIC_GEMINI_MAX_TOOL_CALLS || '3', 10),
+        // Reject a placeholder/empty narrative so a `narrative: "..."` does not become a silent
+        // empty summary. The model sees the shortfall as a retry error; the non-agentic Writer
+        // fallback (acts.ts) catches anything that still cannot clear it.
+        minFieldLengths: { narrative: WRITER_MIN_NARRATIVE_LEN },
+        cachedPrefix: sessionTranscriptPrefix(input.sessionId, input.narrativeText, input.campaignId),
+        systemPrompt: sessionAgentSystemPrompt(input.manifesto || ''),
+        userPrompt: agenticLegacyWriterPrompt(input, analystJson, TRANSCRIPT_IN_PREFIX) + langDirective
     });
 
     return {

@@ -18,11 +18,10 @@ export const languageCommand: Command = {
     descriptionKey: 'help.cmd.language',
     aliases: ['lingua', 'idioma', 'langue', 'sprache'],
     requiresCampaign: false,
-    adminOnly: true,
     usage: [
-        { usage: '$language', descriptionKey: 'help.usage.language.show' },
-        { usage: '$language en', descriptionKey: 'help.usage.language.ui' },
-        { usage: '$language campagna it', descriptionKey: 'help.usage.language.campaign' },
+        { usage: '/language', descriptionKey: 'help.usage.language.show' },
+        { usage: '/language en', descriptionKey: 'help.usage.language.ui' },
+        { usage: '/language campagna it', descriptionKey: 'help.usage.language.campaign' },
     ],
 
     async execute(ctx: CommandContext) {

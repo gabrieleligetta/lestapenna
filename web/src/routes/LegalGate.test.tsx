@@ -9,6 +9,7 @@ import type { LegalStatus } from '../api/types';
 function status(overrides: Partial<LegalStatus> = {}): LegalStatus {
     return {
         documents: [
+            { document: 'adult', current_version: '18', accepted_version: null, accepted_at: null, needs_acceptance: true },
             { document: 'terms', current_version: '2026-08-03', accepted_version: null, accepted_at: null, needs_acceptance: true },
             { document: 'privacy', current_version: '2026-08-03', accepted_version: null, accepted_at: null, needs_acceptance: true },
         ],
@@ -33,7 +34,7 @@ describe('LegalGate', () => {
         expect(screen.getByLabelText(/ho letto l'informativa|read the Privacy Policy/i)).toBeInTheDocument();
     });
 
-    it('non lascia proseguire finché non sono spuntate entrambe', async () => {
+    it('non lascia proseguire finché non sono spuntate tutte', async () => {
         const user = userEvent.setup();
         server.use(jsonGet('/me/legal', status()));
         renderWithProviders(<LegalGate />, { route: '/', path: '/' });
@@ -45,6 +46,9 @@ describe('LegalGate', () => {
         expect(submit).toBeDisabled();
 
         await user.click(screen.getByLabelText(/ho letto l'informativa|read the Privacy Policy/i));
+        expect(submit).toBeDisabled();
+
+        await user.click(screen.getByLabelText(/almeno 18|18 or older/i));
         expect(submit).toBeEnabled();
     });
 
@@ -62,11 +66,12 @@ describe('LegalGate', () => {
         );
         renderWithProviders(<LegalGate />, { route: '/', path: '/' });
 
-        await user.click(await screen.findByLabelText(/accetto i termini|accept the Terms/i));
+        await user.click(await screen.findByLabelText(/almeno 18|18 or older/i));
+        await user.click(screen.getByLabelText(/accetto i termini|accept the Terms/i));
         await user.click(screen.getByLabelText(/ho letto l'informativa|read the Privacy Policy/i));
         await user.click(screen.getByRole('button', { name: /continua|continue/i }));
 
-        await waitFor(() => expect(sent).toEqual({ documents: ['terms', 'privacy'] }));
+        await waitFor(() => expect(sent).toEqual({ documents: ['adult', 'terms', 'privacy'] }));
     });
 
     it('avvisa che i documenti sono cambiati, invece di ripresentarsi muto', async () => {
@@ -81,13 +86,13 @@ describe('LegalGate', () => {
         expect(await screen.findByText(/sono cambiati|have changed/i)).toBeInTheDocument();
     });
 
-    it('dice subito che le sessioni registrano tutti i presenti', async () => {
+    it('dice subito che si registra solo chi accetta', async () => {
         // This is the information that really matters, and it has to come first —
         // not be buried on page three of a document nobody opens.
         server.use(jsonGet('/me/legal', status()));
         renderWithProviders(<LegalGate />, { route: '/', path: '/' });
 
-        expect(await screen.findByText(/viene registrato|is recorded/i)).toBeInTheDocument();
+        expect(await screen.findByText(/viene registrato solo|are recorded/i)).toBeInTheDocument();
     });
 
     it('non si mette in mezzo a chi ha già accettato', async () => {

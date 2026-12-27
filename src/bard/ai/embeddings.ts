@@ -1,9 +1,17 @@
-import type { AIProvider } from '../../config';
+import { loadAiConfig, type AIProvider } from '../../config';
 import { db } from '../../db/client';
 import { resolveCredentials } from './credentials';
-import { isOllamaAlive, stripV1Suffix } from './resolver';
-import { resolveTranscription } from './transcription';
+import { stripV1Suffix } from './resolver';
+import { tenantAiSettingsRepository } from '../../db/repositories/TenantAiSettingsRepository';
+import type { TenantAiSettings } from './resolver';
 import type { AiScope, ResolvedCredentials } from './types';
+import { PROVIDER_CREDENTIAL_POLICIES } from './credentialPolicy';
+import {
+    DEFAULT_LOCAL_EMBEDDING_MODEL,
+    EMBEDDING_MODELS,
+    embeddingProfile,
+    type EmbeddingModelProfile,
+} from './embeddingCatalog';
 
 /**
  * Which model this campaign turns text into vectors with.
@@ -30,31 +38,10 @@ import type { AiScope, ResolvedCredentials } from './types';
  * for the same reason.
  */
 
-export interface EmbeddingModelInfo {
-    provider: AIProvider;
-    model: string;
-    /** Length of the vector. Mixing two different ones breaks the cosine. */
-    dimension: number;
-    /** USD per million tokens. Zero on the table's own hardware. */
-    usdPerMillionTokens: number;
-}
-
-/** The embedding models we know how to use, with their dimension. */
-export const EMBEDDING_MODELS: Record<string, EmbeddingModelInfo> = {
-    'nomic-embed-text': { provider: 'ollama', model: 'nomic-embed-text', dimension: 768, usdPerMillionTokens: 0 },
-    'mxbai-embed-large': { provider: 'ollama', model: 'mxbai-embed-large', dimension: 1024, usdPerMillionTokens: 0 },
-    'text-embedding-3-small': { provider: 'openai', model: 'text-embedding-3-small', dimension: 1536, usdPerMillionTokens: 0.02 },
-    'text-embedding-3-large': { provider: 'openai', model: 'text-embedding-3-large', dimension: 3072, usdPerMillionTokens: 0.13 },
-    'gemini-embedding-001': { provider: 'gemini', model: 'gemini-embedding-001', dimension: 3072, usdPerMillionTokens: 0.15 },
-};
-
-export const DEFAULT_LOCAL_EMBEDDING_MODEL = 'nomic-embed-text';
+export type EmbeddingModelInfo = EmbeddingModelProfile;
+export { DEFAULT_LOCAL_EMBEDDING_MODEL, EMBEDDING_MODELS, embeddingProfile };
 
 /** The cloud model to offer to whoever has that provider's key. */
-const DEFAULT_CLOUD_EMBEDDING_MODEL: Partial<Record<AIProvider, string>> = {
-    openai: 'text-embedding-3-small',
-    gemini: 'gemini-embedding-001',
-};
 
 export interface ResolvedEmbedding extends EmbeddingModelInfo {
     creds: ResolvedCredentials;
@@ -66,9 +53,8 @@ export class EmbeddingNotConfiguredError extends Error {
     readonly code = 'EMBEDDING_NOT_CONFIGURED';
     constructor(readonly scope: AiScope) {
         super(
-            'Nessun modello di embedding utilizzabile per questa campagna: ' +
-            'serve un Ollama raggiungibile sul PC del tavolo, oppure una chiave ' +
-            'OpenAI o Gemini.',
+            'No usable embedding model for this campaign: it needs an Ollama ' +
+            'reachable on the table\'s PC, or an OpenAI or Gemini key.',
         );
         this.name = 'EmbeddingNotConfiguredError';
     }
@@ -79,107 +65,139 @@ interface CampaignEmbeddingRow {
     embedding_dimension: number | null;
 }
 
+function configuredLocalDefault(): EmbeddingModelProfile {
+    const configured = embeddingProfile(loadAiConfig().embedding.recommendedLocalModel);
+    return configured?.provider === 'ollama'
+        ? configured
+        : EMBEDDING_MODELS[DEFAULT_LOCAL_EMBEDDING_MODEL];
+}
+
 function pinnedFor(campaignId: number): CampaignEmbeddingRow | undefined {
     return db.prepare('SELECT embedding_model, embedding_dimension FROM campaigns WHERE id = ?')
         .get(campaignId) as CampaignEmbeddingRow | undefined;
 }
 
-/**
- * The address of the table's Ollama.
- *
- * If it has a PC for transcription, that PC is normally also its Ollama node:
- * we try the standard port on the same host. It is a default, not a silent
- * assumption — if it does not answer we do not fall back onto anything paid, and
- * the table chooses explicitly.
- */
-export function tenantOllamaUrl(scope: AiScope): string | null {
-    const transcription = resolveTranscription(scope);
-    if (transcription.engine !== 'remote') return null;
-
-    try {
-        const url = new URL(transcription.remote.url);
-        return `${url.protocol}//${url.hostname}:11434/v1`;
-    } catch {
-        return null;
-    }
-}
+export { tenantOllamaUrl } from './transcription';
+import { tenantOllamaUrl } from './transcription';
 
 /**
  * Resolves the campaign's embedding model.
  *
- * `probeOllama` exists for the callers that cannot wait for a network probe —
- * the cost estimate shown on the page, for example.
+ * `probeOllama` remains in the public options for compatibility. Availability
+ * is deliberately no longer part of model choice: a configured sleeping PC is
+ * still the chosen PC, and the final RAG step wakes it or parks for retry.
  */
 export async function resolveEmbedding(
     scope: AiScope,
     options: { probeOllama?: boolean } = {},
 ): Promise<ResolvedEmbedding> {
-    const { probeOllama = true } = options;
+    void options;
     const pinned = scope.campaignId ? pinnedFor(scope.campaignId) : undefined;
 
     // The already pinned model wins over everything: changing it here would mean
     // making the campaign's memory invisible without anyone having asked for
     // that.
     if (pinned?.embedding_model) {
-        const info = EMBEDDING_MODELS[pinned.embedding_model] ?? {
+        const info = embeddingProfile(pinned.embedding_model) ?? {
             provider: 'ollama' as AIProvider,
             model: pinned.embedding_model,
             dimension: pinned.embedding_dimension ?? 0,
             usdPerMillionTokens: 0,
+            maxInputTokens: 0,
+            format: (input: string) => input,
         };
         return { ...info, creds: credsFor(info.provider, scope), pinned: true };
     }
 
-    const chosen = await chooseDefault(scope, probeOllama);
+    const chosen = await chooseDefault(scope);
     if (!chosen) throw new EmbeddingNotConfiguredError(scope);
     return { ...chosen, creds: credsFor(chosen.provider, scope), pinned: false };
 }
 
-async function chooseDefault(scope: AiScope, probeOllama: boolean): Promise<EmbeddingModelInfo | null> {
+async function chooseDefault(scope: AiScope): Promise<EmbeddingModelInfo | null> {
+    const serverPreference = tenantAiSettingsRepository
+        .get<TenantAiSettings>('guild', scope.guildId)?.settings?.embedding;
+    if (serverPreference) {
+        const preferred = embeddingProfile(serverPreference.model);
+        if (preferred?.provider === serverPreference.provider) {
+            if (preferred.provider !== 'ollama') {
+                if (resolveCredentials(preferred.provider, scope).source !== 'none') return preferred;
+            }
+            const preferredUrl = tenantOllamaUrl(scope);
+            if (preferredUrl) return preferred;
+        }
+    }
+    return recommendEmbedding(scope);
+}
+
+/**
+ * Recommendation shown during server setup when no explicit default exists.
+ * A configured table PC wins even while asleep; otherwise use the embedding
+ * family belonging to a cloud key the table actually owns.
+ */
+export function recommendEmbedding(scope: AiScope): EmbeddingModelInfo | null {
     const ollamaUrl = tenantOllamaUrl(scope);
-    if (ollamaUrl && (!probeOllama || await isOllamaAlive(ollamaUrl))) {
-        return EMBEDDING_MODELS[DEFAULT_LOCAL_EMBEDDING_MODEL];
+    // A configured PC remains the choice while it is asleep. RAG_SYNCED owns
+    // waking it and installing the model; silently falling through here would
+    // move a new campaign onto a paid and incompatible vector space.
+    if (ollamaUrl) {
+        return configuredLocalDefault();
     }
     return chooseCloudDefault(scope);
 }
 
 /** The cloud model of whichever key the table actually has. */
 function chooseCloudDefault(scope: AiScope): EmbeddingModelInfo | null {
-    for (const provider of ['openai', 'gemini'] as AIProvider[]) {
-        if (resolveCredentials(provider, scope).source !== 'none') {
-            return EMBEDDING_MODELS[DEFAULT_CLOUD_EMBEDDING_MODEL[provider]!];
+    for (const provider of Object.keys(PROVIDER_CREDENTIAL_POLICIES) as AIProvider[]) {
+        const policy = PROVIDER_CREDENTIAL_POLICIES[provider];
+        if (policy.secretKey && policy.defaultEmbeddingModel && resolveCredentials(provider, scope).source !== 'none') {
+            return EMBEDDING_MODELS[policy.defaultEmbeddingModel];
         }
     }
     return null;
 }
 
 /**
- * Which model this scope would index with, for a page that only wants to say so.
+ * Which model this scope indexes with, for a page that only wants to say so, or
+ * `null` when nobody has decided yet.
  *
- * The settings page used to answer this through the generic per-phase resolver,
- * which reads `ai.config.json` and therefore always answered «Ollama,
- * nomic-embed-text» — free, on your own hardware. That is not where embedding
- * comes from: `resolveEmbedding` reads the model **pinned to the campaign**, and
- * failing that falls back to the key the table has. A table with no Ollama and a
- * Gemini key was being told its indexing ran at home while it was billed to
- * Google, which is the one thing the cost layer exists to prevent.
+ * Two ways of getting this wrong have already shipped, and the signature is what
+ * keeps both out.
  *
- * Synchronous, and deliberately without the liveness probe: this is a read of a
- * settings page, not the moment of indexing. It therefore assumes a configured
- * Ollama is reachable — the same assumption the cost estimate makes.
+ * The first was answering through the generic per-phase resolver, which reads
+ * `ai.config.json` and therefore always said «Ollama · nomic-embed-text» — free,
+ * on your own hardware — to tables whose indexing was in fact billed to Gemini.
+ * Embedding does not come from there: it lives in `campaigns.embedding_model`.
+ *
+ * The second was answering anyway when there is no pin, by replaying
+ * `chooseDefault` — which on the guild settings page, with no campaign in scope,
+ * means guessing what a hypothetical new campaign would pick and printing it in a
+ * column headed «model in use». A table holding both keys was shown OpenAI purely
+ * because `chooseCloudDefault` iterates that array first, while the cost panel on
+ * the same page named the model actually pinned. Two different models, one
+ * screen.
+ *
+ * So: **the pin or nothing**. Before the first indexing there is no answer, and a
+ * caller with nothing to show should show nothing. What it must not do is fall
+ * back onto the per-phase config, which is where the first bug came from.
+ *
+ * Synchronous on purpose: this is a settings page reading a column, not the
+ * moment of indexing.
  */
 export function describeEmbedding(scope: AiScope): EmbeddingModelInfo | null {
     const pinned = scope.campaignId ? pinnedFor(scope.campaignId) : undefined;
-    if (pinned?.embedding_model) {
-        return EMBEDDING_MODELS[pinned.embedding_model] ?? {
-            provider: 'ollama',
-            model: pinned.embedding_model,
-            dimension: pinned.embedding_dimension ?? 0,
-            usdPerMillionTokens: 0,
-        };
-    }
-    if (tenantOllamaUrl(scope)) return EMBEDDING_MODELS[DEFAULT_LOCAL_EMBEDDING_MODEL];
-    return chooseCloudDefault(scope);
+    if (!pinned?.embedding_model) return null;
+
+    // A table may have pinned an Ollama model we carry no entry for: it is a
+    // real answer about a real campaign, so it is described, not dropped.
+    return embeddingProfile(pinned.embedding_model) ?? {
+        provider: 'ollama',
+        model: pinned.embedding_model,
+        dimension: pinned.embedding_dimension ?? 0,
+        usdPerMillionTokens: 0,
+        maxInputTokens: 0,
+        format: (input: string) => input,
+    };
 }
 
 function credsFor(provider: AIProvider, scope: AiScope): ResolvedCredentials {
@@ -198,7 +216,7 @@ function credsFor(provider: AIProvider, scope: AiScope): ResolvedCredentials {
  * value does not matter — there are no fragments to filter.
  */
 export function campaignEmbeddingModel(campaignId: number): string {
-    return pinnedFor(campaignId)?.embedding_model ?? DEFAULT_LOCAL_EMBEDDING_MODEL;
+    return pinnedFor(campaignId)?.embedding_model ?? configuredLocalDefault().model;
 }
 
 /** Pins the model to the campaign, at the first indexing or at a reindex. */
@@ -207,9 +225,18 @@ export function pinEmbeddingModel(campaignId: number, model: string, dimension: 
         .run(model, dimension, campaignId);
 }
 
+/** Records a human configuration decision; automatic pipeline pins never call this. */
+export function confirmEmbeddingChoice(campaignId: number, actorUserId: string): void {
+    db.prepare(`
+        UPDATE campaigns
+           SET embedding_confirmed_at = ?, embedding_confirmed_by = ?
+         WHERE id = ? AND embedding_model IS NOT NULL
+    `).run(Date.now(), actorUserId, campaignId);
+}
+
 /** What indexing that many characters would cost, on the given model. */
 export function estimateEmbeddingCostUsd(model: string, totalChars: number): number | null {
-    const info = EMBEDDING_MODELS[model];
+    const info = embeddingProfile(model);
     if (!info) return null;
     // ~4 characters per token: the same approximation as the rest of the pipeline.
     return (totalChars / 4 / 1_000_000) * info.usdPerMillionTokens;

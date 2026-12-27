@@ -3,6 +3,7 @@ import { ApiBody, ApiConsumes, ApiCreatedResponse, ApiOperation } from '@nestjs/
 import { SessionGuard } from '../auth/session.guard';
 import type { AuthenticatedRequest } from '../auth/types';
 import { config } from '../../config';
+import { assertMutationOrigin } from '../common/mutationOrigin';
 import { CreatedReportDto, REPORT_SEVERITIES, REPORT_TYPES } from './dto/report.dto';
 import { sendReportEmail } from './reportEmail';
 import { ReportsService } from './reports.service';
@@ -29,22 +30,6 @@ const ALLOWED_FIELDS = new Set([
     'guildId',
     'appVersion',
 ]);
-
-function assertMutationOrigin(request: AuthenticatedRequest): void {
-    if (request.headers['sec-fetch-site'] === 'cross-site') {
-        throw new BadRequestException('Cross-site report mutations are not accepted');
-    }
-    const origin = request.headers.origin;
-    if (!origin) return;
-    try {
-        if (new URL(origin).origin !== new URL(config.discordOAuth.publicBaseUrl).origin) {
-            throw new BadRequestException('Invalid request origin');
-        }
-    } catch (error) {
-        if (error instanceof BadRequestException) throw error;
-        throw new BadRequestException('Invalid request origin');
-    }
-}
 
 function asString(value: unknown, field: string): string | undefined {
     if (value === undefined) return undefined;

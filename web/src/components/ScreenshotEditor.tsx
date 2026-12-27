@@ -420,7 +420,6 @@ export function ScreenshotEditor({ source, onConfirm, onCancel, onRetake, t }: S
                     onPointerMove={onPointerMove}
                     onPointerUp={onPointerUp}
                     onPointerCancel={onPointerUp}
-                    style={{ touchAction: 'none' }}
                 />
             </div>
 

@@ -8,6 +8,7 @@ import {
 
 describe('AI cost transparency', () => {
     const originalFetch = global.fetch;
+    const repeatText = (text: string, minChars: number) => text.repeat(Math.ceil(minChars / text.length));
 
     beforeEach(() => {
         resetUsdEurRateCache();
@@ -22,13 +23,13 @@ describe('AI cost transparency', () => {
         const estimate = estimateAgentCost({
             provider: 'gemini',
             model: 'gemini-3.1-pro-preview',
-            systemPromptChars: 400,
-            userPromptChars: 40_000,
-            toolSchemaChars: 2_000,
+            systemPrompt: repeatText('You are the Bardo, narrating a D&D campaign. ', 400),
+            userPrompt: repeatText('Il gruppo esplora il dungeon e affronta i mostri incontrati lungo il cammino. ', 40_000),
+            toolSchema: repeatText('{"name":"search_session_rag","parameters":{"type":"object"}}', 2_000),
             subjectCount: 4,
             maxTurns: 5,
             maxToolCalls: 3,
-            maxToolResultChars: 2_500,
+            expectedToolResultChars: 2_500,
         });
 
         expect(estimate.billable).toBe(true);
@@ -43,13 +44,13 @@ describe('AI cost transparency', () => {
         const estimate = estimateAgentCost({
             provider: 'ollama',
             model: 'local-model',
-            systemPromptChars: 100,
-            userPromptChars: 1_000,
-            toolSchemaChars: 100,
+            systemPrompt: repeatText('You are the Bardo. ', 100),
+            userPrompt: repeatText('Il gruppo esplora il dungeon. ', 1_000),
+            toolSchema: repeatText('{"name":"search_session_rag"}', 100),
             subjectCount: 1,
             maxTurns: 5,
             maxToolCalls: 3,
-            maxToolResultChars: 2_500,
+            expectedToolResultChars: 2_500,
         });
 
         expect(estimate.billable).toBe(false);
@@ -94,13 +95,13 @@ describe('AI cost transparency', () => {
         const estimate = estimateAgentCost({
             provider: 'anthropic',
             model: 'unknown-paid-model',
-            systemPromptChars: 100,
-            userPromptChars: 1_000,
-            toolSchemaChars: 100,
+            systemPrompt: repeatText('You are the Bardo. ', 100),
+            userPrompt: repeatText('Il gruppo esplora il dungeon. ', 1_000),
+            toolSchema: repeatText('{"name":"search_session_rag"}', 100),
             subjectCount: 1,
             maxTurns: 5,
             maxToolCalls: 3,
-            maxToolResultChars: 2_500,
+            expectedToolResultChars: 2_500,
         });
 
         expect(estimate.billable).toBe(true);

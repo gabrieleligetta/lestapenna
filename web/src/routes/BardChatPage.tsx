@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useParams, useSearchParams } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import {
+    useAiJob,
     useAskActions,
     useAskConversation,
     useAskConversations,
@@ -13,8 +15,11 @@ import { formatAiMoney } from '../components/aiCostFormatting';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { Empty, ErrorState, Loading } from '../components/StateViews';
 import { Icon } from '../components/icons';
+import { AiCostIndicator } from '../components/AiCostIndicator';
 import './bardChat.css';
 import { FormFeedback } from '../components/FormFeedback';
+import { jobErrorMessage } from '../aiJobError';
+
 
 /**
  * The chat with the Bardo.
@@ -23,9 +28,8 @@ import { FormFeedback } from '../components/FormFeedback';
  * campaign, and treating its text as an instant message would make it
  * indistinguishable from any other assistant.
  *
- * The price of the action is always visible above the composer and printed on
- * the send button: the question never leaves without the cost having been shown
- * first (pre-contractual information, `docs/CREDITS-ROLLOUT.md`).
+ * The cost context is always visible beside the composer, with the same coins
+ * indicator used by other paid actions in the app.
  */
 export function BardChatPage() {
     const { campaignId = '' } = useParams();
@@ -35,21 +39,71 @@ export function BardChatPage() {
 
     const [activeId, setActiveId] = useState<number | null>(null);
     const [question, setQuestion] = useState('');
+    const [conversationSearch, setConversationSearch] = useState('');
     const [renamingId, setRenamingId] = useState<number | null>(null);
     const [renameDraft, setRenameDraft] = useState('');
     const [pendingDelete, setPendingDelete] = useState<AskConversation | null>(null);
     /** The question in flight, shown immediately: waiting for an answer is long. */
     const [inFlight, setInFlight] = useState<string | null>(null);
+    /**
+     * The job writing the answer.
+     *
+     * The exchange is queued like every other paid action, so the page follows a
+     * row rather than an open connection: closing the tab no longer loses the
+     * question, and a provider that is away is waited out instead of failing.
+     */
+    const [jobId, setJobId] = useState<string | null>(null);
 
     const conversations = useAskConversations(campaignId);
     const conversation = useAskConversation(campaignId, activeId);
     const estimate = useAskEstimate(campaignId);
     const actions = useAskActions(campaignId);
+    const job = useAiJob(campaignId, jobId);
+    const queryClient = useQueryClient();
+    // Where the bell lands when it announces an answer.
+    const [search, setSearch] = useSearchParams();
 
     const threadRef = useRef<HTMLDivElement>(null);
+    const previousThread = useRef<number | null>(null);
+    const followThread = useRef(true);
     const items = conversations.data?.items ?? [];
+    const shownItems = items.filter((item) =>
+        (item.title || t.bard.untitled).toLocaleLowerCase(locale)
+            .includes(conversationSearch.trim().toLocaleLowerCase(locale)));
     const active = items.find((c) => c.id === activeId) ?? null;
     const messages = conversation.data?.messages ?? [];
+
+    // The answer is written outside this page, so this is where it is noticed:
+    // reload the thread when the job ends, and give the question back to the
+    // composer when it could not be answered at all.
+    const jobStatus = job.data?.status;
+    const jobFailed = jobStatus === 'failed';
+    useEffect(() => {
+        if (!jobId || !jobStatus) return;
+        if (jobStatus === 'succeeded') {
+            setInFlight(null);
+            setJobId(null);
+            void queryClient.invalidateQueries({ queryKey: ['campaigns', campaignId, 'ask'] });
+            return;
+        }
+        if (jobStatus === 'failed' || jobStatus === 'expired' || jobStatus === 'discarded' || jobStatus === 'cancelled') {
+            setJobId(null);
+            setInFlight((pending) => {
+                if (pending) setQuestion(pending);
+                return null;
+            });
+        }
+    }, [campaignId, jobId, jobStatus, queryClient]);
+
+    // A conversation named in the URL wins: it is how a notification reopens
+    // the thread its answer belongs to.
+    const requested = Number(search.get('conversation'));
+    useEffect(() => {
+        if (!Number.isInteger(requested) || requested <= 0) return;
+        setActiveId(requested);
+        search.delete('conversation');
+        setSearch(search, { replace: true });
+    }, [requested, search, setSearch]);
 
     // We land on the most recent conversation rather than on an empty panel
     // that forces an extra click. It depends on the id and not on the array:
@@ -62,6 +116,11 @@ export function BardChatPage() {
     useEffect(() => {
         const thread = threadRef.current;
         if (!thread) return;
+        if (previousThread.current !== activeId) {
+            previousThread.current = activeId;
+            followThread.current = true;
+        }
+        if (!followThread.current) return;
         // `scrollTo` does not exist everywhere (jsdom included): the position is
         // what matters, the smoothness is a bonus.
         if (typeof thread.scrollTo === 'function') {
@@ -69,10 +128,15 @@ export function BardChatPage() {
         } else {
             thread.scrollTop = thread.scrollHeight;
         }
-    }, [messages.length, inFlight]);
+    }, [activeId, messages.length, inFlight]);
 
     const readOnly = active !== null && !active.owned;
-    const canSend = canWrite && !readOnly && !actions.busy && question.trim().length > 0;
+    // `inFlight` and not `actions.busy`: the POST returns as soon as the
+    // question is queued, and the composer must stay shut until the answer
+    // exists — one exchange at a time is a rule of the conversation, and the
+    // server enforces it with a 409 either way.
+    const canSend = canWrite && !!estimate.data && !readOnly && !actions.busy && inFlight === null
+        && question.trim().length > 0;
 
     async function send() {
         const text = question.trim();
@@ -88,10 +152,15 @@ export function BardChatPage() {
 
         setQuestion('');
         setInFlight(text);
-        const answer = await actions.ask(conversationId, text);
-        setInFlight(null);
-        // The question did not go through: give it back to the composer, do not lose it.
-        if (!answer) setQuestion(text);
+        const accepted = await actions.ask(conversationId, text);
+        // Not accepted at all — an empty question, somebody else's thread, one
+        // already being answered: give it back to the composer, do not lose it.
+        if (!accepted) {
+            setInFlight(null);
+            setQuestion(text);
+            return;
+        }
+        setJobId(accepted.job_id);
     }
 
     async function startConversation() {
@@ -130,17 +199,34 @@ export function BardChatPage() {
                         {t.bard.newConversation}
                     </button>
 
+                    {items.length > 0 && (
+                        <input
+                            type="search"
+                            className="bard-rail__search"
+                            aria-label={t.bard.searchConversations}
+                            placeholder={t.bard.searchConversations}
+                            value={conversationSearch}
+                            onChange={(event) => setConversationSearch(event.target.value)}
+                        />
+                    )}
+
                     {items.length === 0 ? (
                         <Empty message={t.bard.noConversations} />
+                    ) : shownItems.length === 0 ? (
+                        <Empty
+                            message={t.common.noResults}
+                            action={<button type="button" onClick={() => setConversationSearch('')}>{t.common.clearFilters}</button>}
+                        />
                     ) : (
                         <ul className="bard-rail__list">
-                            {items.map((item) => (
+                            {shownItems.map((item) => (
                                 <li key={item.id}>
                                     <button
                                         type="button"
                                         className={`bard-rail__item${item.id === activeId ? ' is-active' : ''}`}
                                         onClick={() => setActiveId(item.id)}
                                         aria-current={item.id === activeId}
+                                        title={item.title || t.bard.untitled}
                                     >
                                         <span className="bard-rail__title">{item.title || t.bard.untitled}</span>
                                         <span className="bard-rail__meta">
@@ -208,20 +294,27 @@ export function BardChatPage() {
                                         >
                                             {active.shared ? t.bard.unshare : t.bard.share}
                                         </button>
-                                        <button
-                                            type="button"
-                                            className="danger-button"
-                                            onClick={() => setPendingDelete(active)}
-                                        >
-                                            {t.bard.deleteConversation}
-                                        </button>
                                     </div>
+                                    <button
+                                        type="button"
+                                        className="danger-button bard-thread-panel__delete"
+                                        onClick={() => setPendingDelete(active)}
+                                    >
+                                        {t.bard.deleteConversation}
+                                    </button>
                                 </>
                             )}
                         </div>
                     )}
 
-                    <div className="bard-thread" ref={threadRef}>
+                    <div
+                        className="bard-thread"
+                        ref={threadRef}
+                        onScroll={(event) => {
+                            const node = event.currentTarget;
+                            followThread.current = node.scrollHeight - node.scrollTop - node.clientHeight < 64;
+                        }}
+                    >
                         {active === null ? (
                             <Empty message={t.bard.selectConversation} />
                         ) : messages.length === 0 && inFlight === null ? (
@@ -239,7 +332,14 @@ export function BardChatPage() {
                                         </article>
                                         <p className="bard-thinking" role="status">
                                             <Icon name="sparkles" />
-                                            {t.bard.thinking}
+                                            {/* Queued again after nobody
+                                                answered: the wait is not a
+                                                failure, and saying so is the
+                                                difference between patience and
+                                                pressing send twice. */}
+                                            {job.data && job.data.status === 'queued' && job.data.attempts > 0
+                                                ? t.aiJobs.retrying(job.data.attempts)
+                                                : t.bard.thinking}
                                         </p>
                                     </>
                                 )}
@@ -277,15 +377,25 @@ export function BardChatPage() {
                                     }
                                 }}
                             />
+                            <p className="settings-hint">{t.bard.aiDisclosure}</p>
 
                             <div className="bard-cost">
                                 <CostLine estimate={estimate.data} />
-                                <button type="submit" className="primary bard-cost__send" disabled={!canSend}>
-                                    {t.bard.send}
-                                </button>
+                                {estimate.isError && (
+                                    <button type="button" onClick={() => void estimate.refetch()}>{t.common.retry}</button>
+                                )}
+                                <span className="ai-cost-action bard-cost__action">
+                                    <button type="submit" className="primary bard-cost__send" disabled={!canSend}>
+                                        {t.bard.send}
+                                    </button>
+                                    <AiCostIndicator
+                                        label={t.aiCost.indicatorLabel}
+                                        description={t.bard.costVaries}
+                                    />
+                                </span>
                             </div>
 
-                            <FormFeedback error={actions.error} />
+                            <FormFeedback error={actions.error ?? (jobFailed ? jobErrorMessage(job.data, t) : null)} />
                         </form>
                     )}
                 </section>
@@ -345,10 +455,11 @@ export function BardChatPage() {
      * before the question leaves for the model.
      */
     function CostLine({ estimate: data }: { estimate?: AskEstimate }) {
-        if (!data) return <span className="bard-cost__line">{t.common.loading}</span>;
+        if (!data) return <span className="bard-cost__line">{estimate.isError ? t.common.error : t.common.loading}</span>;
         return (
             <span className="bard-cost__line">
                 <span className="bard-cost__price">{t.bard.costLine(data.provider, data.model)}</span>
+                <span className="bard-cost__wallet">{t.bard.costVaries}</span>
             </span>
         );
     }

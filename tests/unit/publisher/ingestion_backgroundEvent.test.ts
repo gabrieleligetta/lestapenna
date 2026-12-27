@@ -1,11 +1,11 @@
 
 import { IngestionService, isNearDuplicateOfExistingHistory } from '../../../src/publisher/services/IngestionService';
-import { addNpcEvent, getNpcEntry } from '../../../src/db';
+import { addNpcEvent, findNpcByName } from '../../../src/db';
 
 jest.mock('../../../src/db/repositories/CampaignRepository', () => ({
     campaignRepository: {
         updatePartyAlignment: jest.fn(),
-        getFaction: jest.fn(),
+        findFactionByName: jest.fn(),
         createFaction: jest.fn(),
         updateFaction: jest.fn(),
         getEntityFactions: jest.fn(),
@@ -27,12 +27,11 @@ jest.mock('../../../src/db', () => ({
     removeLoot: jest.fn(),
     addQuest: jest.fn(),
     updateNpcEntry: jest.fn(),
-    getNpcEntry: jest.fn(),
-    updateLocation: jest.fn(),
+    findNpcByName: jest.fn(),
     updateAtlasEntry: jest.fn(),
     upsertMonster: jest.fn(),
     updateSessionPresentNPCs: jest.fn(),
-    markCharacterDirtyByName: jest.fn(),
+    markCharacterDirty: jest.fn(),
     markNpcDirty: jest.fn(),
     markAtlasDirty: jest.fn(),
     clearSessionDerivedData: jest.fn(),
@@ -44,7 +43,7 @@ jest.mock('../../../src/db', () => ({
     getNpcByAlias: jest.fn(),
     campaignRepository: {
         updatePartyAlignment: jest.fn(),
-        getFaction: jest.fn(),
+        findFactionByName: jest.fn(),
         createFaction: jest.fn(),
         updateFaction: jest.fn(),
         getEntityFactions: jest.fn(),
@@ -54,7 +53,7 @@ jest.mock('../../../src/db', () => ({
         setFactionReputation: jest.fn()
     },
     factionRepository: {
-        getFaction: jest.fn(),
+        findFactionByName: jest.fn(),
         createFaction: jest.fn(),
         updateFaction: jest.fn(),
         getEntityFactions: jest.fn(),
@@ -67,14 +66,20 @@ jest.mock('../../../src/db', () => ({
     },
     npcRepository: {
         updateNpcLastSeenLocation: jest.fn(),
-        getNpcByShortId: jest.fn().mockReturnValue(null)
+        getNpcByShortId: jest.fn().mockReturnValue(null),
+        findNpcByName: jest.fn().mockReturnValue(null),
+        createNpc: jest.fn().mockImplementation((_campaignId: number, name: string) => ({ id: 77, name })),
+        updateNpcDossier: jest.fn(),
     },
     locationRepository: {
         clearSessionLocationHistory: jest.fn(),
         getAtlasEntryByShortId: jest.fn(),
-        getAtlasEntryFull: jest.fn()
+        findAtlasEntryByName: jest.fn()
     }
 }));
+
+// The resolver reads the database this file mocks away: no NPC exists yet here.
+jest.mock('../../../src/services/entityResolver', () => ({ resolveEntity: jest.fn(() => null), resolveEntityId: jest.fn(() => null) }));
 
 jest.mock('../../../src/bard', () => ({
     ingestSessionComplete: jest.fn(),
@@ -141,7 +146,7 @@ describe('IngestionService - BACKGROUND event backfill from npc_dossier_updates'
     beforeEach(() => {
         service = new IngestionService();
         jest.clearAllMocks();
-        (getNpcEntry as jest.Mock).mockReturnValue(null);
+        (findNpcByName as jest.Mock).mockReturnValue(null);
     });
 
     it('persists a new dossier fact as a zero-weight BACKGROUND npc_history event', async () => {
@@ -156,8 +161,7 @@ describe('IngestionService - BACKGROUND event backfill from npc_dossier_updates'
         await service.processBatchEvents(campaignId, sessionId, result);
 
         expect(addNpcEvent).toHaveBeenCalledWith(
-            campaignId,
-            'Helena',
+            77,
             sessionId,
             'Ha perso il fratello a causa del contagio fungino.',
             'BACKGROUND',
@@ -186,7 +190,7 @@ describe('IngestionService - BACKGROUND event backfill from npc_dossier_updates'
         await service.processBatchEvents(campaignId, sessionId, result);
 
         expect(addNpcEvent).not.toHaveBeenCalledWith(
-            expect.anything(), expect.anything(), expect.anything(), expect.anything(),
+            expect.anything(), expect.anything(), expect.anything(),
             'BACKGROUND', expect.anything(), expect.anything(), expect.anything(), expect.anything()
         );
     });

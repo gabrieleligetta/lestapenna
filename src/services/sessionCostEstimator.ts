@@ -7,6 +7,9 @@ import { costUsdFor, hasKnownPrice, resolvePricingFor, type PricingSource } from
 import { getUsdEurRate, usdToEur } from './aiCostTransparency';
 import type { AIProvider } from '../config';
 import type { AiPhase, AiScope } from '../bard/ai/types';
+import { logger } from '../utils/logger';
+
+const log = logger('CostEstimator');
 
 /**
  * Roughly what recording a session will cost.
@@ -158,7 +161,7 @@ export interface SessionCostEstimate {
  *
  * ⚠️ The duration is **approximated by the time span of the recordings** —
  * from the first to the last — because no table keeps the minutes of audio
- * per session (`usage_tracking` aggregates by guild and month). It is an
+ * per session. It is an
  * over-estimate: it includes the pauses when nobody speaks. For an estimate that is
  * fine, and it errs on the right side.
  */
@@ -224,7 +227,7 @@ function observedTokensPerSession(guildId: string): Map<string, { input: number;
                SUM(output_tokens) AS output_tokens
         FROM ai_usage_log
         WHERE guild_id = ?
-        GROUP BY session_id, phase
+        GROUP BY run_id, phase
     `).all(guildId) as Array<{ phase: string; input_tokens: number; output_tokens: number }>;
 
     const byPhase = new Map<string, Array<{ input: number; output: number }>>();
@@ -391,7 +394,13 @@ async function estimateEmbedding(
     audioMinutes: number,
     observed: Map<string, { input: number; output: number }>,
 ): Promise<PhaseCostEstimate | null> {
-    const resolved = await resolveEmbedding(scope, { probeOllama: false }).catch(() => null);
+    const resolved = await resolveEmbedding(scope, { probeOllama: false }).catch((error) => {
+        // Returning null drops the whole phase out of the estimate, so the table
+        // is shown a total that is short by an unnamed amount. The estimate
+        // still goes out — but the log has to be able to explain the gap.
+        log.warn(`EMBEDDING_ESTIMATE_SKIPPED, the session estimate excludes this phase: ${(error as Error).message}`, { guildId: scope.guildId });
+        return null;
+    });
     if (!resolved) return null;
 
     const rate = observed.get('embeddings') ?? DEFAULT_TOKENS_PER_MINUTE.embedding;

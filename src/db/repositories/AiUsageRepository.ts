@@ -34,6 +34,9 @@ export interface PhaseCostBreakdown {
     output_tokens: number;
     cached_input_tokens: number;
     requests: number;
+    /** Comma-separated, as SQLite's GROUP_CONCAT returns them. */
+    providers: string;
+    models: string;
 }
 
 export const aiUsageRepository = {
@@ -47,17 +50,20 @@ export const aiUsageRepository = {
         const insertMany = db.transaction((rows: AiUsageLogInput[]) => {
             const insert = db.prepare(`
                 INSERT INTO ai_usage_log (
-                    session_id, guild_id, campaign_id, phase, provider, model,
+                    run_id, session_id, guild_id, campaign_id, phase, provider, model,
                     input_tokens, output_tokens, cached_input_tokens,
                     input_price_per_million, output_price_per_million, cached_input_price_per_million,
                     cost_usd, cost_eur, usd_per_eur, exchange_rate_source,
                     exchange_rate_date, exchange_rate_fetched_at, created_at, pricing_source
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `);
+            // The run is what the money is filed under; the session only when the run is one.
+            const isSession = db.prepare('SELECT 1 FROM sessions WHERE session_id = ?').get(sessionId) !== undefined;
             const now = Date.now();
             for (const r of rows) {
                 insert.run(
                     sessionId,
+                    isSession ? sessionId : null,
                     guildId,
                     campaignId,
                     r.phase,
@@ -94,7 +100,7 @@ export const aiUsageRepository = {
                    END AS cost_eur,
                    COALESCE(SUM(input_tokens), 0) AS input_tokens,
                    COALESCE(SUM(output_tokens), 0) AS output_tokens
-            FROM ai_usage_log WHERE session_id = ?
+            FROM ai_usage_log WHERE run_id = ?
         `).get(sessionId) as { cost_usd: number; cost_eur: number | null; input_tokens: number; output_tokens: number };
     },
 
@@ -110,8 +116,10 @@ export const aiUsageRepository = {
                    SUM(input_tokens) AS input_tokens,
                    SUM(output_tokens) AS output_tokens,
                    SUM(cached_input_tokens) AS cached_input_tokens,
-                   COUNT(*) AS requests
-            FROM ai_usage_log WHERE session_id = ?
+                   COUNT(*) AS requests,
+                   GROUP_CONCAT(DISTINCT provider) AS providers,
+                   GROUP_CONCAT(DISTINCT model) AS models
+            FROM ai_usage_log WHERE run_id = ?
             GROUP BY phase ORDER BY cost_usd DESC
         `).all(sessionId) as PhaseCostBreakdown[];
     },
@@ -126,7 +134,7 @@ export const aiUsageRepository = {
                        WHEN COUNT(cost_eur) = COUNT(*) THEN SUM(cost_eur)
                        ELSE NULL
                    END AS cost_eur,
-                   COUNT(DISTINCT session_id) AS sessions
+                   COUNT(DISTINCT run_id) AS sessions
             FROM ai_usage_log WHERE guild_id = ?
             GROUP BY month ORDER BY month DESC LIMIT ?
         `).all(guildId, months) as Array<{ month: string; cost_usd: number; cost_eur: number | null; sessions: number }>;
@@ -151,7 +159,7 @@ export const aiUsageRepository = {
                        WHEN COUNT(cost_eur) = COUNT(*) THEN SUM(cost_eur)
                        ELSE NULL
                    END AS cost_eur
-            FROM ai_usage_log WHERE session_id = ?
+            FROM ai_usage_log WHERE run_id = ?
         `).get(runId) as { rows: number; cost_usd: number | null; cost_eur: number | null };
 
         if (!row || row.rows === 0) return { costUsd: null, costEur: null, rows: 0 };
@@ -160,6 +168,6 @@ export const aiUsageRepository = {
 
     /** Raw rows of a session (full drill-down, e.g. for debugging/auditing). */
     getSessionEntries: (sessionId: string): AiUsageLogEntry[] => {
-        return db.prepare(`SELECT * FROM ai_usage_log WHERE session_id = ? ORDER BY created_at ASC`).all(sessionId) as AiUsageLogEntry[];
+        return db.prepare(`SELECT * FROM ai_usage_log WHERE run_id = ? ORDER BY created_at ASC`).all(sessionId) as AiUsageLogEntry[];
     },
 };

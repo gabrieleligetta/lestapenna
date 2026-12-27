@@ -3,33 +3,65 @@ import {
     AlignmentHistoryTable,
     isAlignmentHistoryTable,
     recomputeAlignmentForHistory,
+    recomputeFactionAlignments,
 } from './shared';
+import { getReputationLabel } from '../../utils/alignmentUtils';
 
-/** The column carrying the entity name in the weighted history tables. */
-const ALIGNMENT_NAME_COLUMN: Record<AlignmentHistoryTable, string> = {
-    npc_history: 'npc_name',
-    character_history: 'character_name',
-    faction_history: 'faction_name',
+/** The key to the entity in the weighted history tables. */
+const ALIGNMENT_KEY_COLUMN: Record<AlignmentHistoryTable, string> = {
+    npc_history: 'entity_id',
+    character_history: 'character_id',
+    faction_history: 'entity_id',
 };
 
 /**
- * Campaign + name of the entity the event belongs to, read from the row
+ * Campaign + key of the entity the event belongs to, read from the row
  * itself: needed to re-aggregate the alignment after an edit or a deletion.
  * `tableName` is always a literal from the caller, never user input.
  */
 function eventOwner(
     tableName: AlignmentHistoryTable,
     eventId: number,
-): { campaign_id: number; name: string | null } | undefined {
+): EventOwner | undefined {
+    const reputation = tableName === 'faction_history' ? 'COALESCE(reputation_change_value, 0)' : '0';
     return db.prepare(
-        `SELECT campaign_id, ${ALIGNMENT_NAME_COLUMN[tableName]} AS name
+        `SELECT campaign_id, ${ALIGNMENT_KEY_COLUMN[tableName]} AS owner_id, ${reputation} AS reputation_change_value
          FROM ${tableName} WHERE id = ?`
-    ).get(eventId) as { campaign_id: number; name: string | null } | undefined;
+    ).get(eventId) as EventOwner | undefined;
+}
+
+interface EventOwner {
+    campaign_id: number;
+    /** The history row's own key to its entity. */
+    owner_id: number | null;
+    reputation_change_value: number;
 }
 
 export interface EventWeights {
     moral_weight?: number;
     ethical_weight?: number;
+    reputation_change_value?: number;
+}
+
+function applyFactionReputationDelta(
+    owner: { campaign_id: number; owner_id: number | null },
+    delta: number,
+): void {
+    if (delta === 0) return;
+    const faction = db.prepare('SELECT id FROM factions WHERE id = ? AND is_party = 0')
+        .get(owner.owner_id) as { id: number } | undefined;
+    if (!faction) return;
+    db.prepare(`
+        INSERT INTO faction_reputation (campaign_id, faction_id, reputation, reputation_score)
+        VALUES (@campaignId, @factionId, @label, MIN(50, MAX(-50, @delta)))
+        ON CONFLICT(campaign_id, faction_id) DO UPDATE SET
+            reputation_score = MIN(50, MAX(-50, COALESCE(reputation_score, 0) + @delta)),
+            last_updated = CURRENT_TIMESTAMP
+    `).run({ campaignId: owner.campaign_id, factionId: faction.id, label: getReputationLabel(delta), delta });
+    const score = db.prepare(`SELECT reputation_score FROM faction_reputation
+        WHERE campaign_id = ? AND faction_id = ?`).get(owner.campaign_id, faction.id) as { reputation_score: number };
+    db.prepare(`UPDATE faction_reputation SET reputation = ? WHERE campaign_id = ? AND faction_id = ?`)
+        .run(getReputationLabel(score.reputation_score), owner.campaign_id, faction.id);
 }
 
 export const eventRepository = {
@@ -77,6 +109,10 @@ export const eventRepository = {
             sets.push('ethical_weight = @ethicalWeight');
             params.ethicalWeight = weights.ethical_weight;
         }
+        if (tableName === 'faction_history' && weights?.reputation_change_value !== undefined) {
+            sets.push('reputation_change_value = @reputationChange');
+            params.reputationChange = weights.reputation_change_value;
+        }
 
         if (tableName === 'world_history') {
             sets.push('rag_sync_needed = 1');
@@ -96,12 +132,18 @@ export const eventRepository = {
             `).run(params);
             changed = res.changes > 0;
 
-            if (changed && owner?.name) {
+            if (changed && owner?.owner_id != null) {
+                if (tableName === 'faction_history' && weights?.reputation_change_value !== undefined) {
+                    applyFactionReputationDelta(owner, weights.reputation_change_value - owner.reputation_change_value);
+                }
                 recomputeAlignmentForHistory(
                     owner.campaign_id,
                     tableName as AlignmentHistoryTable,
-                    owner.name,
+                    owner.owner_id,
                 );
+                // A member's event moves the factions they belong to: which ones is
+                // cheaper to recompute than to work out (a few dozen per campaign).
+                if (tableName !== 'faction_history') recomputeFactionAlignments(owner.campaign_id);
             }
         })();
 
@@ -111,7 +153,7 @@ export const eventRepository = {
     /**
      * Deletes a generic event. On a weighted history table the parent entity's
      * alignment is re-aggregated afterwards, since the deleted row was one of
-     * the samples the average was built from.
+     * the weights the score is summed from.
      */
     deleteEvent: (tableName: string, eventId: number): boolean => {
         const weighted = isAlignmentHistoryTable(tableName);
@@ -123,69 +165,22 @@ export const eventRepository = {
             const res = db.prepare(`DELETE FROM ${tableName} WHERE id = ?`).run(eventId);
             changed = res.changes > 0;
 
-            if (changed && owner?.name) {
+            if (changed && owner?.owner_id != null) {
+                if (tableName === 'faction_history') {
+                    applyFactionReputationDelta(owner, -owner.reputation_change_value);
+                }
                 recomputeAlignmentForHistory(
                     owner.campaign_id,
                     tableName as AlignmentHistoryTable,
-                    owner.name,
+                    owner.owner_id,
                 );
+                // A member's event moves the factions they belong to: which ones is
+                // cheaper to recompute than to work out (a few dozen per campaign).
+                if (tableName !== 'faction_history') recomputeFactionAlignments(owner.campaign_id);
             }
         })();
 
         return changed;
     },
 
-    /**
-     * Gets a single event by ID
-     */
-    getEventById: (tableName: string, eventId: number): any | undefined => {
-        return db.prepare(`SELECT * FROM ${tableName} WHERE id = ?`).get(eventId);
-    },
-
-    /**
-     * Adds a new event to any history table
-     */
-    addEvent: (
-        tableName: string,
-        entityColumn: string,
-        entityValue: string,
-        campaignId: number,
-        description: string,
-        type: string,
-        sessionId?: string,
-        timestamp?: number,
-        secondaryEntityColumn?: string,
-        secondaryEntityValue?: string
-    ): void => {
-        let columns = `(campaign_id, ${entityColumn}, session_id, description, event_type, timestamp, is_manual`;
-        let values = `VALUES (@campaignId, @entityValue, @sessionId, @description, @type, @timestamp, 1`;
-        const params: any = {
-            campaignId,
-            entityValue,
-            sessionId: sessionId || null,
-            description,
-            type,
-            timestamp: timestamp || Date.now()
-        };
-
-        if (secondaryEntityColumn && secondaryEntityValue) {
-            columns += `, ${secondaryEntityColumn}`;
-            values += `, @secondaryEntityValue`;
-            params.secondaryEntityValue = secondaryEntityValue;
-        }
-
-        if (tableName === 'world_history') {
-            columns += `, rag_sync_needed`;
-            values += `, 1`;
-        }
-
-        columns += `)`;
-        values += `)`;
-
-        db.prepare(`
-            INSERT INTO ${tableName}
-            ${columns}
-            ${values}
-        `).run(params);
-    }
 };

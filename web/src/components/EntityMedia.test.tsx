@@ -152,6 +152,59 @@ describe('EntityMedia', () => {
         expect(await screen.findByText('Image updated')).toBeInTheDocument();
         expect(uploaded).toBe(true);
     });
+
+    it('shows one image task at a time', async () => {
+        const user = userEvent.setup();
+        renderWithProviders(
+            <EntityMediaManager
+                campaignId="7"
+                entityType="npc"
+                entityId="npc1"
+                image={null}
+                canEdit
+            />,
+        );
+
+        await user.click(screen.getByText('Image'));
+        expect(screen.getByLabelText('Upload')).toBeInTheDocument();
+        expect(screen.queryByRole('heading', { name: 'Generate with AI' })).not.toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'Generate with AI' }));
+        expect(await screen.findByRole('heading', { name: 'Generate with AI' })).toBeInTheDocument();
+        expect(screen.queryByLabelText('Upload')).not.toBeInTheDocument();
+    });
+
+    it('keeps technical image metadata out of the ordinary management flow', async () => {
+        const user = userEvent.setup();
+        server.use(
+            http.get('/api/v1/campaigns/7/npc/npc1/images', () => HttpResponse.json([])),
+        );
+        renderWithProviders(
+            <EntityMediaManager
+                campaignId="7"
+                entityType="npc"
+                entityId="npc1"
+                image={{
+                    id: 'm1',
+                    thumbnailUrl: '/thumb',
+                    displayUrl: '/display',
+                    width: 800,
+                    height: 1000,
+                    altText: 'Portrait',
+                    focalX: 35,
+                    focalY: 65,
+                    updatedAt: 1,
+                }}
+                canEdit
+            />,
+        );
+
+        await user.click(screen.getByText('Image'));
+        expect(screen.getByLabelText('Upload')).toBeInTheDocument();
+        expect(screen.queryByLabelText('Alternative text')).not.toBeInTheDocument();
+        expect(screen.queryByText(/Focal point/)).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Save details' })).not.toBeInTheDocument();
+    });
 });
 
 /**

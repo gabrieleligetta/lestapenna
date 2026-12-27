@@ -19,6 +19,7 @@ export function ReferenceMetadataFields({
     instruction,
     autoSelect,
     kind,
+    takenRoles,
     disabled = false,
     showAutoSelect = false,
     onRolesChange,
@@ -29,6 +30,14 @@ export function ReferenceMetadataFields({
     instruction: string;
     autoSelect?: boolean;
     kind?: SubjectKind;
+    /**
+     * Tags the sibling pictures of this same subject already claim.
+     *
+     * Passed only where several pictures of one subject are being tagged side by
+     * side; a panel editing one picture on its own has no siblings and leaves it
+     * out.
+     */
+    takenRoles?: ReferenceRole[];
     disabled?: boolean;
     showAutoSelect?: boolean;
     onRolesChange: (roles: ReferenceRole[]) => void;
@@ -56,8 +65,12 @@ export function ReferenceMetadataFields({
 
     // Offered, not enforced: a tag saved before the picture was recatalogued
     // still shows as a chip above, it simply cannot be added again from here.
+    // The same rule covers a tag another picture of this subject already holds —
+    // it stops being offered, and a duplicate saved earlier stays a removable
+    // chip rather than disappearing under the user.
     const offered = kind ? REFERENCE_ROLES_BY_KIND[kind] : REFERENCE_ROLES;
-    const available = offered.filter((role) => !roles.includes(role));
+    const available = offered.filter((role) => !roles.includes(role)
+        && !takenRoles?.includes(role));
 
     return (
         <div className="reference-metadata">
@@ -113,19 +126,26 @@ export function ReferenceMetadataFields({
                 />
             </label>
             {showAutoSelect && (
-                <button
-                    type="button"
-                    role="switch"
-                    aria-checked={autoSelect ?? false}
-                    className="reference-metadata__auto-select"
-                    disabled={disabled}
-                    onClick={() => onAutoSelectChange?.(!(autoSelect ?? false))}
-                >
-                    <span className="reference-metadata__switch-track" aria-hidden="true">
-                        <span />
-                    </span>
-                    <span>{t.references.autoSelect}</span>
-                </button>
+                <div>
+                    <button
+                        type="button"
+                        role="switch"
+                        aria-checked={autoSelect ?? false}
+                        className="reference-metadata__auto-select"
+                        disabled={disabled}
+                        onClick={() => onAutoSelectChange?.(!(autoSelect ?? false))}
+                    >
+                        <span className="reference-metadata__switch-track" aria-hidden="true">
+                            <span />
+                        </span>
+                        <span>{t.references.autoSelect}</span>
+                    </button>
+                    {/* The switch reads like a choice about this generation and is
+                        not one: it is the picture's own standing instruction, and
+                        saying so is the difference between a feature people use
+                        and one they never find. */}
+                    <p className="settings-hint">{t.references.autoSelectHint}</p>
+                </div>
             )}
         </div>
     );

@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { EntityImageGenerator } from './EntityImageGenerator';
+import { EntityImageGenerator, withoutDuplicateRoles } from './EntityImageGenerator';
 import { renderWithProviders } from '../test/renderWithProviders';
 import { HttpResponse, http, server } from '../test/server';
 
@@ -29,10 +29,26 @@ beforeEach(() => {
             generated_at: 1,
             stale_since_session_id: null,
         })),
+        http.get('/api/v1/campaigns/7/mentions', () => HttpResponse.json(MENTIONS)),
         http.get(`${BASE}/references`, () => HttpResponse.json([])),
+        http.get('/api/v1/campaigns/7/reference-presets', () => HttpResponse.json([])),
         http.get(`${BASE}/pending`, () => HttpResponse.json(null)),
     );
 });
+
+/** The register a description can point at, as the picker reads it. */
+const MENTIONS = [
+    { kind: 'party', key: '', name: 'La Compagnia', token: 'La_Compagnia', has_image: false, has_dossier: false },
+    { kind: 'artifact', key: 'kish1', name: 'Kishot', token: 'Kishot', has_image: true, has_dossier: true },
+    {
+        kind: 'location',
+        key: 'nos01',
+        name: 'Nosocomio Ala Est',
+        token: 'Nosocomio_Ala_Est',
+        has_image: false,
+        has_dossier: false,
+    },
+];
 
 const ESTIMATE = {
     mode: 'auto',
@@ -46,6 +62,8 @@ const ESTIMATE = {
     estimated_cost_eur: 0.037,
     reference_count: 0,
     reference_input_cost_included: true,
+    cast: [],
+    appearance_analyses: 0,
     exchange_rate: { source: 'ECB', usd_per_eur: 1.1, rate_date: '2026-08-10', fetched_at: 1 },
 };
 
@@ -109,8 +127,52 @@ function render(props: Partial<Parameters<typeof EntityImageGenerator>[0]> = {})
  * the product, so the tests that matter are the ones proving nobody can spend
  * without seeing the price, and that an unknown rate is never dressed up as free.
  */
+describe('withoutDuplicateRoles', () => {
+    it('leaves a tag with the earliest picture that claims it', () => {
+        const kept = withoutDuplicateRoles([
+            { id: 'a', roles: ['subject_identity', 'face'], instruction: null, priority: 1 },
+            { id: 'b', roles: ['subject_identity', 'hair'], instruction: null, priority: 2 },
+        ]);
+
+        expect(kept).toEqual([
+            { id: 'a', roles: ['subject_identity', 'face'], instruction: null, priority: 1 },
+            { id: 'b', roles: ['hair'], instruction: null, priority: 2 },
+        ]);
+    });
+
+    it('drops a picture whose every tag is already claimed', () => {
+        // Two catalogued portraits of one subject arrive tagged identically:
+        // preselecting the second spends tokens on an input governing nothing.
+        const kept = withoutDuplicateRoles([
+            { id: 'a', roles: ['subject_identity'], instruction: null, priority: 1 },
+            { id: 'b', roles: ['subject_identity'], instruction: null, priority: 2 },
+        ]);
+
+        expect(kept.map((entry) => entry.id)).toEqual(['a']);
+    });
+
+    it('renumbers what survives, so the contract has no gap in its order', () => {
+        const kept = withoutDuplicateRoles([
+            { id: 'a', roles: ['subject_identity'], instruction: null, priority: 1 },
+            { id: 'b', roles: ['subject_identity'], instruction: null, priority: 2 },
+            { id: 'c', roles: ['style'], instruction: null, priority: 3 },
+        ]);
+
+        expect(kept.map((entry) => [entry.id, entry.priority])).toEqual([['a', 1], ['c', 2]]);
+    });
+
+    it('keeps distinct tags untouched', () => {
+        const references: Parameters<typeof withoutDuplicateRoles>[0] = [
+            { id: 'a', roles: ['subject_identity'], instruction: null, priority: 1 },
+            { id: 'b', roles: ['style'], instruction: 'keep the hatching', priority: 2 },
+        ];
+
+        expect(withoutDuplicateRoles(references)).toEqual(references);
+    });
+});
+
 describe('EntityImageGenerator', () => {
-    it('preselects contextual references and sends several tags plus one instruction', async () => {
+    it('preselects contextual references and sends them as the picker holds them', async () => {
         const user = userEvent.setup();
         let quoted: any;
         server.use(
@@ -138,25 +200,22 @@ describe('EntityImageGenerator', () => {
         );
 
         render();
+        await user.click(screen.getByText('Direction and references'));
         const astridToggle = await screen.findByRole('button', { name: /Astrid source/ });
         expect(astridToggle).toHaveAttribute('aria-pressed', 'true');
         const astrid = within(astridToggle.closest('li')!);
         expect(astrid.queryByRole('checkbox')).not.toBeInTheDocument();
-        expect(astrid.getByText('Subject identity')).toBeInTheDocument();
-        await user.selectOptions(astrid.getByRole('combobox', { name: 'Add a tag' }), 'hair');
-        expect(astrid.getByText('Hair')).toBeInTheDocument();
-        await user.type(
-            astrid.getByPlaceholderText(/keep the clothing design/i),
-            'Keep the same face and make the robe white.',
-        );
+        // No tag form here at all: what a picture of the subject is for is the
+        // server's answer, not a checklist somebody fills in before generating.
+        expect(screen.queryByRole('combobox', { name: 'Add a tag' })).not.toBeInTheDocument();
         await user.click(screen.getByRole('button', { name: /^Generate$/ }));
 
         await waitFor(() => expect(quoted).toBeTruthy());
         expect(quoted.references).toEqual([
             {
                 id: 'media:m1',
-                roles: ['subject_identity', 'hair'],
-                instruction: 'Keep the same face and make the robe white.',
+                roles: ['subject_identity'],
+                instruction: null,
                 priority: 1,
             },
             {
@@ -168,46 +227,87 @@ describe('EntityImageGenerator', () => {
         ]);
     });
 
-    it('offers a place the tags a place can have, and not a person\'s', async () => {
-        const PLACE = '/api/v1/campaigns/7/location/loc1/image/generate';
+    it('names the card that is the subject\'s own look', async () => {
+        // Report #38, second half: the card carrying the subject's likeness read
+        // like any other reference, and said nothing about whose it was.
+        const user = userEvent.setup();
         server.use(
-            http.get('/api/v1/campaigns/7/location/loc1/profile', () => HttpResponse.json({
-                kind: 'place',
-                fields: ['architecture'],
-                manual_fields: [],
-                appearance: { architecture: 'basalt towers' },
-                appearance_text: 'basalt towers',
-                personality: null,
-                personality_text: null,
-                evidence: [],
-                confidence: 'HIGH',
-                is_manual: false,
-                provider: 'gemini',
-                model: 'gemini-3-flash-preview',
-                generated_at: 1,
-                stale_since_session_id: null,
-            })),
-            http.get(`${PLACE}/references`, () => HttpResponse.json([{
+            http.get('/api/v1/campaigns/7/mentions', () => HttpResponse.json([
+                ...MENTIONS,
+                { kind: 'npc', key: 'npc1', name: 'Astrid Foe', token: 'Astrid_Foe', has_image: true, has_dossier: true },
+            ])),
+            http.get(`${BASE}/references`, () => HttpResponse.json([{
                 id: 'media:m1',
                 scope: 'entity',
-                imageUrl: '/keep.webp',
-                label: 'The black keep',
+                imageUrl: '/reference.webp',
+                label: 'Astrid Foe',
                 roles: ['subject_identity'],
                 instruction: null,
                 auto_selected: true,
             }])),
-            http.get(`${PLACE}/pending`, () => HttpResponse.json(null)),
+            http.get('/api/v1/campaigns/7/reference-presets', () => HttpResponse.json([])),
         );
 
-        render({ entityType: 'location', entityId: 'loc1' });
-        const toggle = await screen.findByRole('button', { name: /The black keep/ });
-        const keep = within(toggle.closest('li')!);
-        const offered = within(keep.getByRole('combobox', { name: 'Add a tag' }))
-            .getAllByRole('option')
-            .map((option) => option.textContent);
+        render({
+            image: {
+                id: 'm1',
+                thumbnailUrl: '/t',
+                displayUrl: '/d',
+                width: 8,
+                height: 10,
+                altText: null,
+                source: 'ai',
+                generationMode: 'auto',
+                generationPrompt: null,
+                updatedAt: 1,
+            },
+        });
+        await user.click(screen.getByText('Direction and references'));
 
-        expect(offered).toEqual(expect.arrayContaining(['Architecture', 'Landscape', 'Materials']));
-        expect(offered).not.toEqual(expect.arrayContaining(['Hair', 'Armour and equipment']));
+        // It says which name it is, rather than the anonymous «always used».
+        expect(await screen.findByText('original look — @Astrid_Foe')).toBeInTheDocument();
+        expect(screen.queryByText('always used')).not.toBeInTheDocument();
+    });
+
+    it('keeps a selection made here as a look, instead of asking for it twice', async () => {
+        // Report #38: the panel could apply a saved look but not save one, so a
+        // selection made here only survived by being redone from memory in the
+        // editor under the gallery.
+        const user = userEvent.setup();
+        let saved: any;
+        server.use(
+            http.get(`${BASE}/references`, () => HttpResponse.json([{
+                id: 'media:m1',
+                scope: 'entity',
+                imageUrl: '/reference.webp',
+                label: 'Astrid source',
+                roles: ['subject_identity'],
+                instruction: null,
+                auto_selected: true,
+            }])),
+            http.get('/api/v1/campaigns/7/reference-presets', () => HttpResponse.json([])),
+            http.post('/api/v1/campaigns/7/reference-presets', async ({ request }) => {
+                saved = await request.json();
+                return HttpResponse.json({ id: 'look-1' });
+            }),
+        );
+
+        render();
+        await user.click(screen.getByText('Direction and references'));
+        await screen.findByRole('button', { name: /Astrid source/ });
+
+        await user.click(screen.getByRole('button', { name: 'Save this selection' }));
+
+        const editor = within(await screen.findByRole('dialog'));
+        await user.type(editor.getByRole('textbox', { name: 'Name' }), 'in pyjamas');
+        await user.click(editor.getByRole('button', { name: 'Save this selection' }));
+
+        await waitFor(() => expect(saved).toBeTruthy());
+        expect(saved.entity_type).toBe('npc');
+        expect(saved.entity_key).toBe('npc1');
+        expect(saved.entries).toEqual([
+            { id: 'media:m1', roles: ['subject_identity'], instruction: null, priority: 1 },
+        ]);
     });
 
     it('shows the cost and waits for a confirmation before spending anything', async () => {
@@ -347,6 +447,43 @@ describe('EntityImageGenerator', () => {
         expect(screen.getByRole('button', { name: /Generate/ })).toBeEnabled();
     });
 
+    it('keeps every source mode selectable when an entity has no appearance dossier', async () => {
+        const user = userEvent.setup();
+        server.use(
+            http.get('/api/v1/campaigns/7/npc/npc1/profile', () => HttpResponse.json({
+                kind: 'person',
+                fields: [],
+                manual_fields: [],
+                appearance: {},
+                appearance_text: null,
+                personality: null,
+                personality_text: null,
+                evidence: [],
+                confidence: 'LOW',
+                is_manual: false,
+                provider: null,
+                model: null,
+                generated_at: null,
+                stale_since_session_id: null,
+            })),
+        );
+
+        render();
+
+        const campaign = await screen.findByRole('radio', { name: /From the campaign/ });
+        const description = screen.getByRole('radio', { name: /From your description/ });
+        const both = screen.getByRole('radio', { name: /Both sources/ });
+        expect(campaign).toBeEnabled();
+        expect(description).toBeEnabled();
+        expect(both).toBeEnabled();
+
+        await user.click(description);
+        await user.click(both);
+        expect(both).toBeChecked();
+        expect(screen.getByRole('button', { name: /Generate/ })).toBeDisabled();
+        expect(screen.getByText(/Nothing here yet says what this subject looks like/)).toBeInTheDocument();
+    });
+
     it('reopens on a generated picture with the same request, ready to be edited', async () => {
         // The stored words are a starting point, not a locked value: repeating
         // the request and amending it are the same one-click path.
@@ -408,5 +545,120 @@ describe('EntityImageGenerator', () => {
         const alert = await screen.findByRole('alert');
         expect(alert).toHaveTextContent(/busy or unreachable/);
         expect(alert).toHaveTextContent(/try again/i);
+    });
+});
+
+/**
+ * Pointing at the campaign's own records from inside a description.
+ *
+ * The mechanism has to be legible without being explained, so what these check
+ * is what a person sees: the register opens on `@` the way it does in the
+ * Discord this bot lives in, the chosen name is marked in the text, and the
+ * report says which names arrived as pictures and which only as words —
+ * before the confirmation, not after it.
+ */
+describe('mentions in the description', () => {
+    it('opens the register on @ and writes the chosen name into the words', async () => {
+        const user = userEvent.setup();
+        render();
+
+        await user.click(await screen.findByRole('radio', { name: /From your description/ }));
+        const field = screen.getByRole('textbox');
+
+        await user.type(field, 'The company finds @Kis');
+        await user.click(await screen.findByRole('option', { name: /Kishot/ }));
+
+        expect((field as HTMLTextAreaElement).value).toContain('@Kishot');
+        // The pointer never lives in the text: what is typed stays readable,
+        // and the id travels beside it.
+        expect((field as HTMLTextAreaElement).value).not.toContain('kish1');
+    });
+
+    it('marks a chosen name and leaves an unrecognised one plainly unmarked', async () => {
+        const user = userEvent.setup();
+        const { container } = render();
+
+        await user.click(await screen.findByRole('radio', { name: /From your description/ }));
+        const field = screen.getByRole('textbox');
+
+        await user.type(field, '@Kis');
+        await user.click(await screen.findByRole('option', { name: /Kishot/ }));
+        await user.type(field, 'and @Nessuno');
+
+        expect(container.querySelector('.mention-mark--artifact')?.textContent).toBe('@Kishot');
+        expect(container.querySelector('.mention-mark--unknown')?.textContent).toBe('@Nessuno');
+    });
+
+    it('sends the pointers with the quote, and reports what each name gives', async () => {
+        const user = userEvent.setup();
+        let quoted: any;
+        server.use(http.post(`${BASE}/estimate`, async ({ request }) => {
+            quoted = await request.json();
+            return HttpResponse.json({
+                ...ESTIMATE,
+                mode: 'prompt',
+                cast: [
+                    { kind: 'artifact', name: 'Kishot', contribution: 'image' },
+                    { kind: 'location', name: 'Nosocomio', contribution: 'name-only' },
+                ],
+                appearance_analyses: 1,
+            });
+        }));
+        render();
+
+        await user.click(await screen.findByRole('radio', { name: /From your description/ }));
+        const field = screen.getByRole('textbox');
+        await user.type(field, 'finds @Kis');
+        await user.click(await screen.findByRole('option', { name: /Kishot/ }));
+        await user.click(screen.getByRole('button', { name: /Generate/i }));
+
+        await waitFor(() => expect(quoted?.mentions).toEqual([
+            { kind: 'artifact', key: 'kish1', display: 'Kishot' },
+        ]));
+        // The part somebody would otherwise only discover in the result they
+        // already paid for: one name arrived as a picture, one as a name.
+        const report = (await screen.findByText(/What each name gives/)).parentElement!;
+        expect(within(report).getByText(/^reference picture$/)).toBeInTheDocument();
+        expect(within(report).getByText(/name only/)).toBeInTheDocument();
+        expect(screen.getByText(/1 appearance analysis runs first/)).toBeInTheDocument();
+    });
+
+    it('writes a name with spaces as one unbroken token', async () => {
+        const user = userEvent.setup();
+        render();
+
+        await user.click(await screen.findByRole('radio', { name: /From your description/ }));
+        const field = screen.getByRole('textbox');
+
+        await user.type(field, 'in the @Nosoc');
+        await user.click(await screen.findByRole('option', { name: /Nosocomio Ala Est/ }));
+
+        // A token that can contain a space turns every space into a question
+        // about whether the name has ended. Underscores, and the campaign's real
+        // name is put back before the model reads it.
+        expect((field as HTMLTextAreaElement).value).toContain('@Nosocomio_Ala_Est');
+        expect((field as HTMLTextAreaElement).value).not.toContain('@Nosocomio Ala');
+    });
+
+    it('forgets a name whose word was deleted', async () => {
+        const user = userEvent.setup();
+        let quoted: any;
+        server.use(http.post(`${BASE}/estimate`, async ({ request }) => {
+            quoted = await request.json();
+            return HttpResponse.json({ ...ESTIMATE, mode: 'prompt' });
+        }));
+        render();
+
+        await user.click(await screen.findByRole('radio', { name: /From your description/ }));
+        const field = screen.getByRole('textbox');
+        await user.type(field, 'finds @Kis');
+        await user.click(await screen.findByRole('option', { name: /Kishot/ }));
+
+        await user.clear(field);
+        await user.type(field, 'nobody at all');
+        await user.click(screen.getByRole('button', { name: /Generate/i }));
+
+        await waitFor(() => expect(quoted).toBeTruthy());
+        expect(quoted.mentions).toEqual([]);
     });
 });

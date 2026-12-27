@@ -75,6 +75,13 @@ export function EntityMedia({
                             onError={() => setBroken(true)}
                         />
                     </button>
+                    {/* Labelled where people see it, not only in the file's
+                        metadata (AI Act, Art. 50). */}
+                    {image.source === 'ai' && (
+                        <span className="ai-badge" title={t.media.aiBadgeTitle}>
+                            {t.media.aiBadge}
+                        </span>
+                    )}
                     <ImageLightbox
                         src={image.displayUrl}
                         alt={image.altText ?? ''}

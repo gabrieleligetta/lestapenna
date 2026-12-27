@@ -45,7 +45,7 @@ export {
 export { validateBatch } from './validation';
 
 // Transcription
-export { correctTextOnly, correctTranscription } from './transcription';
+export { correctTranscription } from './transcription';
 
 // Summary
 export * from './summary';

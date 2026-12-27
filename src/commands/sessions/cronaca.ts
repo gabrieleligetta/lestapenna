@@ -7,8 +7,7 @@ import {
     getAvailableSessions,
     getSessionAIOutput,
     addSessionNote,
-    setSessionNumber,
-    db
+    setSessionNumber
 } from '../../db';
 import { getActiveSession } from '../../state/sessionState';
 import { parseSummaryData } from '../../bard/summaryData';
@@ -26,6 +25,7 @@ import {
 import { stopCommand } from './stop';
 import { listenCommand } from './listen';
 import { t } from '../../i18n';
+import { config } from '../../config';
 
 export const cronacaCommand: Command = {
     name: 'session',
@@ -84,11 +84,20 @@ async function showSessionDashboard(ctx: CommandContext, interactionToUpdate?: a
                     )
                 );
                 await interaction.showModal(modal);
+                // The wait and the work are two different failures wearing the
+                // same catch: a modal nobody submits is normal and silent, a
+                // note that does not save is a player typing into nothing.
+                let submission;
                 try {
-                    const submission = await interaction.awaitModalSubmit({ time: 300000, filter: (i: any) => i.user.id === userId });
+                    submission = await interaction.awaitModalSubmit({ time: 300000, filter: (i: any) => i.user.id === userId });
+                } catch { return; }
+                try {
                     addSessionNote(activeSessionId, userId, submission.fields.getTextInputValue('note'), Date.now());
                     await submission.reply({ content: t(ctx.locale, 'session.noteAdded'), ephemeral: true });
-                } catch (e) { }
+                } catch (error) {
+                    console.error(`[Cronaca] ❌ NOTE_NOT_SAVED session=${activeSessionId} user=${userId}:`, error);
+                    await submission.reply({ content: t(ctx.locale, 'common.genericError'), ephemeral: true }).catch(() => { });
+                }
 
             } else if (interaction.customId === 'sd_set_num') {
                 const modal = new ModalBuilder().setCustomId('modal_sd_num').setTitle(t(ctx.locale, 'session.numModalTitle'));
@@ -98,16 +107,27 @@ async function showSessionDashboard(ctx: CommandContext, interactionToUpdate?: a
                     )
                 );
                 await interaction.showModal(modal);
+                let submission;
                 try {
-                    const submission = await interaction.awaitModalSubmit({ time: 300000, filter: (i: any) => i.user.id === userId });
+                    submission = await interaction.awaitModalSubmit({ time: 300000, filter: (i: any) => i.user.id === userId });
+                } catch { return; }
+                try {
                     const num = parseInt(submission.fields.getTextInputValue('num'));
-                    if (!isNaN(num)) {
-                        setSessionNumber(activeSessionId, num);
+                    const outcome = setSessionNumber(activeSessionId, num);
+                    if (outcome.ok) {
                         await submission.reply({ content: t(ctx.locale, 'session.numSet', { n: num }), ephemeral: true });
                     } else {
-                        await submission.reply({ content: t(ctx.locale, 'session.numInvalid'), ephemeral: true });
+                        await submission.reply({
+                            content: outcome.reason === 'taken'
+                                ? t(ctx.locale, 'session.numTaken', { n: num })
+                                : t(ctx.locale, 'session.numInvalid'),
+                            ephemeral: true,
+                        });
                     }
-                } catch (e) { }
+                } catch (error) {
+                    console.error(`[Cronaca] ❌ SESSION_NUMBER_NOT_SET session=${activeSessionId} user=${userId}:`, error);
+                    await submission.reply({ content: t(ctx.locale, 'common.genericError'), ephemeral: true }).catch(() => { });
+                }
 
             } else if (interaction.customId === 'sd_stop') {
                 const confirmRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -164,9 +184,19 @@ async function showSessionDashboard(ctx: CommandContext, interactionToUpdate?: a
         }
 
         const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-            new ButtonBuilder().setCustomId('sd_start').setLabel(t(ctx.locale, 'session.btnStart')).setStyle(ButtonStyle.Success).setDisabled(!activeCampaign),
-            new ButtonBuilder().setCustomId('sd_history').setLabel(t(ctx.locale, 'session.btnHistory')).setStyle(ButtonStyle.Secondary)
+            new ButtonBuilder().setCustomId('sd_start').setLabel(t(ctx.locale, 'session.btnStart')).setStyle(ButtonStyle.Success).setDisabled(!activeCampaign)
         );
+        // The archive is a web page now: a link button opens it and produces no
+        // interaction, so there is nothing left to collect. Without a campaign
+        // there is no archive to point at.
+        const archiveUrl = activeCampaign && config.links.appUrl
+            ? `${config.links.appUrl}/guilds/${guildId}/campaigns/${activeCampaign.id}/sessions`
+            : null;
+        if (archiveUrl) {
+            row.addComponents(
+                new ButtonBuilder().setLabel(t(ctx.locale, 'session.btnHistory')).setStyle(ButtonStyle.Link).setURL(archiveUrl)
+            );
+        }
 
         const options = { embeds: [embed], components: [row] };
         let reply: InteractionResponse | any;
@@ -186,10 +216,6 @@ async function showSessionDashboard(ctx: CommandContext, interactionToUpdate?: a
             if (interaction.customId === 'sd_start') {
                 collector.stop();
                 await listenCommand.execute({ ...ctx, interaction });
-            } else if (interaction.customId === 'sd_history') {
-                collector.stop();
-                const { listCommand } = await import('./list');
-                await listCommand.execute({ ...ctx, interaction });
             }
         });
     }

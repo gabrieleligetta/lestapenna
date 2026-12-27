@@ -37,20 +37,27 @@ import {
     GenerateEntityImageDto,
     ImageGenerationEstimateDto,
     ReferenceCandidateDto,
+    MentionOptionDto,
 } from './dto/imageGeneration.dto';
+import { listMentionOptions } from '../../bard/promptMentions';
 import { AiJobAcceptedDto, AiJobDto } from './dto/aiJob.dto';
 import {
     EntityProfileDto,
     EntityProfileEstimateDto,
     UpdateEntityProfileDto,
 } from './dto/entityProfile.dto';
-import { ReferenceImageDto, UpdateReferenceImageDto } from './dto/referenceImage.dto';
+import {
+    ReferenceImageDto,
+    ReferencePresetDto,
+    SaveReferencePresetDto,
+    UpdateReferenceImageDto,
+} from './dto/referenceImage.dto';
 import { EntityProfileService } from './entityProfile.service';
 import { ReferenceImagesService } from './referenceImages.service';
 import { CampaignCoverDto } from './dto/campaignCover.dto';
 import { CampaignCoverService, COVER_VARIANTS } from './campaignCover.service';
 import { IMAGE_GENERATION_MODES, REFERENCE_SCOPES, type ImageGenerationMode } from '../../db/types';
-import { config } from '../../config';
+import { assertMutationOrigin } from '../common/mutationOrigin';
 
 type MultipartRequest = AuthenticatedRequest & {
     parts: (options?: Record<string, unknown>) => AsyncIterable<
@@ -58,22 +65,6 @@ type MultipartRequest = AuthenticatedRequest & {
         | { type: 'field'; fieldname: string; value: unknown }
     >;
 };
-
-function assertMutationOrigin(request: AuthenticatedRequest): void {
-    if (request.headers['sec-fetch-site'] === 'cross-site') {
-        throw new BadRequestException('Cross-site media mutations are not accepted');
-    }
-    const origin = request.headers.origin;
-    if (!origin) return;
-    try {
-        if (new URL(origin).origin !== new URL(config.discordOAuth.publicBaseUrl).origin) {
-            throw new BadRequestException('Invalid request origin');
-        }
-    } catch (error) {
-        if (error instanceof BadRequestException) throw error;
-        throw new BadRequestException('Invalid request origin');
-    }
-}
 
 function parseOptionalNumber(value: unknown, field: string): number | undefined {
     if (value === undefined) return undefined;
@@ -379,7 +370,6 @@ export class EntityMediaController {
         const found = await this.generation.readPreview(request, jobId);
         reply.header('Cache-Control', 'private, max-age=300');
         reply.header('X-Content-Type-Options', 'nosniff');
-        if (found.kind === 'redirect') return reply.redirect(found.url, 302);
         return reply.type('image/webp').send(found.body);
     }
 
@@ -481,6 +471,57 @@ export class EntityMediaController {
     ): EntityProfileDto {
         assertMutationOrigin(request);
         return this.profiles.update(request, entityType, entityId, body ?? {});
+    }
+
+    /**
+     * The names a description can point at.
+     *
+     * Read-only, free, and deliberately not a search over everything: it lists
+     * only what a picture can be made of — the four species that carry an
+     * appearance and a portrait, the factions that carry a livery, and the table
+     * itself. Whoever picks from this list is choosing, not guessing, which is
+     * the whole reason a mention costs nothing to resolve later.
+     */
+    @Get(':campaignId/mentions')
+    @ApiQuery({ name: 'q', required: false, description: 'Narrows the list by name.' })
+    @ApiOkResponse({ type: [MentionOptionDto] })
+    listMentions(
+        @Req() request: AuthenticatedRequest,
+        @Query('q') q?: string,
+    ): MentionOptionDto[] {
+        return listMentionOptions(request.campaignId!, q ?? '');
+    }
+
+    /**
+     * The named selections this campaign keeps.
+     *
+     * Free and read-only, like the mention list: what costs money is generating
+     * with them, and that goes through the same estimate as any other selection.
+     */
+    @Get(':campaignId/reference-presets')
+    @ApiOkResponse({ type: [ReferencePresetDto] })
+    listReferencePresets(@Req() request: AuthenticatedRequest): ReferencePresetDto[] {
+        return this.references.listPresets(request.campaignId!);
+    }
+
+    @Post(':campaignId/reference-presets')
+    @ApiOkResponse({ type: ReferencePresetDto })
+    saveReferencePreset(
+        @Req() request: AuthenticatedRequest,
+        @Body() body: SaveReferencePresetDto,
+    ): Promise<ReferencePresetDto> {
+        assertMutationOrigin(request);
+        return this.references.savePreset(request, body);
+    }
+
+    @Delete(':campaignId/reference-presets/:presetId')
+    @HttpCode(204)
+    deleteReferencePreset(
+        @Req() request: AuthenticatedRequest,
+        @Param('presetId') presetId: string,
+    ): void {
+        assertMutationOrigin(request);
+        this.references.deletePreset(request, presetId);
     }
 
     @Get(':campaignId/references')
@@ -671,7 +712,6 @@ export class EntityMediaController {
         if (!result) return reply.status(404).send({ message: 'Cover image not found' });
         reply.header('Cache-Control', 'private, max-age=300');
         reply.header('X-Content-Type-Options', 'nosniff');
-        if (result.kind === 'redirect') return reply.redirect(result.url, 302);
         return reply.type('image/webp').send(result.body);
     }
 
@@ -693,7 +733,6 @@ export class EntityMediaController {
         if (!result) return reply.status(404).send({ message: 'Image object not found' });
         reply.header('Cache-Control', 'private, max-age=300');
         reply.header('X-Content-Type-Options', 'nosniff');
-        if (result.kind === 'redirect') return reply.redirect(result.url, 302);
         return reply.type('image/webp').send(result.body);
     }
 }

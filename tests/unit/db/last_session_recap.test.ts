@@ -42,8 +42,8 @@ describe('getLatestSessionId + getFragmentsBySessionId', () => {
 
     it('getFragmentsBySessionId returns all of a session\'s chunks in insertion order', () => {
         const insert = db.prepare(`
-            INSERT INTO knowledge_fragments (campaign_id, session_id, content, embedding_json, embedding_model, created_at)
-            VALUES (?, ?, ?, '[]', 'test-model', ?)
+            INSERT INTO knowledge_fragments (campaign_id, session_id, content, embedding, embedding_model, created_at)
+            VALUES (?, ?, ?, X'0000803F', 'test-model', ?)
         `);
         insert.run(campaignId, 'sess-newest', 'Chunk 1: inizio sessione', Date.now());
         insert.run(campaignId, 'sess-newest', 'Chunk 2: il ritorno di Piero', Date.now());

@@ -2,63 +2,46 @@
  * Ingestion Service - RAG updates, batch validation, and database synchronization
  */
 
+import { placeIdMatchesNames, resolveEntity, stampAnalystIds } from '../../services/entityResolver';
+import { validationTally } from '../../utils/validationTally';
+import { db } from '../../db/client';
+import type { AtlasEntryFull, NpcEntry } from '../../db/types';
+import { arriveAt, describePlace } from '../../services/atlasEntries';
 import { TextChannel } from 'discord.js';
 import { sessionPhaseManager } from '../../services/SessionPhaseManager';
 import {
     updateSessionTitle,
-    addCharacterEvent,
     addNpcEvent,
     addWorldEvent,
-    addLoot,
-    removeLoot,
     addQuest,
-    updateNpcEntry,
-    getNpcEntry,
-    updateLocation,
-    updateAtlasEntry,
     upsertMonster,
     updateSessionPresentNPCs,
-    markCharacterDirtyByName,
     markNpcDirty,
     markAtlasDirty,
     clearSessionDerivedData,
     addSessionLog,
-    addInventoryEvent,
+    clearSessionLog,
     addQuestEvent,
     addBestiaryEvent,
     addAtlasEvent,
     factionRepository,
     locationRepository,
     npcRepository,
-    getNpcByAlias,
     getSessionStartTime,
     getNpcHistory,
-    getAtlasEntryFull,
-    upsertArtifact,
-    addArtifactEvent,
-    getArtifactByName,
-    getArtifactByShortId,
-    markArtifactDirty,
-    getFaction,
     normalizeQuestStatus,
     normalizeQuestType,
     QuestStatus,
     questLifecycleRepository,
-    questRepository
+    questRepository,
+    getSessionAIOutput,
+    updateAnalystData,
 } from '../../db';
-import { t, getCampaignLocale, getGuildLocale, eventTypeLabel } from '../../i18n';
-// Import from the repository FILE (not from the barrel): same path as the old
-// dynamic imports, so any test mocks on the module stay valid.
-import { inventoryRepository } from '../../db/repositories/InventoryRepository';
+import { t, getCampaignLocale, getGuildLocale } from '../../i18n';
 import {
     ingestSessionComplete,
     validateBatch,
-    ingestBioEvent,
-    ingestWorldEvent,
-    ingestLootEvent,
     ingestGenericEvent,
-    deduplicateItemBatch,
-    reconcileItemName,
     deduplicateNpcBatch,
     reconcileNpcName,
     smartMergeBios,
@@ -75,43 +58,35 @@ import {
     syncAllDirtyQuests,
     syncAllDirtyFactions,
     syncAllDirtyArtifacts,
+    syncAllDirtyTimeline,
     cleanEntityName
 } from '../../bard';
 import { invalidateManifesto } from '../../bard/manifesto';
+import { resolveSessionPlaces, type TravelEntry } from '../../bard/places';
+import {
+    currentRagStaging,
+    resetRagStaging,
+    runWithRagStaging,
+} from '../../bard/rag/staging';
+import { flushRagStaging } from '../../bard/rag/sync';
+import { sessionLifecycleRepository } from '../../db/repositories/SessionLifecycleRepository';
+import { processArtifacts } from './artifactIngestion';
+import { processValidatedEvents } from './validatedEventIngestion';
+import { applyDeclaredRename, knownByShortId } from './renameOnIngest';
+import { processFactionAffiliations, processFactionUpdates } from './factionIngestion';
+import { isNearDuplicateOfExistingHistory } from './historyDedup';
+export { isNearDuplicateOfExistingHistory } from './historyDedup';
 
-const SIGNIFICANT_WORD_MIN_LENGTH = 4;
-const NEAR_DUPLICATE_JACCARD_THRESHOLD = 0.55;
+/** Canonical atlas names keyed by the raw "macro|micro" the Analyst wrote. */
+type AtlasNameMap = Map<string, { macro: string; micro: string }>;
 
-function significantWords(text: string): Set<string> {
-    return new Set(
-        text
-            .toLowerCase()
-            .normalize('NFD').replace(/[̀-ͯ]/g, '') // strip accents
-            .replace(/[^a-z0-9\s]/g, ' ')
-            .split(/\s+/)
-            .filter(w => w.length >= SIGNIFICANT_WORD_MIN_LENGTH)
-    );
+const atlasNameKey = (macro?: string, micro?: string): string =>
+    `${(macro || '').trim().toLowerCase()}|${(micro || '').trim().toLowerCase()}`;
+
+function rememberCanonicalName(map: AtlasNameMap, rawMacro: string, rawMicro: string, macro: string, micro: string): void {
+    map.set(atlasNameKey(rawMacro, rawMicro), { macro, micro });
 }
 
-/**
- * Cheap normalized word-overlap (Jaccard) check to avoid re-logging a BACKGROUND
- * npc_history row whose text substantially restates an existing history entry.
- */
-export function isNearDuplicateOfExistingHistory(text: string, existingRows: Array<{ description?: string }>): boolean {
-    const words = significantWords(text);
-    if (words.size === 0) return false;
-    for (const row of existingRows) {
-        if (!row.description) continue;
-        const otherWords = significantWords(row.description);
-        if (otherWords.size === 0) continue;
-        let intersection = 0;
-        for (const w of words) if (otherWords.has(w)) intersection++;
-        const union = words.size + otherWords.size - intersection;
-        const jaccard = union > 0 ? intersection / union : 0;
-        if (jaccard >= NEAR_DUPLICATE_JACCARD_THRESHOLD) return true;
-    }
-    return false;
-}
 
 export class IngestionService {
     /**
@@ -139,13 +114,68 @@ export class IngestionService {
     /**
      * Processes and validates batch events, then writes to database
      */
+    async processBatchEventsForFinalization(
+        campaignId: number,
+        sessionId: string,
+        result: any,
+        channel?: TextChannel,
+        isSilent: boolean = false,
+    ): Promise<void> {
+        // DOMAIN_APPLIED is the owner of a fresh outbox — on its first attempt.
+        // A resume keeps what the finished sub-steps staged, since they are not
+        // run again; the one that failed re-stages by upsert on the same keys.
+        if (!sessionLifecycleRepository.hasSubsteps(sessionId, 'DOMAIN_APPLIED')) {
+            resetRagStaging(sessionId);
+        }
+        await runWithRagStaging(campaignId, sessionId, () =>
+            this.processBatchEvents(campaignId, sessionId, result, channel, isSilent, true, true),
+        );
+    }
+
+    /**
+     * One named piece of the domain update, done at most once per session.
+     *
+     * The update is a long chain — a validator call, reconciliations that ask a
+     * model, and history rows that only ever append — and it used to be one
+     * checkpoint: a failure near the end, then a resume, bought the whole chain
+     * again and wrote its history twice. Each piece now leaves its own mark and
+     * its own result, so a resume starts at the piece that failed. That piece is
+     * still replayed whole; the unit of repetition is a sub-step, not a row.
+     * Off (`ledgerSessionId` null) for $rebuild and friends, which re-apply on
+     * purpose.
+     */
+    private async checkpointed<T>(ledgerSessionId: string | null, name: string, run: () => Promise<T>): Promise<T> {
+        if (!ledgerSessionId) return run();
+        const key = `DOMAIN_APPLIED:${name}`;
+        const done = sessionLifecycleRepository.getSubstep(ledgerSessionId, key);
+        if (done) {
+            console.log(`[Ingestion] ⏭️ ${name}: already applied before the interruption, skipped`);
+            return done.value as T;
+        }
+        const value = await run();
+        sessionLifecycleRepository.completeSubstep(ledgerSessionId, key, value);
+        return value;
+    }
+
     async processBatchEvents(
         campaignId: number,
         sessionId: string,
         result: any,
         channel?: TextChannel,
-        isSilent: boolean = false
+        isSilent: boolean = false,
+        /**
+         * Whether this run may pay for a transcript reading when the Analyst gave no
+         * anchors. True only from the live finalization below: every other caller is
+         * re-ingesting a cached `analyst_data`, and an archive of twenty sessions would
+         * otherwise buy twenty calls nobody asked for.
+         */
+        allowPlacesDetection: boolean = false,
+        /** Sub-step checkpoints: only the live finalization resumes, see `checkpointed`. */
+        checkpoints: boolean = false,
     ): Promise<void> {
+        const step = <T>(name: string, run: () => Promise<T>) =>
+            this.checkpointed(checkpoints ? sessionId : null, name, run);
+
         // Prepare batch input
         const batchInput: any = {};
 
@@ -178,32 +208,41 @@ export class IngestionService {
         };
         if (Object.keys(batchInput).length > 0) {
             console.log('[Validator] 🛡️ Validazione batch in corso...');
-            validated = await validateBatch(campaignId, batchInput);
+            validated = await step('validate', () => validateBatch(campaignId, batchInput));
 
-            // Log statistics
-            const totalInput =
-                (batchInput.npc_events?.length || 0) +
-                (batchInput.character_events?.length || 0) +
-                (batchInput.world_events?.length || 0) +
-                (batchInput.artifact_events?.length || 0) +
-                (batchInput.loot?.length || 0) +
-                (batchInput.quests?.length || 0);
+            // A validator may classify only candidates it received; it must never become a
+            // second extraction agent. This matters especially when quest_lifecycle owns quests:
+            // `batchInput.quests` is intentionally absent, but a model once invented a quest in
+            // `validated.quests.keep`, which then entered the legacy path beside the lifecycle
+            // CREATE. Enforce lineage at the ingestion boundary even if the model/schema drifts.
+            const inputQuests = batchInput.quests || [];
+            const inputQuestIds = new Set(inputQuests.map((quest: any) => String(quest?.id || '').trim()).filter(Boolean));
+            const inputQuestTitles = new Set(inputQuests.map((quest: any) => String(quest?.title || quest || '').trim().toLowerCase()).filter(Boolean));
+            const validatedQuestKeep = validated.quests?.keep || [];
+            const lineageQuestKeep = validatedQuestKeep.filter((quest: any) => {
+                const id = String(quest?.id || '').trim();
+                const title = String(quest?.title || quest || '').trim().toLowerCase();
+                return (id && inputQuestIds.has(id)) || (title && inputQuestTitles.has(title));
+            });
+            if (lineageQuestKeep.length !== validatedQuestKeep.length) {
+                console.warn(
+                    `[Validator] ⚠️ Scartate ${validatedQuestKeep.length - lineageQuestKeep.length} ` +
+                    'quest senza candidato di input (il Validator non può creare quest).'
+                );
+            }
+            validated.quests = {
+                keep: lineageQuestKeep,
+                skip: validated.quests?.skip || []
+            };
 
-            const totalKept =
-                (validated.npc_events.keep.length) +
-                (validated.character_events.keep.length) +
-                (validated.world_events.keep.length) +
-                (validated.artifact_events.keep.length) +
-                (validated.loot.keep.length) +
-                (validated.loot_removed.keep.length) +
-                (validated.quests.keep.length);
-
-            const totalSkipped = totalInput - totalKept;
-            const filterRate = totalInput > 0 ? Math.round((totalSkipped / totalInput) * 100) : 0;
-
+            const tally = validationTally(batchInput, validated);
             console.log(`[Validator] ✅ Validazione completata:`);
-            console.log(`  - Accettati: ${totalKept}/${totalInput}`);
-            console.log(`  - Filtrati: ${totalSkipped} (${filterRate}%)`);
+            console.log(`  - Tenuti: ${tally.kept}/${tally.given}`);
+            console.log(`  - Scartati con motivo: ${tally.skipped}`);
+            for (const reason of tally.reasons) console.log(`    · ${reason}`);
+            if (tally.unaccounted !== 0) {
+                console.warn(`[Validator] ⚠️ ${tally.unaccounted} voci senza esito: né tenute né scartate.`);
+            }
 
             const factionsCount = (result.faction_updates?.length || 0);
             const artifactsCount = (result.artifacts?.length || 0);
@@ -213,90 +252,95 @@ export class IngestionService {
         }
 
         if (result.quest_lifecycle?.decisions) {
-            await this.processQuestLifecycle(
+            await step('quests', () => this.processQuestLifecycle(
                 campaignId,
                 sessionId,
                 result.quest_lifecycle.decisions,
                 sessionStartTime
-            );
+            ));
         }
 
         // 🆕 Process Faction Updates (MOVED FIRST to ensure IDs exist)
         if (result.faction_updates?.length) {
             console.log(`[Ingestion] ⚔️ Salvataggio ${result.faction_updates.length} aggiornamenti fazioni...`);
-            await this.processFactionUpdates(campaignId, sessionId, result.faction_updates, sessionStartTime);
+            await step('factions', () => this.processFactionUpdates(campaignId, sessionId, result.faction_updates, sessionStartTime));
         }
 
 
 
         // 🆕 Process Party Alignment (via addFactionEvent on party faction)
-        if (result.party_alignment_change) {
-            const { moral_impact, ethical_impact, reason, id } = result.party_alignment_change;
-            if (moral_impact || ethical_impact) {
-                console.log(`[Ingestion] ⚖️ Allineamento Party: M:${moral_impact || 0} / E:${ethical_impact || 0} (${reason})`);
+        // Appends history rows: once per session, like everything around it.
+        await step('alignment', async () => {
+            if (result.party_alignment_change) {
+                const { moral_impact, ethical_impact, reason, id } = result.party_alignment_change;
+                if (moral_impact || ethical_impact) {
+                    console.log(`[Ingestion] ⚖️ Allineamento Party: M:${moral_impact || 0} / E:${ethical_impact || 0} (${reason})`);
 
-                // Resolve party faction: try short_id first, then getPartyFaction
-                let partyFaction = null;
-                if (id) {
-                    partyFaction = factionRepository.getFactionByShortId(campaignId, id);
-                }
-                if (!partyFaction) {
-                    partyFaction = factionRepository.getPartyFaction(campaignId);
-                }
+                    // Resolve party faction: try short_id first, then getPartyFaction
+                    let partyFaction = null;
+                    if (id) {
+                        partyFaction = factionRepository.getFactionByShortId(campaignId, id);
+                    }
+                    if (!partyFaction) {
+                        partyFaction = factionRepository.getPartyFaction(campaignId);
+                    }
 
-                if (partyFaction) {
-                    // addFactionEvent handles everything: inserts faction_history,
-                    // updates factions.moral_score/ethical_score, recalculates labels,
-                    // and if is_party=1 also updates campaigns.party_moral_score/party_ethical_score
-                    factionRepository.addFactionEvent(
+                    if (partyFaction) {
+                        // addFactionEvent handles everything: inserts faction_history,
+                        // updates factions.moral_score/ethical_score, recalculates labels,
+                        // and if is_party=1 also updates campaigns.party_moral_score/party_ethical_score
+                        factionRepository.addFactionEvent(partyFaction.id,
+                            sessionId,
+                            t(getCampaignLocale(campaignId), 'ingest.partyAlignment', { reason }),
+                            'GENERIC',
+                            false,
+                            0, // reputation_change_value
+                            moral_impact || 0,
+                            ethical_impact || 0,
+                            sessionStartTime
+                        );
+                        console.log(`[Ingestion] 🎭 Fazione Party aggiornata via addFactionEvent: ${partyFaction.name}`);
+                    } else {
+                        console.warn(`[Ingestion] ⚠️ Party faction non trovata per campagna ${campaignId}`);
+                    }
+
+                    // World event for audit trail
+                    addWorldEvent(
                         campaignId,
-                        partyFaction.name,
                         sessionId,
-                        t(getCampaignLocale(campaignId), 'ingest.partyAlignment', { reason }),
-                        'GENERIC',
+                        t(getCampaignLocale(campaignId), 'ingest.partyAlignmentChanged', {
+                            moral: moral_impact || 0, ethical: ethical_impact || 0, reason,
+                        }),
+                        'POLITICS',
+                        undefined,
                         false,
-                        0, // reputation_change_value
-                        moral_impact || 0,
-                        ethical_impact || 0,
                         sessionStartTime
                     );
-                    console.log(`[Ingestion] 🎭 Fazione Party aggiornata via addFactionEvent: ${partyFaction.name}`);
-                } else {
-                    console.warn(`[Ingestion] ⚠️ Party faction non trovata per campagna ${campaignId}`);
                 }
-
-                // World event for audit trail
-                addWorldEvent(
-                    campaignId,
-                    sessionId,
-                    t(getCampaignLocale(campaignId), 'ingest.partyAlignmentChanged', {
-                        moral: moral_impact || 0, ethical: ethical_impact || 0, reason,
-                    }),
-                    'POLITICS',
-                    undefined,
-                    false,
-                    sessionStartTime
-                );
             }
-        }
+        });
 
         // Process NPC dossier updates (metadata)
         if (result.npc_dossier_updates?.length) {
-            await this.processNpcDossierUpdates(campaignId, sessionId, result.npc_dossier_updates, sessionStartTime);
+            await step('dossiers', () => this.processNpcDossierUpdates(campaignId, sessionId, result.npc_dossier_updates, sessionStartTime));
         }
 
         // Process location updates (metadata)
+        let atlasNames: AtlasNameMap = new Map();
         if (result.location_updates?.length) {
-            await this.processLocationUpdates(campaignId, sessionId, result.location_updates, sessionStartTime);
+            // Kept as entries: the travel step below reads it, possibly on a resume.
+            atlasNames = new Map(await step('locations', async () => [
+                ...(await this.processLocationUpdates(campaignId, sessionId, result.location_updates, sessionStartTime)),
+            ]));
         }
 
         // Process monsters
-        await this.processMonsters(campaignId, sessionId, result.monsters, sessionStartTime);
+        await step('monsters', () => this.processMonsters(campaignId, sessionId, result.monsters, sessionStartTime));
 
         // 🆕 Process Faction Affiliations (Process AFTER entities are created)
         if (result.faction_affiliations?.length) {
             console.log(`[Ingestion] 🤝 Salvataggio ${result.faction_affiliations.length} affiliazioni...`);
-            await this.processFactionAffiliations(campaignId, sessionId, result.faction_affiliations, sessionStartTime);
+            await step('affiliations', () => this.processFactionAffiliations(campaignId, sessionId, result.faction_affiliations, sessionStartTime));
         }
 
         // Process present NPCs
@@ -307,48 +351,141 @@ export class IngestionService {
         // 🆕 Process Logs (Bullet points)
         if (result.log?.length) {
             console.log(`[Ingestion] 📝 Salvataggio ${result.log.length} voci di log...`);
+            // Same rule as travel_sequence below: this method is re-run by
+            // $racconta, $reprocess and by finalization resuming after a crash,
+            // and session_logs only ever appends. Replace, never accumulate.
+            clearSessionLog(sessionId);
             for (const entry of result.log) {
                 addSessionLog(sessionId, entry);
                 // Also ingest in RAG for better semantic search of specific actions
-                await ingestGenericEvent(campaignId, sessionId, `[LOG AZIONE] ${entry}`, [], 'SESSION_LOG', sessionStartTime);
+                await ingestGenericEvent(campaignId, sessionId, `[LOG AZIONE] ${entry}`, [], sessionStartTime);
             }
         }
 
-        // 🆕 Process Travel Sequence
-        if (result.travel_sequence?.length) {
-            console.log(`[Ingestion] 🗺️ Salvataggio ${result.travel_sequence.length} spostamenti...`);
-            // Preventive cleanup: processBatchEvents can be called more than once on the same
-            // session (e.g. $racconta without --reindex reuses the AI cache). travel_sequence
-            // is the definitive source for the location history, so it is always replaced.
-            locationRepository.clearSessionLocationHistory(sessionId);
-            for (const travel of result.travel_sequence) {
-                updateLocation(campaignId, travel.macro, travel.micro, sessionId, travel.reason, sessionStartTime);
-            }
-        }
+        // 🆕 Process Travel Sequence and scenes
+        // May buy a transcript-length places reading: once per session.
+        await step('places', async () => {
+            if (result.travel_sequence?.length || result.scenes?.length) {
+                /*
+                 * The places and the scenes of the evening, written onto the evening.
+                 *
+                 * The places used to be a loop of `updateLocation(..., sessionStartTime)`: every
+                 * move of the session stamped with the same instant, which is why the history
+                 * could say the party went down into the caves and the transcript could still
+                 * show three hours in one room. `resolveSessionPlaces` turns the entries into
+                 * segments — anchored by the `atMinute` the Analyst now reads off the markers in
+                 * the transcript — writes the place onto the fragments each one covers, and
+                 * rewrites this session's history with the real timestamps. When the answer came
+                 * back without anchors it reads the transcript itself rather than leaving the
+                 * evening in one place.
+                 *
+                 * The scenes ride along as a **separate cut**, on their own boundaries: an
+                 * evening that never leaves one room still divides into what happened in it. The
+                 * two never stand in for each other.
+                 *
+                 * Names are canonicalised first, exactly as before: location_history matches the
+                 * atlas by name and nothing else, so a travel entry in the Analyst's raw wording
+                 * points at no place at all once location_updates reconciled it to another.
+                 */
+                const travel = ((result.travel_sequence ?? []) as Array<TravelEntry & { location_id?: string }>).map((entry) => {
+                    // An atlas id is taken only where it agrees with the names beside it (see
+                    // `placeIdMatchesNames`); then the atlas spells the place.
+                    const byId = entry.location_id ? locationRepository.getAtlasEntryByShortId(campaignId, entry.location_id) : null;
+                    const canonical = byId && placeIdMatchesNames(byId, entry.macro, entry.micro)
+                        ? { macro: byId.macro_location, micro: byId.micro_location }
+                        : atlasNames.get(atlasNameKey(entry.macro, entry.micro));
+                    return {
+                        macro: canonical?.macro ?? entry.macro,
+                        micro: canonical?.micro ?? entry.micro,
+                        reason: entry.reason,
+                        title: entry.title,
+                        atMinute: entry.atMinute,
+                    };
+                });
+                console.log(`[Ingestion] 🗺️ Salvataggio ${travel.length} spostamenti, ${result.scenes?.length ?? 0} scene...`);
 
-        await this.processNpcLastSeenLocations(
+                const placed = await resolveSessionPlaces({
+                    sessionId,
+                    campaignId,
+                    travel,
+                    scenes: result.scenes,
+                    locale: getCampaignLocale(campaignId),
+                    /*
+                     * The net is for the evening being played, not for the archive.
+                     *
+                     * `analyst_data` cached before the markers existed carries no `atMinute`,
+                     * and every cached re-ingestion reads
+                     * exactly that cache. Leaving the fallback on here would make each of those
+                     * commands quietly buy one transcript-length call per session. The archive
+                     * pays for its places on purpose, through `npm run places:derive`.
+                     */
+                    detectWhenUnanchored: allowPlacesDetection,
+                });
+
+                if (placed.places.length === 0 && travel.length > 0) {
+                    // Nothing anchorable and nothing detected: keep the old behaviour rather
+                    // than leaving the campaign without a history at all.
+                    locationRepository.clearSessionLocationHistory(sessionId);
+                    for (const entry of travel) {
+                        arriveAt(campaignId, entry.macro, entry.micro, { sessionId, reason: entry.reason, timestamp: sessionStartTime });
+                    }
+                } else {
+                    console.log(`[Ingestion] 🗺️ ${placed.places.length} luoghi (${placed.source}) su ${placed.fragments} frammenti, ${placed.scenes.length} scene (${placed.sceneSource}).`);
+                }
+            }
+        });
+
+        await step('lastSeen', () => this.processNpcLastSeenLocations(
             campaignId,
             result.present_npcs || [],
             result.npc_locations || [],
             result.travel_sequence || []
-        );
+        ));
 
         // 🆕 Process Artifacts (Magical/Legendary Items)
         if (result.artifacts?.length) {
             console.log(`[Ingestion] ✨ Salvataggio ${result.artifacts.length} artefatti...`);
-            await this.processArtifacts(campaignId, sessionId, result.artifacts, sessionStartTime);
+            await step('artifacts', () => this.processArtifacts(campaignId, sessionId, result.artifacts, sessionStartTime));
         }
 
         // Process validated events (NOW CALLED AFTER UPDATES)
         if (validated) {
-            await this.processValidatedEvents(campaignId, sessionId, validated, sessionStartTime);
+            await step('events', () => this.processValidatedEvents(campaignId, sessionId, validated, sessionStartTime));
         }
 
-        // 📍 PHASE: SYNCING
-        sessionPhaseManager.setPhase(sessionId, 'SYNCING');
+        // Every entity of the evening exists now: write its id into the stored analysis, so what the
+        // session names keeps meaning that entity after a rename or a reused name. An enrichment, not
+        // a step: if it fails the book still resolves the names at read, and the evening must not fail.
+        try {
+            const stored = getSessionAIOutput(sessionId)?.analystData;
+            if (stored && stampAnalystIds(campaignId, stored)) updateAnalystData(sessionId, stored);
+        } catch (error) {
+            console.warn(`[Ingestion] ⚠️ Analysis ids not stamped for ${sessionId}: ${(error as Error).message}`);
+        }
 
-        // Sync dirty entities to RAG
-        await this.syncDirtyEntities(campaignId, validated, result, channel, isSilent);
+        if (!currentRagStaging()) {
+            // Commands outside finalization preserve their historical immediate
+            // behaviour. The session pipeline uses the durable final-stage path.
+            sessionPhaseManager.setPhase(sessionId, 'SYNCING');
+            await this.syncDirtyEntities(campaignId, validated, result, channel, isSilent);
+            invalidateManifesto(campaignId);
+        }
+    }
+
+    /** Generates all dirty cards, stages the summary, then loads embeddings once. */
+    async syncRag(
+        campaignId: number,
+        sessionId: string,
+        result: any,
+        channel?: TextChannel,
+        isSilent: boolean = false,
+    ): Promise<void> {
+        sessionPhaseManager.setPhase(sessionId, 'SYNCING');
+        await runWithRagStaging(campaignId, sessionId, async () => {
+            await this.syncDirtyEntities(campaignId, null, null, channel, isSilent, true);
+            await this.ingestSummary(sessionId, result);
+        });
+        await flushRagStaging(campaignId, sessionId);
         invalidateManifesto(campaignId);
     }
 
@@ -359,14 +496,19 @@ export class IngestionService {
     private async processNpcLastSeenLocations(
         campaignId: number,
         presentNpcs: string[],
-        npcLocations: Array<{ name: string; location_id?: string; macro?: string; micro?: string }>,
+        npcLocations: Array<{ name: string; npc_id?: string; location_id?: string; macro?: string; micro?: string }>,
         travelSequence: Array<{ macro: string; micro: string; reason?: string }>
     ): Promise<void> {
-        const locationsByNpc = new Map<string, { name: string; location_id?: string; macro?: string; micro?: string }>();
+        const locationsByNpc = new Map<string, { name: string; npc_id?: string; location_id?: string; macro?: string; micro?: string }>();
         const presentSet = new Set((presentNpcs || []).map(name => name.toLowerCase()));
 
-        for (const loc of npcLocations || []) {
-            if (!loc?.name) continue;
+        for (const raw of npcLocations || []) {
+            if (!raw?.name) continue;
+            // The id says which NPC; its filed name is what present_npcs and the dossier know.
+            const byId = raw.npc_id ? npcRepository.getNpcByShortId(campaignId, raw.npc_id) : null;
+            const loc = byId && !presentSet.has(raw.name.toLowerCase()) && presentSet.has(byId.name.toLowerCase())
+                ? { ...raw, name: byId.name }
+                : raw;
             if (presentSet.size > 0 && !presentSet.has(loc.name.toLowerCase())) continue;
             locationsByNpc.set(loc.name.toLowerCase(), loc);
         }
@@ -392,7 +534,7 @@ export class IngestionService {
 
 
         for (const npcLoc of locationsByNpc.values()) {
-            const npc = getNpcEntry(campaignId, npcLoc.name) || getNpcByAlias(campaignId, npcLoc.name);
+            const npc = resolveEntity<NpcEntry>(campaignId, 'npcs', { id: npcLoc.npc_id, names: [npcLoc.name] });
             if (!npc) {
                 console.warn(`[NPC] ⚠️ Posizione ignorata per "${npcLoc.name}": NPC non trovato nel dossier.`);
                 continue;
@@ -406,8 +548,8 @@ export class IngestionService {
             }
 
             const location = [atlasEntry.macro_location, atlasEntry.micro_location].filter(Boolean).join(' - ');
-            npcRepository.updateNpcLastSeenLocation(campaignId, npc.name, location);
-            markNpcDirty(campaignId, npc.name);
+            npcRepository.updateNpcLastSeenLocation(npc.id, location);
+            markNpcDirty(npc.id);
         }
     }
 
@@ -418,7 +560,12 @@ export class IngestionService {
 
         if (npcLoc.location_id) {
             const byId = locationRepository.getAtlasEntryByShortId(campaignId, npcLoc.location_id);
-            if (byId) return byId;
+            // Same rule as processLocationUpdates: an id that disagrees with the names
+            // beside it points at another place, and stamping it would move the NPC there.
+            if (byId && (!npcLoc.macro || placeIdMatchesNames(byId, npcLoc.macro, npcLoc.micro || ''))) return byId;
+            if (byId) {
+                console.warn(`[NPC] ⚠️ Location id "${npcLoc.location_id}" ignored: it does not match "${npcLoc.macro}" / "${npcLoc.micro}".`);
+            }
         }
 
         if (!npcLoc.macro || !npcLoc.micro) return null;
@@ -426,13 +573,13 @@ export class IngestionService {
         const cleanMacro = cleanEntityName(npcLoc.macro).name;
         const cleanMicro = cleanEntityName(npcLoc.micro).name;
 
-        const exact = locationRepository.getAtlasEntryFull(campaignId, cleanMacro, cleanMicro);
+        const exact = locationRepository.findAtlasEntryByName(campaignId, cleanMacro, cleanMicro);
         if (exact) return exact;
 
         const reconciled = await reconcileLocationName(campaignId, cleanMacro, cleanMicro);
         if (!reconciled) return null;
 
-        return locationRepository.getAtlasEntryFull(campaignId, reconciled.canonicalMacro, reconciled.canonicalMicro)
+        return locationRepository.findAtlasEntryByName(campaignId, reconciled.canonicalMacro, reconciled.canonicalMicro)
             || reconciled.existingEntry
             || null;
     }
@@ -440,231 +587,9 @@ export class IngestionService {
     /**
      * Processes validated events
      */
-    private async processValidatedEvents(campaignId: number, sessionId: string, validated: any, timestamp: number): Promise<void> {
-        // Character events
-        for (const evt of validated.character_events.keep) {
-            const safeDesc = evt.event || "Evento significativo registrato.";
-            console.log(`[PG] ➕ ${evt.name}: ${safeDesc}`);
-
-            // 🆕 Resolve Faction ID if present (Fix for FK errors)
-            let fixedFactionId = evt.faction_id;
-            if (fixedFactionId) {
-                const faction = factionRepository.getFactionByShortId(campaignId, fixedFactionId);
-                if (faction) {
-                    fixedFactionId = faction.id;
-                } else if (typeof fixedFactionId !== 'number') {
-                    // If it's a string ID that we couldn't resolve, fallback to null to avoid FK error
-                    // Try name?
-                    const fByName = factionRepository.getFaction(campaignId, fixedFactionId);
-                    if (fByName) fixedFactionId = fByName.id;
-                    else fixedFactionId = null;
-                }
-            }
-
-            // Signature: (campaignId: number, charName: string, sessionId: string, description: string, type: string, isManual, timestamp, moral, ethical, factionId)
-            addCharacterEvent(
-                campaignId,
-                evt.name,
-                sessionId,
-                safeDesc,
-                evt.type || 'GROWTH',
-                false,
-                timestamp,
-                evt.moral_impact || 0,
-                evt.ethical_impact || 0,
-                fixedFactionId
-            );
-            // Signature: (campaignId: number, sessionId: string, charName: string, event: string, type: string, timestamp)
-            await ingestBioEvent(campaignId, sessionId, evt.name, safeDesc, 'PG', timestamp);
-            markCharacterDirtyByName(campaignId, evt.name);
-        }
-
-        // NPC events
-        if (validated.npc_events?.keep?.length) {
-                for (const evt of validated.npc_events.keep) {
-                const safeDesc = evt.event || "Interazione rilevante registrata.";
-                let npcName = evt.name;
-
-                // 🆕 ID-First Lookup logic
-                if (evt.id) {
-                    const existing = npcRepository.getNpcByShortId(campaignId, evt.id);
-                    if (existing) {
-                        console.log(`[NPC Event] 🎯 ID Match event: ${evt.id} → ${existing.name}`);
-                        npcName = existing.name;
-                    }
-                }
-
-                // 🆕 Resolve Faction ID if present
-                let fixedFactionId = evt.faction_id;
-                if (fixedFactionId) {
-                    const faction = factionRepository.getFactionByShortId(campaignId, fixedFactionId);
-                    if (faction) {
-                        fixedFactionId = faction.id;
-                    } else if (typeof fixedFactionId !== 'number') {
-                        const fByName = factionRepository.getFaction(campaignId, fixedFactionId);
-                        if (fByName) fixedFactionId = fByName.id;
-                        else fixedFactionId = null;
-                    }
-                }
-
-                console.log(`[NPC] ➕ ${npcName}: ${safeDesc}`);
-                // Signature: (campaignId: number, npcName: string, sessionId: string, description: string, type: string, isManual, timestamp, moral, ethical)
-                addNpcEvent(
-                    campaignId,
-                    npcName,
-                    sessionId,
-                    safeDesc,
-                    evt.type || 'EVENT',
-                    false,
-                    timestamp,
-                    evt.moral_impact || 0,
-                    evt.ethical_impact || 0,
-                    fixedFactionId
-                );
-                // Signature: (campaignId: number, sessionId: string, charName: string, event: string, type: string, timestamp)
-                await ingestBioEvent(campaignId, sessionId, npcName, safeDesc, 'NPC', timestamp);
-                // Also mark dirty
-                markNpcDirty(campaignId, npcName);
-            }
-        }
-
-
-        // World events
-        for (const evt of validated.world_events.keep) {
-            // Clean event text just in case it has weird metadata like "(Source: ...)" caught by NER?
-            // Usually events are full sentences, so we be careful.
-            // But if cleanEntityName finds extra info in parens at end, we might want to keep it as text?
-            // actually cleanEntityName moves it to "extra".
-            // Let's just strip it if it looks like metadata, OR keep it if it looks like context.
-            // For World Events, we probably just want to sanitize leading/trailing.
-            // But let's apply cleanEntityName to be consistent with "Entity (Extra)" pattern.
-            const clean = cleanEntityName(evt.event);
-            const safeDesc = clean.extra ? `${clean.name} (${clean.extra})` : clean.name || t(getCampaignLocale(campaignId), 'ingest.worldEventFallback');
-
-            console.log(`[World] ➕ ${safeDesc}`);
-            // Signature: (campaignId: number, sessionId: string | null, description: string, type: string, year?: number, manual, timestamp)
-            addWorldEvent(campaignId, sessionId, safeDesc, evt.type || 'EVENT', undefined, false, timestamp);
-            // Signature: (campaignId: number, sessionId: string, event: string, type: string, timestamp)
-            await ingestWorldEvent(campaignId, sessionId, safeDesc, evt.type || 'EVENT', timestamp);
-        }
-
-        // 🆕 Artifact events
-        if (validated.artifact_events?.keep?.length) {
-            for (const evt of validated.artifact_events.keep) {
-                const safeDesc = evt.event || t(getCampaignLocale(campaignId), 'ingest.artifactEventFallback');
-                let artifactName = cleanEntityName(evt.name).name;
-
-                // 🆕 ID-First Lookup logic
-                if (evt.id) {
-                    const existing = getArtifactByShortId(campaignId, evt.id);
-                    if (existing) {
-                        console.log(`[Artifact Event] 🎯 ID Match event: ${evt.id} → ${existing.name}`);
-                        artifactName = existing.name;
-                    }
-                }
-
-                console.log(`[Artifact Event] ➕ ${artifactName}: ${safeDesc} [${evt.type || 'GENERIC'}]`);
-                addArtifactEvent(
-                    campaignId,
-                    artifactName,
-                    sessionId,
-                    safeDesc,
-                    evt.type || 'GENERIC',
-                    false,
-                    timestamp
-                );
-                markArtifactDirty(campaignId, artifactName);
-            }
-        }
-
-        // Loot (with reconciliation)
-        if (validated.loot?.keep && validated.loot.keep.length > 0) {
-            const dedupedLoot = await deduplicateItemBatch(validated.loot.keep);
-            for (const item of dedupedLoot) {
-                // Name Cleaning
-                const clean = cleanEntityName(item.name);
-                const itemName = clean.name;
-                const itemDesc = clean.extra ? `${item.description || ''} (${clean.extra})`.trim() : item.description;
-
-                const reconciled = await reconcileItemName(campaignId, { ...item, name: itemName });
-                const finalName = reconciled ? reconciled.canonicalName : itemName;
-                if (reconciled) console.log(`[Loot] 🔄 Riconciliato: "${item.name}" → "${finalName}"`);
-
-                addLoot(campaignId, finalName, item.quantity || 1, sessionId, itemDesc, false, timestamp, item.category);
-
-                // 🆕 History Tracking
-                addInventoryEvent(campaignId, finalName, sessionId, t(getCampaignLocale(campaignId), 'ingest.lootAcquired', { desc: itemDesc || t(getCampaignLocale(campaignId), 'ingest.noDescription') }), 'LOOT', false, timestamp);
-
-                // Skip simple currency from RAG
-                const isSimpleCurrency = /^[\d\s]+(mo|monete?|oro|argent|ram|pezz)/i.test(finalName) && finalName.length < 30;
-                if (!isSimpleCurrency) {
-                    await ingestLootEvent(campaignId, sessionId, {
-                        ...item,
-                        name: finalName
-                    }, timestamp);
-                }
-            }
-        }
-
-        // Lost loot
-        if (validated.loot_removed?.keep && validated.loot_removed.keep.length > 0) {
-            const dedupedLostLoot = await deduplicateItemBatch(validated.loot_removed.keep);
-            for (const item of dedupedLostLoot) {
-                const reconciled = await reconcileItemName(campaignId, item);
-                const finalName = reconciled ? reconciled.canonicalName : item.name;
-                if (reconciled) console.log(`[Loot] 🔄 Riconciliato: "${item.name}" → "${finalName}"`);
-
-                removeLoot(campaignId, finalName, item.quantity || 1);
-
-                // 🆕 History Tracking
-                addInventoryEvent(campaignId, finalName, sessionId, t(getCampaignLocale(campaignId), 'ingest.lootRemoved', { desc: item.description || t(getCampaignLocale(campaignId), 'ingest.noDescription') }), 'USE', false, timestamp);
-
-                // Also ingest in RAG to track WHY it was removed
-                await ingestLootEvent(campaignId, sessionId, {
-                    ...item,
-                    name: t(getCampaignLocale(campaignId), 'ingest.removedName', { name: finalName })
-                }, timestamp);
-            }
-        }
-
-        // Legacy quest ingestion: kept for historical caches that lack
-        // quest_lifecycle. New sessions only take the ID-first path above.
-        for (const quest of validated.quests.keep || []) {
-            // Handle both string and object formats for backward compatibility
-            const rawTitle = typeof quest === 'string' ? quest : quest.title;
-            const rawDesc = typeof quest === 'string' ? '' : quest.description;
-            const status = typeof quest === 'string' ? 'OPEN' : (quest.status || 'OPEN');
-
-            // Clean Title
-            const clean = cleanEntityName(rawTitle);
-            // Prepend extra info to description if found
-            const description = clean.extra
-                ? (rawDesc ? `[${clean.extra}] ${rawDesc}` : `[${clean.extra}]`)
-                : rawDesc;
-
-            // Cross-session reconciliation: quest titles drift a lot (same mission,
-            // title rephrased by the AI). On a match with an existing quest, use its canonical title.
-            let title = clean.name;
-            try {
-                const reconciled = await reconcileQuestTitle(campaignId, title, description || '');
-                if (reconciled && reconciled.canonicalTitle !== title) {
-                    console.log(`[Quest] 🔄 Riconciliata: "${title}" → "${reconciled.canonicalTitle}"`);
-                    title = reconciled.canonicalTitle;
-                }
-            } catch (e) {
-                console.error(`[Quest] ⚠️ Errore riconciliazione "${title}":`, e);
-            }
-
-            console.log(`[Quest] ➕ ${title} (${status})`);
-
-            // Signature: (campaignId: number, title: string, sessionId?: string, description?: string, status?: string, type?: string, manual, timestamp)
-            addQuest(campaignId, title, sessionId, description, status, quest.type || 'MAJOR', false, timestamp);
-
-            // 🆕 History Tracking
-            addQuestEvent(campaignId, title, sessionId, description || t(getCampaignLocale(campaignId), 'ingest.questUpdated', { status: eventTypeLabel(getCampaignLocale(campaignId), status) }), status === 'OPEN' ? 'PROGRESS' : status, false, timestamp);
-        }
+    private processValidatedEvents(campaignId: number, sessionId: string, validated: any, timestamp: number): Promise<void> {
+        return processValidatedEvents(campaignId, sessionId, validated, timestamp);
     }
-
     private async processQuestLifecycle(
         campaignId: number,
         sessionId: string,
@@ -672,7 +597,20 @@ export class IngestionService {
         timestamp: number
     ): Promise<void> {
         for (const decision of decisions) {
-            if (!decision || decision.action === 'NO_CHANGE') continue;
+            if (!decision) continue;
+            if (decision.action === 'NO_CHANGE') {
+                // An audit that found the quest alive and wrote down what happened is a journal
+                // entry, not silence. HIGH is the prompt's own word for "direct evidence in this
+                // transcript"; rule 13 makes MEDIUM the answer for "no mention this session",
+                // which is precisely the case with nothing to record.
+                if (decision.confidence !== 'HIGH' || !decision.id) continue;
+                const note = String(decision.description || decision.evidence || '').trim();
+                if (!note) continue;
+                if (questRepository.recordAiProgressByShortId(campaignId, decision.id, sessionId, note, timestamp)) {
+                    console.log(`[Quest Lifecycle] 📖 Avanzamento: ${decision.title}`);
+                }
+                continue;
+            }
             if (decision.action !== 'CREATE' && decision.action !== 'STATUS_CHANGE') {
                 console.warn(`[Quest Lifecycle] Azione non canonica scartata: ${String(decision.action)}`);
                 continue;
@@ -708,9 +646,12 @@ export class IngestionService {
                 confidence
             });
 
-            if (suggestion.status !== 'PENDING' || confidence !== 'HIGH') continue;
+            if (suggestion.status !== 'PENDING') continue;
 
             if (action === 'STATUS_CHANGE') {
+                // Changing an existing quest's status stays HIGH-only: it mutates something
+                // already live, unlike CREATE below.
+                if (confidence !== 'HIGH') continue;
                 if (!existing?.short_id) continue;
                 const updated = questRepository.applyAiStatusByShortId(
                     campaignId,
@@ -727,8 +668,13 @@ export class IngestionService {
                 continue;
             }
 
-            // CREATE: a semantic match found at the last mile is not turned
-            // into an update by title; it stays a proposal to review.
+            // CREATE: HIGH or MEDIUM auto-applies — MEDIUM is the non-agentic fallback's own
+            // deliberate ceiling (it cannot verify line-by-line against the transcript), not a
+            // sign the extraction is shaky. LOW still stays a proposal to review.
+            if (confidence !== 'HIGH' && confidence !== 'MEDIUM') continue;
+
+            // A semantic match found at the last mile is not turned into an update by title;
+            // it stays a proposal to review.
             const clean = cleanEntityName(decision.title);
             const reconciled = await reconcileQuestTitle(
                 campaignId,
@@ -740,30 +686,31 @@ export class IngestionService {
                 continue;
             }
 
-            addQuest(
-                campaignId,
-                clean.name,
-                sessionId,
-                decision.description || '',
-                proposedStatus,
-                proposedType,
-                false,
-                timestamp
-            );
-            const created = questRepository.getQuestByTitle(campaignId, clean.name);
-            if (created) {
-                addQuestEvent(
+            db.transaction(() => {
+                const createdId = addQuest(
                     campaignId,
-                    created.title,
+                    clean.name,
                     sessionId,
-                    decision.description || `Quest aperta con stato ${proposedStatus}.`,
-                    proposedStatus === QuestStatus.OPEN ? 'CREATED' : 'PROGRESS',
+                    decision.description || '',
+                    proposedStatus,
+                    proposedType,
                     false,
                     timestamp
                 );
-                questLifecycleRepository.resolveSuggestion(campaignId, suggestion.id, 'APPLIED');
-                console.log(`[Quest Lifecycle] 🆕 ${created.title} (${created.status})`);
-            }
+                const created = createdId == null ? null : questRepository.getQuest(createdId);
+                if (created) {
+                    addQuestEvent(
+                        created.id,
+                        sessionId,
+                        decision.description || `Quest aperta con stato ${proposedStatus}.`,
+                        proposedStatus === QuestStatus.OPEN ? 'CREATED' : 'PROGRESS',
+                        false,
+                        timestamp
+                    );
+                    questLifecycleRepository.resolveSuggestion(campaignId, suggestion.id, 'APPLIED');
+                    console.log(`[Quest Lifecycle] 🆕 ${created.title} (${created.status})`);
+                }
+            }).immediate();
         }
     }
 
@@ -781,57 +728,37 @@ export class IngestionService {
                 const npcName = clean.name;
                 const npcDesc = clean.extra ? `${npc.description} (Nota: ${clean.extra})` : npc.description;
 
-                // 🆕 ID-First Lookup: If Analyst provided an ID, use it directly
-                if (npc.id) {
-                    const existingById = npcRepository.getNpcByShortId(campaignId, npc.id);
-                    if (existingById) {
-                        console.log(`[NPC Dossier] 🎯 ID Match: ${npc.id} → ${existingById.name}`);
-                        const oldBio = existingById.description || '';
-                        const mergedBio = await smartMergeBios(existingById.name, oldBio, npcDesc);
-                        updateNpcEntry(
-                            campaignId,
-                            existingById.name,
-                            mergedBio,
-                            npc.role || existingById.role,
-                            npc.status || existingById.status,
-                            sessionId,
-                            false,
-                            npc.alignment_moral,
-                            npc.alignment_ethical
-                        );
-                        markNpcDirty(campaignId, existingById.name);
-                        this.persistBackgroundFactIfNew(campaignId, existingById.name, sessionId, npcDesc, sessionStartTime, getNpcHistory);
-                        continue; // Skip reconciliation
+                await applyDeclaredRename(campaignId, 'npcs', { id: npc.id, previous: [npc.previous_name], next: [npcName] });
+
+                // The id, the exact name or an alias; reconciliation only when those found nothing.
+                let existing = resolveEntity<NpcEntry>(campaignId, 'npcs', { id: npc.id, names: [npcName] });
+                if (existing && npc.id) console.log(`[NPC Dossier] 🎯 ID Match: ${npc.id} → ${existing.name}`);
+                if (!existing) {
+                    const reconciled = await reconcileNpcName(campaignId, npcName, npcDesc);
+                    if (reconciled?.isPlayerCharacter) {
+                        console.log(`[NPC Dossier] 🎮 Skip PG rilevato in npc_dossier_updates: "${npcName}"`);
+                        continue;
+                    }
+                    if (reconciled) {
+                        console.log(`[NPC Dossier] 🔄 Riconciliato: "${npc.name}" → "${reconciled.canonicalName}"`);
+                        existing = npcRepository.findNpcByName(campaignId, reconciled.canonicalName);
                     }
                 }
 
-                // Fallback: Name-based reconciliation
-                const reconciled = await reconcileNpcName(campaignId, npcName, npcDesc);
-                if (reconciled?.isPlayerCharacter) {
-                    console.log(`[NPC Dossier] 🎮 Skip PG rilevato in npc_dossier_updates: "${npcName}"`);
-                    continue;
+                const mergedBio = await smartMergeBios(existing?.name ?? npcName, existing?.description || '', npcDesc);
+                const fields = {
+                    description: mergedBio, role: npc.role, status: npc.status, sessionId,
+                    moral: npc.alignment_moral, ethical: npc.alignment_ethical,
+                };
+                let npcId: number;
+                if (existing) {
+                    npcRepository.updateNpcDossier(existing.id, fields);
+                    npcId = existing.id;
+                } else {
+                    npcId = npcRepository.createNpc(campaignId, npcName, fields).id;
                 }
-                const finalName = reconciled ? reconciled.canonicalName : npcName;
-                if (reconciled) console.log(`[NPC Dossier] 🔄 Riconciliato: "${npc.name}" → "${finalName}"`);
-
-                // Get existing bio and merge with new one
-                const existing = getNpcEntry(campaignId, finalName);
-                const oldBio = existing?.description || '';
-                const mergedBio = await smartMergeBios(finalName, oldBio, npcDesc);
-
-                updateNpcEntry(
-                    campaignId,
-                    finalName,
-                    mergedBio,
-                    npc.role,
-                    npc.status,
-                    sessionId,
-                    false,
-                    npc.alignment_moral,
-                    npc.alignment_ethical
-                );
-                markNpcDirty(campaignId, finalName);
-                this.persistBackgroundFactIfNew(campaignId, finalName, sessionId, npcDesc, sessionStartTime, getNpcHistory);
+                markNpcDirty(npcId);
+                this.persistBackgroundFactIfNew(npcId, sessionId, npcDesc, sessionStartTime);
             }
         }
     }
@@ -846,26 +773,29 @@ export class IngestionService {
      * of the NPC's recent history to avoid noisy repeats across sessions.
      */
     private persistBackgroundFactIfNew(
-        campaignId: number,
-        npcName: string,
+        npcId: number,
         sessionId: string,
         npcDesc: string | undefined,
         sessionStartTime: number,
-        getNpcHistory: (campaignId: number, npcName: string) => any[]
     ): void {
         if (!npcDesc || !npcDesc.trim()) return;
-        const recent = getNpcHistory(campaignId, npcName).slice(-15);
+        const recent = getNpcHistory(npcId).slice(-15);
         if (isNearDuplicateOfExistingHistory(npcDesc, recent)) return;
-        addNpcEvent(campaignId, npcName, sessionId, npcDesc, 'BACKGROUND', false, sessionStartTime, 0, 0);
+        addNpcEvent(npcId, sessionId, npcDesc, 'BACKGROUND', false, sessionStartTime, 0, 0);
     }
 
     /**
      * Processes location updates
      */
-    private async processLocationUpdates(campaignId: number, sessionId: string, locationUpdates: any[], timestamp: number): Promise<void> {
-        if (!locationUpdates?.length) return;
+    private async processLocationUpdates(campaignId: number, sessionId: string, locationUpdates: any[], timestamp: number): Promise<AtlasNameMap> {
+        const canonicalNames: AtlasNameMap = new Map();
+        if (!locationUpdates?.length) return canonicalNames;
 
         console.log(`[Atlas] 🗺️ Aggiornamento ${locationUpdates.length} luoghi...`);
+
+        // An id the Analyst already spent on another entry of the same batch cannot
+        // identify this one too: the second entry would silently overwrite the first.
+        const consumedIds = new Set<string>();
 
         const dedupedLocations = await deduplicateLocationBatch(locationUpdates);
         for (const loc of dedupedLocations) {
@@ -893,16 +823,42 @@ export class IngestionService {
                     if (!finalDesc) continue;
                 }
 
+                // A declared rename turns the id guard below from a mismatch into a match.
+                await applyDeclaredRename(campaignId, 'locations', {
+                    id: (loc as any).id,
+                    previous: [(loc as any).previous_macro, (loc as any).previous_micro],
+                    next: [finalMacro, finalMicro],
+                });
+
+                // What was learned about the place, recorded against its row.
+                const record = (place: AtlasEntryFull, type: string) => {
+                    addAtlasEvent(place.id, sessionId, finalDesc, type, false, timestamp);
+                    markAtlasDirty(place.id);
+                    rememberCanonicalName(canonicalNames, loc.macro, loc.micro, place.macro_location, place.micro_location);
+                };
+
                 // 🆕 ID-First Lookup: If Analyst provided an ID, use it directly
-                if ((loc as any).id) {
-                    const existingById = locationRepository.getAtlasEntryByShortId(campaignId, (loc as any).id);
-                    if (existingById) {
-                        console.log(`[Atlas] 🎯 ID Match: ${(loc as any).id} → ${existingById.macro_location}/${existingById.micro_location}`);
-                        updateAtlasEntry(campaignId, existingById.macro_location, existingById.micro_location, finalDesc, sessionId);
-                        addAtlasEvent(campaignId, existingById.macro_location, existingById.micro_location, sessionId, finalDesc, 'UPDATE', false, timestamp);
-                        markAtlasDirty(campaignId, existingById.macro_location, existingById.micro_location);
+                const rawId = (loc as any).id ? String((loc as any).id) : '';
+                if (rawId) {
+                    const idKey = rawId.toLowerCase();
+                    const existingById = consumedIds.has(idKey)
+                        ? null
+                        : locationRepository.getAtlasEntryByShortId(campaignId, rawId);
+
+                    // The id is authoritative only while it agrees with the names next to it.
+                    // When it does not, it points at some other place and following it would
+                    // overwrite that place and lose this one - fall through to the name path,
+                    // which is the branch that creates a new entry.
+                    if (existingById && placeIdMatchesNames(existingById, finalMacro, finalMicro)) {
+                        console.log(`[Atlas] 🎯 ID Match: ${rawId} → ${existingById.macro_location}/${existingById.micro_location}`);
+                        consumedIds.add(idKey);
+                        locationRepository.updateAtlasDescription(existingById.id, { description: finalDesc, sessionId });
+                        record(existingById, 'UPDATE');
                         continue; // Skip reconciliation
                     }
+
+                    const why = consumedIds.has(idKey) ? 'already spent in this batch' : 'does not match the names given';
+                    console.warn(`[Atlas] ⚠️ ID "${rawId}" ignored for "${finalMacro}" / "${finalMicro}" (${why}): falling back to name reconciliation.`);
                 }
 
                 // Fallback: Name-based reconciliation
@@ -910,16 +866,14 @@ export class IngestionService {
 
                 if (reconciled) {
                     console.log(`[Atlas] 🔄 Riconciliato: "${loc.macro}" / "${loc.micro}" → "${reconciled.canonicalMacro}" / "${reconciled.canonicalMicro}"`);
-                    updateAtlasEntry(campaignId, reconciled.canonicalMacro, reconciled.canonicalMicro, finalDesc, sessionId);
-                    addAtlasEvent(campaignId, reconciled.canonicalMacro, reconciled.canonicalMicro, sessionId, finalDesc, 'RECONCILED', false, timestamp);
-                    markAtlasDirty(campaignId, reconciled.canonicalMacro, reconciled.canonicalMicro);
+                    record(describePlace(campaignId, reconciled.canonicalMacro, reconciled.canonicalMicro, { description: finalDesc, sessionId }), 'RECONCILED');
                 } else {
-                    updateAtlasEntry(campaignId, finalMacro, finalMicro, finalDesc, sessionId);
-                    addAtlasEvent(campaignId, finalMacro, finalMicro, sessionId, finalDesc, 'UPDATE', false, timestamp);
-                    markAtlasDirty(campaignId, finalMacro, finalMicro);
+                    record(describePlace(campaignId, finalMacro, finalMicro, { description: finalDesc, sessionId }), 'UPDATE');
                 }
             }
         }
+
+        return canonicalNames;
     }
 
     /**
@@ -939,32 +893,36 @@ export class IngestionService {
                 // Append extra info to description or notes? Description seems safer.
                 const monsterDesc = clean.extra ? `${monster.description || ''} (${clean.extra})`.trim() : (monster.description || '');
 
+                await applyDeclaredRename(campaignId, 'bestiary', { id: monster.id, previous: [monster.previous_name], next: [monsterName] });
+                const known = knownByShortId(campaignId, 'bestiary', monster.id);
                 // Signature: (campaignId: number, newName: string, newDescription: string = "")
-                const reconciled = await reconcileMonsterName(campaignId, monsterName, monsterDesc);
-                const finalName = reconciled ? reconciled.canonicalName : monsterName;
+                const reconciled = known ? null : await reconcileMonsterName(campaignId, monsterName, monsterDesc);
+                const finalName = known ? known.names[0] : reconciled ? reconciled.canonicalName : monsterName;
                 if (reconciled) console.log(`[Bestiario] 🔄 Riconciliato: "${monster.name}" → "${finalName}"`);
 
-                upsertMonster(
-                    campaignId,
-                    finalName,
-                    monster.status || 'ALIVE',
-                    sessionId,
-                    {
-                        description: monsterDesc,
-                        abilities: monster.abilities,
-                        weaknesses: monster.weaknesses,
-                        resistances: monster.resistances
-                    },
-                    // Pass original cleaned name as "originalName" to treat it as variant if different
-                    // ALSO: If we extracted "extra" info (e.g. "Archer"), treating "Goblin (Archer)" as originalName
-                    // automagically works because "Goblin (Archer)" != "Goblin".
-                    monster.name,
-                    false,
-                    timestamp
-                );
+                db.transaction(() => {
+                    const monsterId = upsertMonster(
+                        campaignId,
+                        finalName,
+                        monster.status || 'ALIVE',
+                        sessionId,
+                        {
+                            description: monsterDesc,
+                            abilities: monster.abilities,
+                            weaknesses: monster.weaknesses,
+                            resistances: monster.resistances
+                        },
+                        // Pass original cleaned name as "originalName" to treat it as variant if different
+                        // ALSO: If we extracted "extra" info (e.g. "Archer"), treating "Goblin (Archer)" as originalName
+                        // automagically works because "Goblin (Archer)" != "Goblin".
+                        monster.name,
+                        false,
+                        timestamp
+                    );
 
-                // 🆕 History Tracking
-                addBestiaryEvent(campaignId, finalName, sessionId, t(getCampaignLocale(campaignId), 'ingest.monsterEncounter', { desc: monsterDesc || t(getCampaignLocale(campaignId), 'ingest.noDescription') }), 'ENCOUNTER', false, timestamp);
+                    // 🆕 History Tracking
+                    addBestiaryEvent(monsterId, sessionId, t(getCampaignLocale(campaignId), 'ingest.monsterEncounter', { desc: monsterDesc || t(getCampaignLocale(campaignId), 'ingest.noDescription') }), 'ENCOUNTER', false, timestamp);
+                }).immediate();
             }
         }
     }
@@ -972,11 +930,19 @@ export class IngestionService {
     /**
      * Syncs dirty entities to RAG
      */
-    async syncDirtyEntities(campaignId: number, validated: any, result: any, channel?: TextChannel, isSilent: boolean = false): Promise<void> {
-        const hasValidatedEvents = validated && (validated.npc_events.keep.length > 0 || validated.character_events.keep.length > 0);
-        const hasNewMetadata = (result.npc_dossier_updates?.length || 0) > 0 || (result.location_updates?.length || 0) > 0;
-
-        if (!hasValidatedEvents && !hasNewMetadata) return;
+    async syncDirtyEntities(
+        campaignId: number,
+        validated: any,
+        result: any,
+        channel?: TextChannel,
+        isSilent: boolean = false,
+        forceAll: boolean = false,
+    ): Promise<void> {
+        const hasValidatedEvents = validated
+            && (validated.npc_events?.keep?.length > 0 || validated.character_events?.keep?.length > 0);
+        const hasNewMetadata = (result?.npc_dossier_updates?.length || 0) > 0
+            || (result?.location_updates?.length || 0) > 0;
+        if (!forceAll && !hasValidatedEvents && !hasNewMetadata) return;
 
         console.log('[Sync] 📊 Controllo NPC, PG e Atlante da sincronizzare...');
 
@@ -994,12 +960,13 @@ export class IngestionService {
 
                 // Notify in channel
                 if (channel && charSyncResult.names.length > 0 && !isSilent) {
-                    channel.send(`${t(getGuildLocale(channel.guild.id), 'ingest.sheetsUpdated')}\n${charSyncResult.names.map(n => `• ${n}`).join('\n')}`).catch(() => { });
+                    channel.send(`${t(getGuildLocale(channel.guild.id), 'ingest.sheetsUpdated')}\n${charSyncResult.names.map(n => `• ${n}`).join('\n')}`)
+                        .catch((error) => console.warn(`[Sync] ⚠️ Sheet-update notice not delivered to ${channel.id}: ${(error as Error).message}`));
                 }
             }
 
             // Sync Atlas
-            if (result.location_updates?.length) {
+            if (forceAll || result?.location_updates?.length) {
                 const syncedAtlasCount = await syncAllDirtyAtlas(campaignId);
                 if (syncedAtlasCount > 0) {
                     console.log(`[Sync] ✅ Sincronizzati ${syncedAtlasCount} luoghi con RAG.`);
@@ -1035,462 +1002,39 @@ export class IngestionService {
             if (syncedArtifactCount > 0) {
                 console.log(`[Sync] ✅ Sincronizzati ${syncedArtifactCount} artefatti con RAG.`);
             }
+
+            /*
+             * The world's own events, which nothing had ever synced.
+             *
+             * `syncAllDirtyTimeline` existed and was missing from this list, so
+             * `world_history.rag_sync_needed` was raised by every insert and lowered by
+             * nobody: measured in production, 42 events out of 42 dirty, none of them
+             * ever carded.
+             */
+            const syncedTimelineCount = await syncAllDirtyTimeline(campaignId);
+            if (syncedTimelineCount > 0) {
+                console.log(`[Sync] ✅ Sincronizzati ${syncedTimelineCount} eventi del mondo con RAG.`);
+            }
         } catch (e) {
             console.error('[Sync] ⚠️ Errore batch sync:', e);
+            // Finalization must park before archive/publication; legacy manual
+            // commands retain their best-effort sync semantics.
+            if (forceAll) throw e;
         }
     }
 
     /**
      * Process faction updates from the Analyst
      */
-    private async processFactionUpdates(campaignId: number, sessionId: string, factionUpdates: any[], timestamp: number): Promise<void> {
-        for (const update of factionUpdates) {
-            if (!update.name) continue;
-
-            const cleanName = cleanEntityName(update.name);
-            const factionName = cleanName.name;
-
-            // 🆕 ID-First Lookup: If Analyst provided an ID, use it directly
-            let faction = null;
-            if (update.id) {
-                faction = factionRepository.getFactionByShortId(campaignId, update.id);
-                if (faction) {
-                    console.log(`[Faction] 🎯 ID Match: ${update.id} → ${faction.name}`);
-                    // Update using matched faction
-                    const shouldUpdateDesc = update.description && !faction.is_manual;
-                    const shouldUpdateAlignment = update.alignment_moral || update.alignment_ethical;
-
-                    if (shouldUpdateDesc || shouldUpdateAlignment) {
-                        factionRepository.updateFaction(campaignId, faction.name, {
-                            ...(shouldUpdateDesc && { description: update.description }),
-                            ...(update.alignment_moral && { alignment_moral: update.alignment_moral }),
-                            ...(update.alignment_ethical && { alignment_ethical: update.alignment_ethical })
-                        }, false);
-                    }
-                }
-            }
-
-            // Fallback: Name-based lookup
-            if (!faction) {
-                faction = factionRepository.getFaction(campaignId, factionName);
-            }
-
-            if (!faction) {
-                // Create new faction if it doesn't exist
-                faction = factionRepository.createFaction(campaignId, factionName, {
-                    description: update.description || cleanName.extra,
-                    type: update.type || 'GENERIC',
-                    sessionId,
-                    isManual: false
-                });
-                console.log(`[Faction] ➕ Nuova fazione creata: ${factionName}`);
-
-                // Set alignment if provided
-                if (faction && (update.alignment_moral || update.alignment_ethical)) {
-                    factionRepository.updateFaction(campaignId, factionName, {
-                        alignment_moral: update.alignment_moral,
-                        alignment_ethical: update.alignment_ethical
-                    }, false);
-                }
-            } else if (!update.id) {
-                // Update existing faction (only if not already updated via ID-first) - but protect manual descriptions!
-                const shouldUpdateDesc = update.description && !faction.is_manual;
-                const shouldUpdateAlignment = update.alignment_moral || update.alignment_ethical;
-
-                if (shouldUpdateDesc || shouldUpdateAlignment) {
-                    factionRepository.updateFaction(campaignId, factionName, {
-                        ...(shouldUpdateDesc && { description: update.description }),
-                        ...(update.alignment_moral && { alignment_moral: update.alignment_moral }),
-                        ...(update.alignment_ethical && { alignment_ethical: update.alignment_ethical })
-                    }, false);
-
-                    if (faction.is_manual && update.description) {
-                        console.log(`[Faction] 🔒 Descrizione manuale protetta per: ${factionName}`);
-                    } else if (shouldUpdateDesc) {
-                        console.log(`[Faction] 🔄 Aggiornata: ${factionName}`);
-                    }
-                }
-            }
-
-            // Always log the faction processing
-            const safeDesc = update.description || faction?.description || 'Nessuna descrizione';
-            let safeRep = update.reputation || 'NEUTRAL';
-
-            if (!update.reputation && faction) {
-                safeRep = factionRepository.getFactionReputation(campaignId, faction.id);
-            }
-
-            console.log(`[Faction] ➕ ${factionName}: ${safeDesc.substring(0, 50)}${safeDesc.length > 50 ? '...' : ''} (Rep: ${safeRep})`);
-
-            if (update.reputation_change && faction) {
-                const changeValue = update.reputation_change.value || 0;
-
-                // Idempotency: clear previous REPUTATION_CHANGE events for this session+faction
-                factionRepository.clearSessionFactionEvents(campaignId, factionName, sessionId);
-
-                // addFactionEvent now handles reputation_score accumulation and label derivation
-                factionRepository.addFactionEvent(
-                    campaignId,
-                    factionName,
-                    sessionId,
-                    t(getCampaignLocale(campaignId), 'ingest.reputationChange', { value: changeValue, reason: update.reputation_change.reason || t(getCampaignLocale(campaignId), 'ingest.noReason') }),
-                    'REPUTATION_CHANGE',
-                    false,
-                    changeValue,
-                    0,
-                    0,
-                    timestamp
-                );
-                console.log(`[Faction] 📊 Reputazione ${factionName}: CHANGE ${changeValue}`);
-            } else if (update.reputation && faction) {
-                const validReps = ['HOSTILE', 'DISTRUSTFUL', 'COLD', 'NEUTRAL', 'CORDIAL', 'FRIENDLY', 'ALLIED'];
-                const repMap: Record<string, string> = {
-                    'OSTILE': 'HOSTILE', 'DIFFIDENTE': 'DISTRUSTFUL', 'FREDDO': 'COLD',
-                    'NEUTRALE': 'NEUTRAL', 'CORDIALE': 'CORDIAL', 'AMICHEVOLE': 'FRIENDLY', 'ALLEATO': 'ALLIED'
-                };
-                const upperRep = repMap[update.reputation.toUpperCase()] || update.reputation.toUpperCase();
-                if (validReps.includes(upperRep)) {
-                    factionRepository.setFactionReputation(campaignId, faction.id, upperRep as any);
-                    factionRepository.addFactionEvent(
-                        campaignId,
-                        factionName,
-                        sessionId,
-                        t(getCampaignLocale(campaignId), 'ingest.reputationSet', { rep: eventTypeLabel(getCampaignLocale(campaignId), upperRep) }),
-                        'REPUTATION_CHANGE',
-                        false,
-                        0,
-                        0,
-                        0,
-                        timestamp
-                    );
-                    console.log(`[Faction] 📊 Reputazione ${factionName}: SET ${upperRep}`);
-                }
-            }
-        }
+    private processFactionUpdates(campaignId: number, sessionId: string, updates: any[], timestamp: number): Promise<void> {
+        return processFactionUpdates(campaignId, sessionId, updates, timestamp);
     }
 
-    /**
-     * Process faction affiliations from the Analyst
-     */
-    private async processFactionAffiliations(campaignId: number, sessionId: string, affiliations: any[], timestamp: number): Promise<void> {
-
-        for (const affiliation of affiliations) {
-            if (!affiliation.entity_name || !affiliation.faction_name) continue;
-
-            const cleanFactionName = cleanEntityName(affiliation.faction_name);
-            const factionName = cleanFactionName.name;
-
-            // Find the faction: ID-first, then name fallback
-            let faction = null;
-            if (affiliation.faction_id) {
-                faction = factionRepository.getFactionByShortId(campaignId, affiliation.faction_id);
-                if (faction) console.log(`[Faction Affil] 🎯 Faction ID Match: ${affiliation.faction_id} → ${faction.name}`);
-            }
-            if (!faction) {
-                faction = factionRepository.getFaction(campaignId, factionName);
-            }
-            if (!faction) {
-                // Create faction if it doesn't exist
-                faction = factionRepository.createFaction(campaignId, factionName, {
-                    type: 'GENERIC',
-                    sessionId,
-                    isManual: false
-                });
-            }
-
-            if (!faction) continue;
-
-            // Determine entity type and find it
-            const entityType = affiliation.entity_type?.toLowerCase() || 'npc';
-            const cleanEntityName_ = cleanEntityName(affiliation.entity_name);
-            const entityName = cleanEntityName_.name;
-
-            if (entityType === 'npc') {
-                // ID-first lookup for NPC
-                let npc = null;
-                if (affiliation.entity_id) {
-                    npc = npcRepository.getNpcByShortId(campaignId, affiliation.entity_id);
-                    if (npc) console.log(`[Faction Affil] 🎯 NPC ID Match: ${affiliation.entity_id} → ${npc.name}`);
-                }
-
-                if (!npc) {
-                    // Fallback: name-based reconciliation
-                    const reconciled = await reconcileNpcName(campaignId, entityName);
-                    if (reconciled?.isPlayerCharacter) {
-                        console.log(`[Faction Affil] 🎮 Skip affiliazione NPC per PG: "${entityName}"`);
-                        continue;
-                    }
-                    const targetName = reconciled ? reconciled.canonicalName : entityName;
-
-                    npc = getNpcEntry(campaignId, targetName);
-                    if (!npc) {
-                        npc = getNpcByAlias(campaignId, entityName);
-                    }
-                }
-
-                if (npc) {
-                    const action = affiliation.action?.toUpperCase() || 'JOIN';
-                    const role = affiliation.role?.toUpperCase() || 'MEMBER';
-                    const validNpcRoles = ['LEADER', 'MEMBER', 'ALLY', 'ENEMY', 'PRISONER'];
-
-                    if (action === 'LEAVE') {
-                        factionRepository.removeAffiliation(faction.id, 'npc', npc.id);
-                        factionRepository.addFactionEvent(
-                            campaignId,
-                            faction.name,
-                            sessionId,
-                            t(getCampaignLocale(campaignId), 'ingest.npcLeftFaction', { name: npc.name }),
-                            'MEMBER_LEAVE',
-                            false
-                        );
-                        console.log(`[Faction] 👋 ${npc.name} ← ${faction.name} (LEAVE)`);
-                    } else if (validNpcRoles.includes(role)) {
-                        factionRepository.addAffiliation(faction.id, 'npc', npc.id, { role: role as any });
-                        factionRepository.addFactionEvent(
-                            campaignId,
-                            faction.name,
-                            sessionId,
-                            t(getCampaignLocale(campaignId), 'ingest.npcJoinedFaction', { name: npc.name, role: eventTypeLabel(getCampaignLocale(campaignId), role) }),
-                            'MEMBER_JOIN',
-                            false
-                        );
-                        console.log(`[Faction] 🤝 ${npc.name} → ${faction.name} (${role})`);
-                    }
-                }
-            } else if (entityType === 'location') {
-
-                // ID-first lookup for location
-                let loc = null;
-                if (affiliation.entity_id) {
-                    loc = locationRepository.getAtlasEntryByShortId(campaignId, affiliation.entity_id);
-                    if (loc) console.log(`[Faction Affil] 🎯 Location ID Match: ${affiliation.entity_id} → ${loc.macro_location}/${loc.micro_location}`);
-                }
-
-                if (!loc) {
-                    // Fallback: name-based lookup
-                    if (entityName.includes('|')) {
-                        const [macro, micro] = entityName.split('|').map(s => s.trim());
-                        loc = getAtlasEntryFull(campaignId, macro, micro);
-                    } else {
-                        const allLocs = locationRepository.listAllAtlasEntries(campaignId);
-                        const match = allLocs.find((l: any) => l.micro_location.toLowerCase() === entityName.toLowerCase());
-                        if (match) loc = getAtlasEntryFull(campaignId, match.macro_location, match.micro_location);
-                    }
-                }
-
-                if (loc) {
-                    const action = affiliation.action?.toUpperCase() || 'JOIN';
-                    const role = affiliation.role?.toUpperCase() || 'CONTROLLED';
-                    const validLocationRoles = ['CONTROLLED', 'HQ', 'PRESENCE', 'HOSTILE'];
-
-                    if (action === 'LEAVE') {
-                        factionRepository.removeAffiliation(faction.id, 'location', loc.id);
-                        factionRepository.addFactionEvent(
-                            campaignId,
-                            faction.name,
-                            sessionId,
-                            t(getCampaignLocale(campaignId), 'ingest.locationLeftFaction', { name: entityName }),
-                            'MEMBER_LEAVE',
-                            false
-                        );
-                        console.log(`[Faction] 👋📍 ${entityName} ← ${faction.name} (LEAVE)`);
-                    } else if (validLocationRoles.includes(role)) {
-                        factionRepository.addAffiliation(faction.id, 'location', loc.id, { role: role as any });
-                        factionRepository.addFactionEvent(
-                            campaignId,
-                            faction.name,
-                            sessionId,
-                            t(getCampaignLocale(campaignId), 'ingest.locationJoinedFaction', { name: entityName, role: eventTypeLabel(getCampaignLocale(campaignId), role) }),
-                            'GENERIC',
-                            false
-                        );
-                        console.log(`[Faction] 📍 ${entityName} → ${faction.name} (${role})`);
-                    }
-                }
-            }
-        }
+    private processFactionAffiliations(campaignId: number, sessionId: string, affiliations: any[], timestamp: number): Promise<void> {
+        return processFactionAffiliations(campaignId, sessionId, affiliations, timestamp);
     }
-
-    // Process artifacts from the Analyst (magical/legendary items)
-    private async processArtifacts(campaignId: number, sessionId: string, artifacts: any[], timestamp: number): Promise<void> {
-        console.log(`[Artifact] 🔍 DEBUG: processArtifacts chiamato con ${artifacts?.length || 0} artefatti`);
-        if (!artifacts?.length) {
-            console.log(`[Artifact] ⚠️ DEBUG: Return early - artifacts vuoti`);
-            return;
-        }
-
-        for (const artifact of artifacts) {
-            if (!artifact.name) continue;
-
-            // Clean name (remove parentheses if present)
-            const clean = cleanEntityName(artifact.name);
-            const artifactName = clean.name;
-
-            // Resolve faction ID if faction_name OR faction_id (ShortID) is provided
-            let factionId: number | undefined;
-
-            // 1. Try Name
-            if (artifact.faction_name) {
-                const faction = getFaction(campaignId, artifact.faction_name);
-                if (faction) {
-                    factionId = faction.id;
-                }
-            }
-
-            // 2. Try ShortID (if not found by name)
-            if (!factionId && artifact.faction_id) {
-                const faction = factionRepository.getFactionByShortId(campaignId, artifact.faction_id.toString());
-                if (faction) {
-                    factionId = faction.id;
-                    console.log(`[Artifact] 🎯 Faction ID Match: ${artifact.faction_id} → ${faction.name}`);
-                }
-            }
-
-            // 🆕 ID-First Lookup: If Analyst provided an ID, use it directly
-            let existing = null;
-            if (artifact.id) {
-                existing = getArtifactByShortId(campaignId, artifact.id);
-                if (existing) {
-                    console.log(`[Artifact] 🎯 ID Match: ${artifact.id} → ${existing.name}`);
-                }
-            }
-
-            // Fallback: Name-based lookup
-            if (!existing) {
-                existing = getArtifactByName(campaignId, artifactName);
-            }
-            const isNew = !existing;
-
-            // Prepare details
-            // Sanitize function to filter out "UNKNOWN" or empty values
-            const sanitize = (val: string | null | undefined) => {
-                if (!val) return undefined;
-                const v = val.trim();
-                if (v === '' || v.toUpperCase() === 'UNKNOWN' || v.toUpperCase() === 'SCONOSCIUTO' || v.toUpperCase() === 'NESSUNO') return undefined;
-                return v;
-            };
-
-            const cleanOwnerName = sanitize(artifact.owner_name);
-            const cleanMacro = sanitize(artifact.location_macro);
-            const cleanMicro = sanitize(artifact.location_micro);
-
-            // Determine owner_type
-            // If explicit type is provided, use it.
-            // If owner_name is UNKNOWN/undefined, strict check:
-            //   - If it's NEW, default to NONE (or whatever type was provided if any)
-            //   - If it's EXISTING, treat type as undefined (don't overwrite) UNLESS explicitly provided different from current? 
-            //     Actually, safer to just use the provided type unless it's strictly defaulted strings.
-            //     But if name is UNKNOWN, we probably shouldn't change type to NPC if it was something else, 
-            //     unless we really trust the analyst's type classification without a name. 
-            //     Let's rely on standard COALESCE behavior but be careful with 'NONE' defaults.
-
-            let ownerType = artifact.owner_type;
-            if (!ownerType || ownerType === 'NONE') {
-                // If input is NONE or missing
-                if (isNew) ownerType = 'NONE';
-                else ownerType = undefined; // Don't overwrite existing with NONE unless explicit? 
-                // Actually if analyst says NONE explicitly, maybe it WAS dropped. 
-                // But earlier code defaulted `|| 'NONE'`. 
-                // If analyst returns undefined, we want undefined.
-                // If analyst returns 'NONE', we want 'NONE'.
-                if (artifact.owner_type === 'NONE') ownerType = 'NONE';
-            }
-
-            // Special case: If name is unknown, and type is NPC, but we already have an owner,
-            // we might want to skip these updates to prevent "NPC Unknown" overwrites.
-            if (!cleanOwnerName && ownerType === 'NPC' && !isNew) {
-                // If we don't have a name, but type is NPC, and it's an update...
-                // Only apply if we really want to assert "It is held by SOMEONE".
-                // Allow it for now, but since cleanOwnerName is undefined, it won't overwrite the name.
-                // It will just change type to NPC. 
-            }
-
-            const details = {
-                description: artifact.description,
-                effects: artifact.effects,
-                is_cursed: artifact.is_cursed || false,
-                curse_description: artifact.curse_description,
-                owner_type: ownerType,
-                owner_name: cleanOwnerName,
-                location_macro: cleanMacro,
-                location_micro: cleanMicro,
-                faction_id: factionId
-            };
-
-            // Upsert the artifact
-            // Map Italian status to English if needed (AI may still return Italian)
-            const artifactStatusMap: Record<string, string> = {
-                'FUNZIONANTE': 'FUNCTIONAL', 'DISTRUTTO': 'DESTROYED', 'PERDUTO': 'LOST',
-                'SIGILLATO': 'SEALED', 'DORMIENTE': 'DORMANT'
-            };
-            const rawStatus = artifact.status ? artifact.status.toUpperCase() : 'FUNCTIONAL';
-            const mappedStatus = artifactStatusMap[rawStatus] || rawStatus;
-            console.log(`[Artifact] 🔍 DEBUG: Upserting artifact "${artifactName}" con status "${mappedStatus}"`);
-            try {
-                upsertArtifact(
-                    campaignId,
-                    artifactName,
-                    mappedStatus as any,
-                    sessionId,
-                    details,
-                    false, // Not manual
-                    timestamp
-                );
-                console.log(`[Artifact] ✅ DEBUG: upsertArtifact completato per "${artifactName}"`);
-            } catch (err: any) {
-                console.error(`[Artifact] ❌ DEBUG: Errore upsertArtifact per "${artifactName}":`, err.message);
-            }
-
-            // Log appropriate event
-            const eventType = isNew ? 'DISCOVERY' : 'OBSERVATION';
-            const eventDescription = isNew
-                ? t(getCampaignLocale(campaignId), 'ingest.artifactDiscovered', { desc: artifact.description || t(getCampaignLocale(campaignId), 'ingest.noDescription') })
-                : t(getCampaignLocale(campaignId), 'ingest.artifactObserved', { desc: artifact.description || t(getCampaignLocale(campaignId), 'ingest.artifactInfoUpdate') });
-
-            addArtifactEvent(
-                campaignId,
-                artifactName,
-                sessionId,
-                eventDescription,
-                eventType,
-                false,
-                timestamp
-            );
-
-            // 🆕 Syncs the artifact with the inventory according to its owner
-            const previousOwnerType = existing?.owner_type;
-            const newOwnerType = ownerType;
-
-            // If the artifact PASSES to the party (PC) → add it to the inventory
-            if (newOwnerType === 'PC') {
-                const existingInInventory = inventoryRepository.getInventoryItemByName(campaignId, artifactName);
-
-                if (!existingInInventory) {
-                    inventoryRepository.addLoot(
-                        campaignId,
-                        artifactName,
-                        1,
-                        sessionId,
-                        artifact.description || undefined,
-                        false,
-                        timestamp
-                    );
-                    console.log(`[Artifact→Inventory] 🔮 Artefatto "${artifactName}" aggiunto all'inventario del party`);
-                }
-            }
-            // If the artifact LEAVES the party (was a PC, no longer) → drop it from the inventory
-            else if (previousOwnerType === 'PC' && newOwnerType && newOwnerType !== 'PC') {
-                const existingInInventory = inventoryRepository.getInventoryItemByName(campaignId, artifactName);
-
-                if (existingInInventory) {
-                    inventoryRepository.removeLoot(campaignId, artifactName, 999999); // Remove everything
-                    console.log(`[Artifact→Inventory] 💨 Artefatto "${artifactName}" rimosso dall'inventario (nuovo proprietario: ${newOwnerType})`);
-                }
-            }
-
-            console.log(`[Artifact] ➕ ${artifactName}: ${artifact.description ? artifact.description.substring(0, 50) + (artifact.description.length > 50 ? '...' : '') : 'Nessuna descrizione'} (Status: ${mappedStatus})`);
-
-            console.log(`[Artifact] ✨ ${isNew ? 'Nuovo' : 'Aggiornato'}: ${artifactName}`);
-        }
+    /** Compatibility seam for focused ingestion tests and callers. */
+    private processArtifacts(campaignId: number, sessionId: string, artifacts: any[], timestamp: number): Promise<void> {
+        return processArtifacts(campaignId, sessionId, artifacts, timestamp);
     }
 }

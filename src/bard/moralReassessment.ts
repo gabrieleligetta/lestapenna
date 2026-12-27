@@ -53,8 +53,8 @@ ${candidates.map((c, i) => `${i + 1}. NPC: ${c.name}
    NPC dossier description: ${c.dossierDescription || 'N/A'}
    Recent history: ${c.recentHistory || 'N/A'}`).join('\n\n')}
 
-Answer ONLY with JSON:
-{"reassessments":[{"name":"NPCName","moral_impact":number,"ethical_impact":number,"motive":"short explanation of the identified motive or 'no mitigating motive found'"}]}`;
+Answer ONLY with JSON, one entry per event, "index" being the event's number above:
+{"reassessments":[{"index":1,"name":"NPCName","moral_impact":number,"ethical_impact":number,"motive":"short explanation of the identified motive or 'no mitigating motive found'"}]}`;
 
 /**
  * Re-weighs moral_impact/ethical_impact for high-magnitude NPC events using dossier +
@@ -81,20 +81,31 @@ export async function reassessNpcMoralWeights(
     const prompt = MORAL_REASSESSMENT_PROMPT(candidates);
 
     try {
+        const route = await getAnalystClient();
         const ai = await generateJson({
-            route: await getAnalystClient(),
+            route,
             label: 'moral_reassessment',
             system: 'You are the Keeper of Motives. You recalibrate moral/ethical scores of already-extracted NPC events. Answer only with JSON.',
             prompt,
-            maxTokensNative: 1500
+            // No output cap, on any provider. Every model worth routing here now thinks before it
+            // answers, and a cap is spent on the thinking first: the 1.500 that used to sit here
+            // truncated the JSON mid-object and threw the whole reassessment away — caught,
+            // logged, and silently reverted to the rigid category scores — on qwen36-moe during
+            // the CPU-embedding E2E.
         });
         const parsed: any = ai.parsed;
 
         const reassessments: MoralReassessmentResult[] = Array.isArray(parsed?.reassessments) ? parsed.reassessments : [];
+        // By the event's number: one NPC can have several events here, and keyed by name they
+        // all took the same answer. The name is a fallback only when it names a single event.
+        const byIndex = new Map(reassessments.map((r: any) => [Number(r.index), r]));
+        const nameCount = new Map<string, number>();
+        for (const c of candidates) nameCount.set(c.name.toLowerCase(), (nameCount.get(c.name.toLowerCase()) ?? 0) + 1);
         const byName = new Map(reassessments.map((r: any) => [String(r.name || '').toLowerCase(), r]));
 
-        return candidates.map(c => {
-            const revised = byName.get(c.name.toLowerCase());
+        return candidates.map((c, i) => {
+            const revised = byIndex.get(i + 1)
+                ?? (nameCount.get(c.name.toLowerCase()) === 1 ? byName.get(c.name.toLowerCase()) : undefined);
             if (!revised) {
                 console.warn(`[MoralReassessment] ⚠️ Nessuna rivalutazione ricevuta per "${c.name}", mantengo i valori originali.`);
                 return { name: c.name, moral_impact: c.moral_impact, ethical_impact: c.ethical_impact, motive: 'nessuna rivalutazione ricevuta' };

@@ -11,6 +11,11 @@ transcripts/*
 !recordings/.gitkeep
 src/recordings/
 src/mixed_sessions/
+# Le tracce per sessione (segmenti, mix, slot del worker, attività): quando
+# AUDIO_DIAGNOSTICS_DIR non è impostato il default finisce dentro src/, e quei
+# file portano id di gilda e di sessione.
+src/audio_diagnostics/
+audio_diagnostics/
 mixed_sessions/
 
 # Batch Processing
@@ -33,6 +38,10 @@ data/*
 *.log
 
 /dist/
+/web/playwright-report/
+/web/test-results/
+/web/shots/
+/web/blob-report/
 /start-ollama.sh
 /stop-ollama.sh
 # The whole directory, not the individual scripts: listing them one by one means
@@ -56,6 +65,9 @@ terraform/backend.hcl
 terraform/import.env
 terraform/crash.log
 /tmp/
+
+# Local Impeccable detector cache. Critique reports remain versioned.
+/.impeccable/hook.cache.json
 
 # Config AI sperimentali locali (non tracciati)
 /ai.config.glm52-legacy.json
@@ -90,6 +102,10 @@ yarn.lock
 # no production identifiers and must stay reviewable with the implementation.
 !/docs/AI-IMAGE-GENERATION.md
 /CLAUDE.md
+AGENTS.md
+AGENTS*.md
+
+
 
 # Screenshot scaricati da una segnalazione per guardarli: sono immagini di un
 # utente, non appartengono al repo pubblico.

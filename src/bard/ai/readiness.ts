@@ -1,8 +1,11 @@
 import type { AIProvider } from '../../config';
 import { resolveCredentials } from './credentials';
+import { hasTenantStorage } from '../../services/tenantStorage';
 import { getAiContext } from './resolver';
 import { canTranscribe } from './transcription';
 import { ALL_AI_PHASES, type AiPhase, type AiScope } from './types';
+import { tenantSecretsRepository } from '../../db/repositories/TenantSecretsRepository';
+import { aiResource, resourceProtection } from '../../services/resourceProtection';
 
 /**
  * Is a table ready to use AI?
@@ -18,11 +21,30 @@ import { ALL_AI_PHASES, type AiPhase, type AiScope } from './types';
  * out by using it, and it is `providerErrors.ts`'s job.
  */
 
+/**
+ * Why a phase counts as unusable, which is not always «there is no key».
+ *
+ * All four stop a recording, and that is the only thing `ready` needs to know.
+ * They are four different errands for the person reading the refusal, though,
+ * and flattening them sent a table whose account had simply run dry into the
+ * setup wizard to paste in a key that was correct all along.
+ */
+export type MissingCredentialReason =
+    /** Nothing in the vault: the key has to be fetched and entered. */
+    | 'absent'
+    /** A key is there and the provider will not take it — revoked, or replaced. */
+    | 'rejected'
+    /** The key is right and the account behind it is empty. Nothing to configure. */
+    | 'spent'
+    /** An open incident or a pending change is holding this resource. */
+    | 'blocked';
+
 export interface MissingCredential {
     phase: AiPhase;
     provider: AIProvider;
     /** Name of the credential to configure, e.g. `openai.apiKey`. */
     secretKey: string;
+    reason: MissingCredentialReason;
 }
 
 export interface AiReadiness {
@@ -37,6 +59,15 @@ export interface AiReadiness {
      * be able to read. The other phases degrade, this one does not.
      */
     canTranscribe: boolean;
+    /**
+     * True if the table has somewhere of its own to put what it records.
+     *
+     * The other hard prerequisite, alongside transcription, and for the same
+     * reason: under BYOB there is no operator bucket to fall back to, so a
+     * recording started without storage is audio with nowhere to go — and unlike
+     * a missing summary key, that one is not recoverable afterwards.
+     */
+    canStore: boolean;
 }
 
 /**
@@ -57,17 +88,32 @@ export function checkAiReadiness(scope: AiScope, phases: readonly AiPhase[] = AL
         if (phase === 'transcription') continue;
         const { provider } = ctx.phaseConfig(phase);
         const creds = resolveCredentials(provider, scope);
-        if (creds.source === 'none' && creds.secretKey) {
-            missing.push({ phase, provider, secretKey: creds.secretKey });
+        const meta = creds.secretKey ? tenantSecretsRepository.getMeta({
+            scope: 'guild', scopeId: scope.guildId, secretKey: creds.secretKey,
+        }) : undefined;
+        const blocked = resourceProtection.blocksNewWork(scope.guildId, aiResource(provider));
+        const rejected = blocked
+            || meta?.verifyStatus === 'AUTH_FAILED'
+            || meta?.verifyStatus === 'QUOTA_EXHAUSTED'
+            || meta?.verifyStatus === 'UNDECRYPTABLE';
+        if ((creds.source === 'none' || rejected) && creds.secretKey) {
+            // Order matters: a spent account reads as present-but-refused, and
+            // calling it absent is what sent people to re-enter a working key.
+            const reason: MissingCredentialReason = creds.source === 'none' ? 'absent'
+                : meta?.verifyStatus === 'QUOTA_EXHAUSTED' ? 'spent'
+                    : blocked ? 'blocked' : 'rejected';
+            missing.push({ phase, provider, secretKey: creds.secretKey, reason });
         }
     }
 
     const transcription = canTranscribe(scope);
+    const storage = hasTenantStorage(scope.guildId);
 
     return {
-        ready: missing.length === 0 && transcription,
+        ready: missing.length === 0 && transcription && storage,
         missing,
         providers: [...new Set(missing.map(m => m.provider))],
         canTranscribe: transcription,
+        canStore: storage,
     };
 }

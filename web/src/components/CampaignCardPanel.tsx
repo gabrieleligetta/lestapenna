@@ -5,6 +5,9 @@ import { ConfirmModal } from './ConfirmModal';
 import { FormFeedback } from './FormFeedback';
 import { TAROT_ARCANA, tarotFace, type TarotArcanum } from './tarot';
 import { TarotArt } from './tarotArt';
+import { paletteStyle, resolveDeck } from './tarotBacks';
+import { CardGroundPicker } from './DeckPicker';
+import type { DeckChoice } from '../api/types';
 
 /**
  * The face a campaign shows on the shelf: its arcanum and its cover picture.
@@ -22,18 +25,28 @@ export function CampaignCardPanel({
     campaignId,
     campaignName,
     arcanum,
+    cardGround,
+    guildId,
+    deck,
     coverUrl,
     readOnly,
     busy,
     onChooseArcanum,
+    onChooseGround,
 }: {
     campaignId: string;
     campaignName: string;
     arcanum: TarotArcanum;
+    /** The ground chosen for this card, or null while the site chooses. */
+    cardGround: number | null;
+    guildId: string;
+    /** The server's deck: what decides the metal this card is printed in. */
+    deck?: DeckChoice | null;
     coverUrl: string | null;
     readOnly: boolean;
     busy: boolean;
     onChooseArcanum: (arcanum: TarotArcanum) => Promise<unknown>;
+    onChooseGround: (ground: number | null) => Promise<unknown>;
 }) {
     const t = useT();
     const cover = useCampaignCover(campaignId);
@@ -50,6 +63,22 @@ export function CampaignCardPanel({
     const disabled = readOnly || busy || cover.busy;
     const face = tarotFace(arcanum);
     const shownCover = preview ?? coverUrl;
+    // The metal is the deck's and the ground is the card's: exactly how it will
+    // be printed on the shelf.
+    const { metal } = resolveDeck(guildId, deck);
+    const ground = cardGround ?? Math.abs(Number(campaignId)) % 6;
+
+    async function chooseGround(next: number | null) {
+        if (next === cardGround) return;
+        setError(null);
+        setSaved(false);
+        try {
+            await onChooseGround(next);
+            setSaved(true);
+        } catch (reason) {
+            setError(reason instanceof Error ? reason.message : t.common.error);
+        }
+    }
 
     async function choose(next: TarotArcanum) {
         if (next === arcanum) return;
@@ -107,7 +136,7 @@ export function CampaignCardPanel({
 
             <div className="campaign-card-panel__layout">
                 <div className="campaign-card-panel__preview">
-                    <span className={`tarot-chip tarot-chip--${Math.abs(Number(campaignId)) % 6}`}>
+                    <span className="tarot-chip" style={paletteStyle(ground, metal)}>
                         <span className="tarot-chip__numeral">{face.numeral}</span>
                         <span className="tarot-chip__medallion">
                             {shownCover ? (
@@ -143,6 +172,17 @@ export function CampaignCardPanel({
                         )}
                     </div>
                     <small className="settings-hint">{t.tarot.coverHint}</small>
+
+                    {/* The one thing about this card's printing that is the
+                        campaign's own; the symbol on its back and the metal it
+                        is struck in belong to the server's deck. */}
+                    <CardGroundPicker
+                        ground={cardGround}
+                        metal={metal}
+                        disabled={disabled}
+                        onChange={chooseGround}
+                    />
+                    <small className="settings-hint">{t.deck.cardGroundHint}</small>
                 </div>
 
                 <div

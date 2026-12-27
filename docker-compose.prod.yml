@@ -1,4 +1,23 @@
 services:
+  # The bot runs as `node`, and a bind mount or a volume keeps whatever owner it
+  # already had: root on a fresh install, root or the host user on an old one.
+  # The only thing here that runs as root, and it exits before the bot starts.
+  # It runs at every `up`, so a restore written as root heals on restart.
+  volume-owner:
+    platform: linux/arm64
+    build: .
+    user: root
+    entrypoint: ["chown", "-R", "node:node", "/app/recordings", "/app/data", "/app/batch_processing", "/app/mixed_sessions", "/app/temp_mix", "/app/transcripts", "/app/audio_diagnostics"]
+    restart: "no"
+    volumes:
+      - ./recordings:/app/recordings
+      - db_data:/app/data
+      - ./batch_processing:/app/batch_processing
+      - ./mixed_sessions:/app/mixed_sessions
+      - ./temp_mix:/app/temp_mix
+      - ./transcripts:/app/transcripts
+      - ./audio_diagnostics:/app/audio_diagnostics
+
   dnd-bot:
     platform: linux/arm64
     build: .
@@ -15,6 +34,8 @@ services:
     # 🧹 PID 1 reaper: previene zombie da FFmpeg/whisper child processes
     init: true
     depends_on:
+      volume-owner:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
     env_file:
@@ -22,7 +43,15 @@ services:
     environment:
       - TZ=Europe/Rome
       - PROCESS_ROLE=gateway
-      - MAX_CONCURRENT_RECORDING_GUILDS=${MAX_CONCURRENT_RECORDING_GUILDS:-2}
+      # 15 dal 5 settembre 2026, dopo che la catena di filtri è uscita
+      # dall'acquisizione. Il numero non viene da una rampa: viene da sette,
+      # e da un criterio — 30 parlanti continui sono l'unico gradino alto
+      # pulito 7 volte su 7 (40 lo è 3 su 7). Quindici tavoli restano dentro
+      # quei 30 anche se OGNI tavolo sta in cima all'intervallo osservato di
+      # 1-2 parlanti continui: è scelto sul caso peggiore, non sulla media.
+      # Salire oltre vuole sessioni vere — vedi «Protocollo per alzare il
+      # limite» in docs/INFRASTRUCTURE.md.
+      - MAX_CONCURRENT_RECORDING_GUILDS=${MAX_CONCURRENT_RECORDING_GUILDS:-15}
       - MAX_PENDING_SESSIONS_PER_GUILD=${MAX_PENDING_SESSIONS_PER_GUILD:-2}
       - MAX_CONCURRENT_UPLOADS=${MAX_CONCURRENT_UPLOADS:-2}
       - RECORDINGS_DIR=/app/recordings
@@ -31,7 +60,7 @@ services:
       - TRANSCRIPTS_DIR=/app/transcripts
       - AUDIO_DIAGNOSTICS_DIR=/app/audio_diagnostics
       # 🔧 TUNING GC: 6GB Heap
-      # Rimosso --optimize_for_size e --gc_interval=100 da qui perché Node 22 li blocca in NODE_OPTIONS
+      # Rimosso --optimize_for_size e --gc_interval=100 da qui perché Node li blocca in NODE_OPTIONS
       - NODE_OPTIONS=--max-old-space-size=6144
       - UV_THREADPOOL_SIZE=32
       # 🇮🇹 Modello Whisper: true = distil-it-v0.2 (530MB, italiano), false = large-v3 (3GB)
@@ -112,7 +141,9 @@ services:
       - NODE_OPTIONS=--max-old-space-size=4096
       - UV_THREADPOOL_SIZE=16
       - MIX_CONCURRENCY_LIMIT=1
+      - AGENTIC_ANALYST_MAX_TURNS=${AGENTIC_ANALYST_MAX_TURNS:-8}
       - AUDIO_WORKER_CONCURRENCY=${AUDIO_WORKER_CONCURRENCY:-2}
+      - AUDIO_IDLE_PARALLELISM=${AUDIO_IDLE_PARALLELISM:-3}
       - MAX_CONCURRENT_UPLOADS=${MAX_CONCURRENT_UPLOADS:-2}
       - RECORDINGS_DIR=/app/recordings
       - MIXED_SESSIONS_DIR=/app/mixed_sessions
@@ -128,6 +159,23 @@ services:
       - OCI_MEDIA_BUCKET_NAME=${OCI_MEDIA_BUCKET_NAME}
     command: nice -n 10 node dist/worker.js
     cpu_shares: 256
+    # Three cores, and it used to be one. The measurement behind the one still
+    # holds — on the sessions of 2026-08-27 and 2026-09-01 this container was busy
+    # 12–18 minutes per session and idle the rest, median 0.02–0.03 cores — but
+    # the work changed: the recording filter chain moved out of the capture and
+    # into here. At 200 sessions a week that is ~91 core-hours of filtering on top
+    # of the 40-60 of mixing, against the 168 a single core has in a week.
+    #
+    # Three is a ceiling, not an allocation, and it is deliberately not four: one
+    # core stays out of reach so the gateway's encoders always have somewhere to
+    # run even if everything here is busy at once.
+    #
+    # Three mechanisms, none of which replaces the others: `cpus` bounds what the
+    # worker may take when nobody is contending, `cpu_shares` decides who wins a
+    # contended core, and `AUDIO_IDLE_PARALLELISM` (services/audioWorkSlot.ts)
+    # makes the worker stand down to one ffmpeg the moment a table starts
+    # recording — which is the only one of the three that reacts to what the
+    # gateway is doing right now.
     cpus: '3.0'
     deploy:
       resources:
@@ -152,7 +200,9 @@ services:
         max-file: "3"
 
   redis:
-    image: redis:alpine
+    build:
+      context: .
+      dockerfile: Dockerfile.redis
     container_name: redis-server-prod
     restart: always
 
@@ -199,9 +249,13 @@ services:
     environment:
       - DOMAIN=${DOMAIN:-lestapenna.quest}
       - WWW_DOMAIN=${WWW_DOMAIN:-www.lestapenna.quest}
-      # Exact non-secret OCI origin used by the signed audio redirect. Keeping
-      # it explicit avoids the unsafe `*.oraclecloud.com` CSP wildcard.
+      # The operator's own OCI origin, exact rather than wildcarded: it is one
+      # host and naming it costs nothing. The tables' providers cannot be
+      # exact — a bucket lives wherever its table put it — so those are wildcards
+      # in the Caddyfile itself.
       - OCI_ENDPOINT=${OCI_ENDPOINT}
+      # For a table on the `other` provider: a self-hosted store has an address
+      # only this operator knows. Empty renders as nothing.
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

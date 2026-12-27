@@ -5,9 +5,8 @@
 
 import { getMetadataClient } from './config';
 import { monitor } from '../monitor';
-import { generateJson, generateText } from './llm/generate';
+import { generateJson, LlmOutputTruncatedError } from './llm/generate';
 import {
-    UPDATE_CHARACTER_BIO_PROMPT,
     REGENERATE_NPC_NOTES_PROMPT,
     CHARACTER_NARRATIVE_BIO_PROMPT
 } from './prompts';
@@ -29,6 +28,13 @@ export type BioEntityType = 'CHARACTER' | 'NPC' | 'LOCATION' | 'QUEST' | 'MONSTE
 export interface BioGenerationCost {
     costUsd: number | null;
     costEur: number | null;
+}
+
+export class EmptyBioGenerationError extends Error {
+    constructor(name: string) {
+        super(`Biography generation returned no final text for ${name}`);
+        this.name = 'EmptyBioGenerationError';
+    }
 }
 
 interface BioContext {
@@ -83,7 +89,7 @@ function generatePrompt(type: BioEntityType, ctx: BioContext, historyText: strin
     3. **Format:** Single descriptive text, no bullet lists.
     4. **Limits:** Maximum 3500 characters.
 
-    Return ONLY the text of the new description.`;
+    Return ONLY valid JSON: {"bio": "the new description text"}.`;
             break;
         case 'QUEST':
             promptText = `You are the Bard, keeper of deeds. Write the **Mission Journal** for the quest: "${ctx.name}".
@@ -199,25 +205,37 @@ export async function generateBio(
     // Limit history length to fit context window if needed, prioritizing recent events?
     // For now, take last 20 events.
     const recentEvents = validEvents.slice(-20);
+    // `(type=X)`, not `[X]`: see entitySync.ts#formatHistoryEvents (the batch path's copy of this
+    // same formatting) for why — a model shown bracket-tagged input right before a JSON request
+    // tends to keep transcribing the tags instead of answering in JSON.
     const historyText = recentEvents
-        .map(h => `[${h.event_type}] ${h.description}`)
+        .map(h => `(type=${h.event_type}) ${h.description}`)
         .join('\n');
 
     console.log(`[BioGen] 🧬 Generazione bio per ${type} ${ctx.name} (${validEvents.length} eventi)...`);
 
     // 3. Select Prompt
+    // The length constraint used to be enforced purely by capping `maxTokens` at roughly the
+    // (now-stale) Discord embed budget — which does not ask the model to be short, it just cuts
+    // the answer off wherever generation happens to be at that token, mid-JSON as often as not
+    // (seen live: a verbose cloud model truncated this way on every single character). The bios
+    // are also read from the web app now, not just posted to Discord, so a hard character ceiling
+    // is no longer the real constraint — concision stays a stated goal, not an enforced cutoff.
     const prompt = generatePrompt(type, ctx, historyText) + bioLanguageDirective(ctx.campaignId);
 
     // 4. Call LLM
     const startAI = Date.now();
     try {
-        const ai = await generateText({
+        const ai = await generateJson<{ bio?: string }>({
             route: await getMetadataClient(),
             label: 'bio_gen',
-            system: "You are an expert fantasy biographer and archivist. Be concise when needed to stay within space limits.",
+            system: "You are an expert fantasy biographer and archivist. Be concise when needed to stay within space limits. "
+                + "Answer ONLY with a single valid JSON object.",
             prompt,
             lightModel: true,
-            maxTokens: 1000 // Ensure output is well within Discord's 4096 char limit for descriptions
+            // 'medium': the old 'low' choice was tied to a maxTokens:1000 cap that no longer
+            // exists (see the JSON-output switch above) — no reason left to keep thinking off.
+            reasoningEffort: 'medium'
         });
         const actualCost = calculateActualAiCost(ai.provider, ai.model, ai.usage);
         let costEur: number | null = null;
@@ -227,40 +245,13 @@ export async function generateBio(
                 : buildEuroCostSnapshot(actualCost.costUsd, await getUsdEurRate()).costEur;
         }
         ctx.onActualCost?.({ costUsd: actualCost.costUsd, costEur });
-        const newDesc = ai.content.trim() || ctx.currentDesc || "";
-
-        // 5. Persist Changes (Phase 2 Unification)
-        if (ctx.campaignId) {
-            const campaignId = ctx.campaignId;
-            switch (type) {
-                case 'QUEST': {
-                    const { questRepository } = await import('../db/repositories/QuestRepository');
-                    questRepository.updateQuestDescription(campaignId, ctx.name, newDesc);
-                    break;
-                }
-                case 'MONSTER': {
-                    const { bestiaryRepository } = await import('../db/repositories/BestiaryRepository');
-                    bestiaryRepository.updateBestiaryDescription(campaignId, ctx.name, newDesc);
-                    break;
-                }
-                case 'ITEM': {
-                    const { inventoryRepository } = await import('../db/repositories/InventoryRepository');
-                    inventoryRepository.updateInventoryDescription(campaignId, ctx.name, newDesc);
-                    break;
-                }
-                case 'FACTION': {
-                    const { factionRepository } = await import('../db/repositories/FactionRepository');
-                    factionRepository.updateFaction(campaignId, ctx.name, { description: newDesc }, false);
-                    break;
-                }
-                case 'ARTIFACT': {
-                    const { artifactRepository } = await import('../db/repositories/ArtifactRepository');
-                    artifactRepository.updateArtifactDescription(campaignId, ctx.name, newDesc);
-                    break;
-                }
-            }
+        if (String(ai.finishReason || '').toLowerCase() === 'length') {
+            throw new LlmOutputTruncatedError(ai.model);
         }
+        const newDesc = (ai.parsed?.bio || '').trim();
+        if (!newDesc) throw new EmptyBioGenerationError(ctx.name);
 
+        // The caller writes the result back, by the entity's id: only it holds one.
         console.log(`[BioGen] ✅ Bio aggiornata per ${ctx.name} (${newDesc.length} chars)`);
         return newDesc;
 
@@ -293,7 +284,7 @@ export async function generateBioBatch(
     // Costruiamo un payload compatto
     const payload = items.map(i => ({
         id: i.name,
-        current_desc: i.context.currentDesc?.substring(0, 500) || "None", // Tronchiamo per risparmiare input
+        current_desc: i.context.currentDesc || "None",
         manual_guidance: i.context.manualDescription || null, // 🆕 Include guida manuale
         recent_events: i.history
     }));
@@ -310,10 +301,10 @@ Return ONLY valid JSON in the format: { "Entity Name": "New Description" }.` + b
             system: systemPrompt,
             prompt: JSON.stringify(payload),
             lightModel: true,
-            maxTokensNative: 6000,
-            // Riscrittura descrizioni in batch = task di estrazione/riformulazione semplice,
-            // caso da manuale per un effort/thinking basso (vedi GenerateParams.reasoningEffort).
-            reasoningEffort: 'low'
+            // No hard cap: same reasoning as generateBio just above — a truncating ceiling cuts an
+            // answer off mid-JSON rather than making the model shorter, and "max 3 sentences per
+            // entity" in the system prompt above is the actual length control.
+            reasoningEffort: 'medium'
         });
         return ai.parsed || {}; // Mappa { "Nome": "Descrizione" }
 

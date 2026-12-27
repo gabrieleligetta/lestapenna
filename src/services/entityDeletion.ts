@@ -25,8 +25,11 @@ import {
     worldRepository,
 } from '../db';
 import type { EntityFragmentQuery } from '../db/repositories/KnowledgeRepository';
+import { ENTITY_FAMILIES, type FamilyName } from '../db/entityFamilies';
+import { historyOf } from '../db/repositories/shared';
 import { EntityMediaStorage } from './entityMediaStorage';
 import { logger } from '../utils/logger';
+import { officialArtifactHeader, officialFactionHeader, officialNpcHeader, officialPlaceHeader } from '../bard/rag/cardHeaders';
 
 const log = logger('EntityDeletion');
 
@@ -56,6 +59,25 @@ export function isCrudEntityType(value: unknown): value is CrudEntityType {
 }
 
 /**
+ * The families whose HISTORY can be corrected, which is a wider set than the families whose RECORD
+ * can be created and deleted.
+ *
+ * A player character is born from a Discord user, so creating or deleting one is an account
+ * operation and stays out of `CRUD_ENTITY_TYPES`. Fixing a line in the chronicle is not: an event
+ * filed against the wrong character, or a description the transcription mangled, is the same kind
+ * of correction it is on an NPC, and the person at the table is the one who knows it is wrong.
+ * Conflating the two left every player's history read-only for want of a create button nobody
+ * asked for.
+ */
+export const EVENT_EDITABLE_TYPES = [...CRUD_ENTITY_TYPES, 'characters'] as const;
+
+export type EventEditableType = typeof EVENT_EDITABLE_TYPES[number];
+
+export function isEventEditableType(value: unknown): value is EventEditableType {
+    return typeof value === 'string' && (EVENT_EDITABLE_TYPES as readonly string[]).includes(value);
+}
+
+/**
  * The repositories' entities are closed interfaces (NpcEntry, FactionEntry, …);
  * here they are needed as generic records, and each spec knows which columns it reads.
  */
@@ -69,23 +91,21 @@ export function asRow(value: unknown): CrudRow | null {
     return (value ?? null) as CrudRow | null;
 }
 
-/**
- * How an entity's history is reached.
- *
- * `keyColumns` are the columns that tie a history row to its entity:
- * one for almost all of them (`npc_name`), two for the atlas, which is the only
- * history with a composite macro+micro key instead of being id-first.
- */
+/** How an entity's history is reached: its table, and the column keying a row to the entity. */
 export interface HistorySpec {
     table: string;
-    keyColumns: readonly string[];
-    /** `true` when the table has `entity_id` (a stable link across renames). */
-    hasEntityId: boolean;
-    /** The values of `keyColumns` for this entity, in the same order. */
-    keyValues(row: CrudRow): string[];
+    /** The foreign key to the entity's row (`entity_id`, `location_id`, `character_id`). */
+    key: string;
     /** The history rows, exactly as the GET endpoint already reads them. */
     list(campaignId: number, row: CrudRow): unknown[];
 }
+
+/** A family's history, as its one description places it: the rows keyed to the entity. */
+export const familyHistory = (family: FamilyName): HistorySpec => ({
+    table: ENTITY_FAMILIES[family].history.table,
+    key: ENTITY_FAMILIES[family].history.key,
+    list: (_campaignId, row) => historyOf(family, Number(row.id)),
+});
 
 /** What is needed to delete an entity and everything that names it. */
 export interface EntityDeleteSpec {
@@ -97,8 +117,6 @@ export interface EntityDeleteSpec {
     label(row: CrudRow): string;
     /** Deletes the entity row alone: `deleteEntityCascade` does the rest. */
     remove(campaignId: number, current: CrudRow): boolean;
-    /** Deletes the entity's dedicated RAG card (`[[SCHEDA ... UFFICIALE]]`). */
-    deleteRagSummary(campaignId: number, current: CrudRow): void;
     /** How the memory fragments that talk about this entity are recognized. */
     fragmentQuery(current: CrudRow): EntityFragmentQuery;
     /** Why the entity cannot be deleted, or `null` when it can. */
@@ -106,10 +124,11 @@ export interface EntityDeleteSpec {
 }
 
 /** The families that can have an uploaded image (entity_media). */
-const MEDIA_TYPE_BY_ENTITY: Partial<Record<CrudEntityType, 'npc' | 'location' | 'artifact'>> = {
+const MEDIA_TYPE_BY_ENTITY: Partial<Record<CrudEntityType, 'npc' | 'location' | 'artifact' | 'monster'>> = {
     npcs: 'npc',
     locations: 'location',
     artifacts: 'artifact',
+    bestiary: 'monster',
 };
 
 /** The families that can appear in faction_affiliations. */
@@ -120,83 +139,49 @@ const AFFILIATION_TYPE_BY_ENTITY: Partial<Record<CrudEntityType, 'npc' | 'locati
 
 export const ENTITY_DELETE_SPECS: Record<CrudEntityType, EntityDeleteSpec> = {
     npcs: {
-        history: {
-            table: 'npc_history',
-            keyColumns: ['npc_name'],
-            hasEntityId: true,
-            keyValues: (row) => [String(row.name)],
-            list: (campaignId, row) => npcRepository.getNpcHistory(campaignId, String(row.name)),
-        },
+        history: familyHistory('npcs'),
         ragRefType: 'npc',
         label: (row) => String(row.name),
-        remove: (campaignId, current) => npcRepository.deleteNpcEntry(campaignId, String(current.name)),
-        deleteRagSummary: (campaignId, current) =>
-            knowledgeRepository.deleteNpcRagSummary(campaignId, String(current.name)),
-        // NPCs are the only family with three generations of references alive
-        // at once: typed ref, legacy id and the name in the JSON.
+        remove: (_campaignId, current) => npcRepository.deleteNpc(Number(current.id)),
+        // NPCs are found by both generations of references still alive: the
+        // typed ref and the name in the JSON.
         fragmentQuery: (current) => ({
             snapshotSessionId: 'DOSSIER_UPDATE',
-            headerNeedle: `[[SCHEDA UFFICIALE: ${current.name}]]`,
+            headerNeedle: officialNpcHeader(String(current.name)),
             entityRef: `npc:${current.id}`,
-            legacyNpcId: current.id,
             associatedName: String(current.name),
         }),
     },
 
     locations: {
-        history: {
-            table: 'atlas_history',
-            keyColumns: ['macro_location', 'micro_location'],
-            hasEntityId: false,
-            keyValues: (row) => [String(row.macro_location), String(row.micro_location)],
-            list: (campaignId, row) =>
-                locationRepository.getAtlasHistory(
-                    campaignId,
-                    String(row.macro_location),
-                    String(row.micro_location),
-                ),
-        },
+        history: familyHistory('locations'),
         ragRefType: 'loc',
+        // The travel log only names places that exist, and its rows are the party's journey:
+        // they can follow the place into another one, not disappear with it.
+        deleteBlockedReason: (current) =>
+            db.prepare('SELECT 1 FROM location_history WHERE location_id = ? LIMIT 1').get(current.id)
+                ? 'The party travelled here: merge this place into another one instead'
+                : null,
         label: (row) => `${row.macro_location} — ${row.micro_location}`,
-        remove: (campaignId, current) =>
-            locationRepository.deleteAtlasEntry(
-                campaignId,
-                String(current.macro_location),
-                String(current.micro_location),
-            ),
-        deleteRagSummary: (campaignId, current) =>
-            knowledgeRepository.deleteAtlasRagSummary(
-                campaignId,
-                String(current.macro_location),
-                String(current.micro_location),
-            ),
-        // The atlas indexes its cards on the macro/micro columns; the header
-        // still covers the snapshots written before those columns existed.
+        remove: (_campaignId, current) => locationRepository.deleteAtlasEntry(Number(current.id)),
+        // The atlas also indexes its cards by place; the header still covers the snapshots
+        // written before those columns existed.
         fragmentQuery: (current) => ({
             snapshotSessionId: 'ATLAS_UPDATE',
-            headerNeedle: `[[SCHEDA LUOGO UFFICIALE: ${current.macro_location} - ${current.micro_location}]]`,
-            location: { macro: String(current.macro_location), micro: String(current.micro_location) },
+            headerNeedle: officialPlaceHeader(String(current.macro_location), String(current.micro_location)),
+            locationId: Number(current.id),
             entityRef: `loc:${current.id}`,
         }),
     },
 
     factions: {
-        history: {
-            table: 'faction_history',
-            keyColumns: ['faction_name'],
-            hasEntityId: true,
-            keyValues: (row) => [String(row.name)],
-            list: (campaignId, row) => factionRepository.getFactionHistory(campaignId, String(row.name)),
-        },
+        history: familyHistory('factions'),
         ragRefType: 'faction',
         label: (row) => String(row.name),
-        remove: (campaignId, current) => factionRepository.deleteFaction(campaignId, String(current.name)),
-        deleteRagSummary: (campaignId, current) => {
-            knowledgeRepository.deleteFactionRagSummary(campaignId, String(current.name));
-        },
+        remove: (_campaignId, current) => factionRepository.deleteFaction(Number(current.id)),
         fragmentQuery: (current) => ({
             snapshotSessionId: 'FACTION_UPDATE',
-            headerNeedle: `[[SCHEDA FAZIONE UFFICIALE: ${current.name}]]`,
+            headerNeedle: officialFactionHeader(String(current.name)),
             entityRef: `faction:${current.id}`,
             associatedName: String(current.name),
         }),
@@ -207,18 +192,11 @@ export const ENTITY_DELETE_SPECS: Record<CrudEntityType, EntityDeleteSpec> = {
     },
 
     quests: {
-        history: {
-            table: 'quest_history',
-            keyColumns: ['quest_title'],
-            hasEntityId: true,
-            keyValues: (row) => [String(row.title)],
-            list: (campaignId, row) => questRepository.getQuestHistory(campaignId, String(row.title)),
-        },
+        history: familyHistory('quests'),
         ragRefType: 'quest',
         label: (row) => String(row.title),
         // deleteQuest already cascades on its own (history + RAG + lifecycle proposals).
         remove: (_campaignId, current) => questRepository.deleteQuest(current.id),
-        deleteRagSummary: () => undefined,
         fragmentQuery: (current) => ({
             snapshotSessionId: 'QUEST_UPDATE',
             headerNeedle: `: ${current.title}]]`,
@@ -227,20 +205,10 @@ export const ENTITY_DELETE_SPECS: Record<CrudEntityType, EntityDeleteSpec> = {
     },
 
     inventory: {
-        history: {
-            table: 'inventory_history',
-            keyColumns: ['item_name'],
-            hasEntityId: true,
-            keyValues: (row) => [String(row.item_name)],
-            list: (campaignId, row) =>
-                inventoryRepository.getInventoryHistory(campaignId, String(row.item_name)),
-        },
+        history: familyHistory('inventory'),
         ragRefType: 'item',
         label: (row) => String(row.item_name),
-        remove: (campaignId, current) =>
-            inventoryRepository.deleteInventoryItem(campaignId, String(current.item_name)),
-        deleteRagSummary: (campaignId, current) =>
-            knowledgeRepository.deleteInventoryRagSummary(campaignId, String(current.item_name)),
+        remove: (_campaignId, current) => inventoryRepository.deleteInventoryItem(Number(current.id)),
         fragmentQuery: (current) => ({
             snapshotSessionId: 'INVENTORY_UPDATE',
             headerNeedle: `: ${current.item_name}]]`,
@@ -249,38 +217,22 @@ export const ENTITY_DELETE_SPECS: Record<CrudEntityType, EntityDeleteSpec> = {
     },
 
     artifacts: {
-        history: {
-            table: 'artifact_history',
-            keyColumns: ['artifact_name'],
-            hasEntityId: true,
-            keyValues: (row) => [String(row.name)],
-            list: (campaignId, row) => artifactRepository.getArtifactHistory(campaignId, String(row.name)),
-        },
-        // Artifacts never got a typed reference prefix.
-        ragRefType: null,
+        history: familyHistory('artifacts'),
+        ragRefType: 'artifact',
         label: (row) => String(row.name),
-        remove: (campaignId, current) => artifactRepository.deleteArtifact(campaignId, String(current.name)),
-        deleteRagSummary: (campaignId, current) =>
-            knowledgeRepository.deleteArtifactRagSummary(campaignId, String(current.name)),
+        remove: (_campaignId, current) => artifactRepository.deleteArtifact(Number(current.id)),
         fragmentQuery: (current) => ({
             snapshotSessionId: 'ARTIFACT_UPDATE',
-            headerNeedle: `[[SCHEDA ARTEFATTO UFFICIALE: ${current.name}]]`,
+            headerNeedle: officialArtifactHeader(String(current.name)),
+            entityRef: `artifact:${current.id}`,
         }),
     },
 
     bestiary: {
-        history: {
-            table: 'bestiary_history',
-            keyColumns: ['monster_name'],
-            hasEntityId: true,
-            keyValues: (row) => [String(row.name)],
-            list: (campaignId, row) => bestiaryRepository.getBestiaryHistory(campaignId, String(row.name)),
-        },
+        history: familyHistory('bestiary'),
         ragRefType: 'monster',
         label: (row) => String(row.name),
-        remove: (campaignId, current) => bestiaryRepository.deleteMonster(campaignId, String(current.name)),
-        deleteRagSummary: (campaignId, current) =>
-            knowledgeRepository.deleteBestiaryRagSummary(campaignId, String(current.name)),
+        remove: (_campaignId, current) => bestiaryRepository.deleteMonster(Number(current.id)),
         fragmentQuery: (current) => ({
             snapshotSessionId: 'BESTIARY_UPDATE',
             headerNeedle: `: ${current.name}]]`,
@@ -294,7 +246,6 @@ export const ENTITY_DELETE_SPECS: Record<CrudEntityType, EntityDeleteSpec> = {
         ragRefType: null,
         label: (row) => String(row.description).slice(0, 80),
         remove: (_campaignId, current) => worldRepository.deleteWorldEvent(current.id),
-        deleteRagSummary: () => undefined,
         // `ingestWorldEvent` writes the event inside the fragment of the session
         // in which it was narrated, so the only anchor is the text.
         fragmentQuery: (current) => ({ headerNeedle: String(current.description) }),
@@ -318,24 +269,9 @@ export interface EntityDeleteOutcome {
 /** The entity exists but cannot be deleted (today: only the party faction). */
 export class EntityDeleteBlockedError extends Error {}
 
-/**
- * Every history row of the entity, id-first where the table has
- * `entity_id` — the legacy rows stay reachable by name, as in
- * `getHistoryByEntity`.
- */
-function deleteHistory(campaignId: number, history: HistorySpec, row: CrudRow): number {
-    const values = history.keyValues(row);
-    const nameClause = history.keyColumns
-        .map((column) => `lower(${column}) = lower(?)`)
-        .join(' AND ');
-    const clause = history.hasEntityId
-        ? `(entity_id = ? OR (entity_id IS NULL AND ${nameClause}))`
-        : nameClause;
-    const params = history.hasEntityId ? [row.id, ...values] : values;
-
-    return db.prepare(
-        `DELETE FROM ${history.table} WHERE campaign_id = ? AND ${clause}`,
-    ).run(campaignId, ...params).changes;
+/** Every history row of the entity, by its key. */
+function deleteHistory(history: HistorySpec, row: CrudRow): number {
+    return db.prepare(`DELETE FROM ${history.table} WHERE ${history.key} = ?`).run(row.id).changes;
 }
 
 /**
@@ -368,26 +304,20 @@ export function deleteEntityCascade(
     };
     const mediaObjectKeys: string[] = [];
     const mediaType = MEDIA_TYPE_BY_ENTITY[entityType];
-    let removed = false;
-
     db.transaction(() => {
         const fragments = knowledgeRepository.listEntityFragments(campaignId, spec.fragmentQuery(row));
 
         if (spec.history) {
-            report.history_deleted = deleteHistory(campaignId, spec.history, row);
+            report.history_deleted = deleteHistory(spec.history, row);
         }
 
-        // First the fragments found by the query — that is the one the panel
-        // shows the user, and the report has to count them all. Only afterwards
-        // `deleteRagSummary`, as a net for the snapshots in legacy formats
-        // the query does not recognize: reversing the order would delete the
-        // official card and the loop would count it zero times.
+        // The fragments found by the query — the ones the panel shows the user, the card among
+        // them: by its typed ref, or by its header when it was written before cards had one.
         for (const fragment of fragments) {
             if (knowledgeRepository.deleteFragment(campaignId, fragment.id)) {
                 report.rag_fragments_deleted++;
             }
         }
-        spec.deleteRagSummary(campaignId, row);
 
         if (spec.ragRefType) {
             report.rag_refs_stripped = knowledgeRepository.removeEntityRagRefs(
@@ -401,6 +331,8 @@ export function deleteEntityCascade(
             report.affiliations_deleted = db.prepare(
                 'DELETE FROM faction_affiliations WHERE entity_type = ? AND entity_id = ?',
             ).run(affiliationType, row.id).changes;
+            // Its actions stop counting for the factions it belonged to.
+            if (report.affiliations_deleted > 0) factionRepository.recomputeAlignments(campaignId);
         }
 
         if (mediaType) {
@@ -411,16 +343,30 @@ export function deleteEntityCascade(
                     mediaObjectKeys.push(picture.display_object_key, picture.thumbnail_object_key);
                 }
             }
+
+            /*
+             * The appearance dossier, which this cascade had never heard of.
+             *
+             * The merge flow already knows to repoint it; deletion did not, so a subject
+             * deleted and recreated would inherit a description of somebody else's face,
+             * with the quotes to prove it.
+             *
+             * **The two tables are not keyed alike, however much they look it.** Measured on
+             * production: `entity_media.entity_key` holds the row id (`275`) and
+             * `entity_profile.entity_key` holds the public short id (`8j4u4`). Passing the
+             * wrong one here deletes nothing and reports success.
+             */
+            if (row.short_id) {
+                db.prepare('DELETE FROM entity_profile WHERE campaign_id = ? AND entity_type = ? AND entity_key = ?')
+                    .run(campaignId, mediaType, String(row.short_id));
+            }
         }
 
-        removed = spec.remove(campaignId, row);
+        if (!spec.remove(campaignId, row)) {
+            // Throw inside the transaction: every history/RAG deletion above must roll back.
+            throw new Error(`${entityType} entry could not be deleted`);
+        }
     })();
-
-    if (!removed) {
-        // The entity row was already gone: SQLite only rolls the transaction back
-        // on an exception, so we report it here.
-        throw new Error(`${entityType} entry could not be deleted`);
-    }
 
     return { report, mediaObjectKeys };
 }
@@ -436,8 +382,12 @@ export async function purgeOrphanedMediaObjects(objectKeys: string[]): Promise<v
     let storage: EntityMediaStorage;
     try {
         storage = new EntityMediaStorage();
-    } catch {
-        return; // Storage not configured: nothing to clean up.
+    } catch (error) {
+        // Usually "storage not configured", in which case there is genuinely
+        // nothing to clean up — but a broken provider config lands here too, and
+        // that one leaves the objects paid for and unreachable.
+        log.warn(`Cannot reach storage to purge ${objectKeys.length} orphaned object(s): ${(error as Error).message}`);
+        return;
     }
     if (!storage.isEnabled()) return;
 

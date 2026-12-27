@@ -24,13 +24,19 @@ import {
  * them to regenerate it instead of topping up. It is also the only reliable way
  * we have of reporting exhausted credit, since no provider exposes the
  * remaining balance to an ordinary API key.
+ *
+ * `BUCKET_INVALID` is split off for the same reason, one layer down. A storage
+ * credential is checked against a bucket name the table typed, and a typo there
+ * answers with a permission error: reporting that as authentication would send
+ * somebody to regenerate a key that was right all along.
  */
 export type SecretVerifyStatus =
     | 'OK'
     | 'AUTH_FAILED'
     | 'QUOTA_EXHAUSTED'
     | 'UNREACHABLE'
-    | 'UNDECRYPTABLE';
+    | 'UNDECRYPTABLE'
+    | 'BUCKET_INVALID';
 
 /** What can be shown about a credential without revealing it. */
 export interface TenantSecretMeta {
@@ -131,7 +137,7 @@ export const tenantSecretsRepository = {
                 key_version = excluded.key_version,
                 fingerprint = excluded.fingerprint,
                 hint = excluded.hint,
-                updated_at = excluded.updated_at,
+                updated_at = MAX(tenant_secrets.updated_at + 1, excluded.updated_at),
                 updated_by = excluded.updated_by,
                 last_verified_at = NULL,
                 verify_status = NULL,
@@ -148,6 +154,29 @@ export const tenantSecretsRepository = {
             'DELETE FROM tenant_secrets WHERE scope = ? AND scope_id = ? AND secret_key = ?',
         ).run(identity.scope, identity.scopeId, identity.secretKey);
         return result.changes > 0;
+    },
+
+    /**
+     * Atomically promotes an encrypted candidate to its stable identity.
+     * Plaintext stays confined to this repository, beside vault rotation.
+     */
+    promote(source: SecretIdentity, target: SecretIdentity, updatedBy: string | null = null): boolean {
+        const candidate = tenantSecretsRepository.getDecrypted(source);
+        if (!candidate) return false;
+        const promote = db.transaction(() => {
+            tenantSecretsRepository.put(target, candidate.reveal(), updatedBy);
+            tenantSecretsRepository.remove(source);
+        });
+        promote();
+        return true;
+    },
+
+    /** Copies a credential under another encrypted identity without exposing it to callers. */
+    clone(source: SecretIdentity, target: SecretIdentity, updatedBy: string | null = null): boolean {
+        const candidate = tenantSecretsRepository.getDecrypted(source);
+        if (!candidate) return false;
+        tenantSecretsRepository.put(target, candidate.reveal(), updatedBy);
+        return true;
     },
 
     /**

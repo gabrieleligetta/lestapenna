@@ -14,8 +14,9 @@ export const selectCampaignCommand: Command = {
     aliases: ['selezionacampagna', 'setcampagna', 'setcampaign'],
     requiresCampaign: false,
     // Switching the active campaign redirects every other command on the
-    // server, including where the next session gets recorded.
-    adminOnly: true,
+    // server, including where the next session gets recorded. Shared state,
+    // but the table's own: whoever is about to play knows which campaign they
+    // are playing better than whoever happens to hold a Discord permission.
 
     async execute(ctx: CommandContext): Promise<void> {
         const nameOrId = ctx.args.join(' ');

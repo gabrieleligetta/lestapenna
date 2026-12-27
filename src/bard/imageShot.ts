@@ -15,7 +15,7 @@
 
 import type { SubjectKind } from './entityFacts';
 
-export const SHOT_FRAMINGS = ['face', 'bust', 'half', 'full', 'wide', 'detail'] as const;
+export const SHOT_FRAMINGS = ['face', 'bust', 'half', 'full', 'wide', 'detail', 'sheet'] as const;
 export type ShotFraming = typeof SHOT_FRAMINGS[number];
 
 export const SHOT_POSES = ['frontal', 'three_quarter', 'profile', 'back', 'action', 'seated'] as const;
@@ -41,9 +41,9 @@ export interface ImageShot {
  * picture that tries to honour it.
  */
 export const FRAMINGS_BY_KIND: Record<SubjectKind, readonly ShotFraming[]> = {
-    person: ['face', 'bust', 'half', 'full'],
-    place: ['wide', 'detail'],
-    object: ['full', 'detail'],
+    person: ['face', 'bust', 'half', 'full', 'sheet'],
+    place: ['wide', 'detail', 'sheet'],
+    object: ['full', 'detail', 'sheet'],
 };
 
 /** What the person sees if they change nothing — today's behaviour, made explicit. */
@@ -64,6 +64,45 @@ const FRAMING_PHRASE: Record<ShotFraming, string> = {
     full: 'Framing: the whole figure from head to foot, nothing cropped.',
     wide: 'Framing: a wide shot that takes in the whole place.',
     detail: 'Framing: a close view of one telling detail.',
+    // Never read: a sheet answers from SHEET_PHRASE, which differs by subject.
+    sheet: '',
+};
+
+/**
+ * The reference sheet: a picture whose job is to be *drawn from* later.
+ *
+ * Measured over sixteen runs of one scene. A subject whose only picture was a
+ * dark, back-turned painting lost its species every time the framing brought it
+ * close — a knight in plate once, a smooth black humanoid the next — while a
+ * subject with a full-body portrait on a neutral ground, evenly lit, was itself
+ * sixteen times out of sixteen. Drawing a three-view sheet from the bad picture
+ * and using that instead held the first subject too, in close-up. Google's own
+ * guidance for this model says the same: a reference should be clear and evenly
+ * lit, and one front-facing image is still not enough.
+ *
+ * Three phrasings rather than one, for the same reason `FRAMINGS_BY_KIND` is
+ * split: a ruin has no back view and a sword has no pose. A place gets *studies*
+ * and not a view on purpose — a view is a composed shot, and a composed shot is
+ * what `promptCast.ts#withoutBorrowedFrame` and `centreSquare` exist to keep a
+ * model from copying arch for arch. A sheet of details cannot be copied as a
+ * frame because it is not a frame.
+ */
+const SHEET_PHRASE: Record<SubjectKind, string> = {
+    person: 'Framing: a character reference sheet. Draw the same subject three'
+        + ' times across one frame, on a single plain, flat, light neutral ground,'
+        + ' evenly lit with soft even studio light and no cast shadows: full body'
+        + ' facing the viewer, full body in three-quarter view, and full body from'
+        + ' behind. Every view whole, sharp and clearly readable, nothing cropped.',
+    object: 'Framing: a reference sheet. Draw the same object three times across'
+        + ' one frame, on a single plain, flat, light neutral ground, evenly lit'
+        + ' with no cast shadows: the whole object from the front, the whole object'
+        + ' from behind, and one close study of its making and its wear. Every view'
+        + ' whole, sharp and clearly readable, nothing cropped.',
+    place: 'Framing: a reference sheet of studies rather than a view. Lay several'
+        + ' separate close studies of this place across one frame on a plain, flat,'
+        + ' light neutral ground: its materials up close, one piece of its'
+        + ' structure, and the shape and colour of its light. This is not one scene'
+        + ' — no horizon, no composed shot, no single camera.',
 };
 
 const POSE_PHRASE: Record<ShotPose, string> = {
@@ -98,19 +137,46 @@ const BACKGROUND_PHRASE: Record<ShotBackground, string> = {
  * product already had, and stating them beats leaving a model to guess a
  * framing it will then guess differently next time.
  */
-export function shotLines(kind: SubjectKind, shot: ImageShot | null | undefined): string[] {
+export function shotLines(
+    kind: SubjectKind,
+    shot: ImageShot | null | undefined,
+    options: {
+        /**
+         * A scene already carries a place and, when it happened, the recorded
+         * light of that moment. An empty selector must therefore mean "say
+         * nothing", not silently inject the location-card defaults.
+         */
+        onlyExplicitLightAndBackground?: boolean;
+        /** An empty scene selector lets its recorded composition speak. */
+        onlyExplicitFraming?: boolean;
+        /** Recorded scene facts outrank a photographic control. */
+        suppressLight?: boolean;
+        /** A recorded setting outranks a generic background control. */
+        suppressBackground?: boolean;
+    } = {},
+): string[] {
     const defaults = DEFAULT_SHOT[kind];
-    const framing = pick(shot?.framing, FRAMINGS_BY_KIND[kind]) ?? defaults.framing;
-    const light = pick(shot?.light, SHOT_LIGHTS) ?? defaults.light;
-    const background = pick(shot?.background, SHOT_BACKGROUNDS) ?? defaults.background;
+    const chosenFraming = pick(shot?.framing, FRAMINGS_BY_KIND[kind]);
+    // A sheet already says its light, its ground and every view it holds. Letting
+    // the other three controls speak alongside it would allow a reference sheet
+    // by candlelight, which is a reference nothing can be drawn from.
+    if (chosenFraming === 'sheet') return [SHEET_PHRASE[kind]];
+    const framing = chosenFraming ?? (options.onlyExplicitFraming ? null : defaults.framing);
+    const chosenLight = options.suppressLight ? null : pick(shot?.light, SHOT_LIGHTS);
+    const chosenBackground = options.suppressBackground
+        ? null
+        : pick(shot?.background, SHOT_BACKGROUNDS);
+    const light = chosenLight ?? (options.onlyExplicitLightAndBackground ? null : defaults.light);
+    const background = chosenBackground
+        ?? (options.onlyExplicitLightAndBackground ? null : defaults.background);
     // A pose only exists for somebody who can hold one.
     const pose = kind === 'person' ? pick(shot?.pose, SHOT_POSES) : null;
 
     return [
-        FRAMING_PHRASE[framing],
+        ...(framing ? [FRAMING_PHRASE[framing]] : []),
         ...(pose ? [POSE_PHRASE[pose]] : []),
-        LIGHT_PHRASE[light],
-        BACKGROUND_PHRASE[background],
+        ...(light ? [LIGHT_PHRASE[light]] : []),
+        ...(background ? [BACKGROUND_PHRASE[background]] : []),
     ];
 }
 

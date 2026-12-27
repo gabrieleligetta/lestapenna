@@ -7,7 +7,7 @@
  * each has its own case.
  */
 
-import { classifyProviderError, ProviderCallError, redactKeyLike } from '../../../src/bard/ai/providerErrors';
+import { asProviderCallError, classifyProviderError, describeProviderError, ProviderCallError, redactKeyLike } from '../../../src/bard/ai/providerErrors';
 import { isRetryableNetworkError } from '../../../src/bard/llm/retry';
 
 /** The error in the shape the OpenAI SDK delivers it. */
@@ -90,6 +90,21 @@ describe('classifyProviderError', () => {
             });
             expect(classifyProviderError('openai', error).retryable).toBe(true);
         });
+
+        it('recognises Gemini 503 when the SDK embeds the status in Error.message', () => {
+            const error = new Error(JSON.stringify({
+                error: { code: 503, message: 'This model is currently experiencing high demand' },
+            }));
+            const result = classifyProviderError('gemini', error);
+            expect(result.kind).toBe('UNREACHABLE');
+            expect(result.retryable).toBe(true);
+        });
+
+        it('retries request timeouts reported as HTTP 408', () => {
+            const result = classifyProviderError('gemini', openAiError(408, '', 'Request timeout'));
+            expect(result.kind).toBe('UNREACHABLE');
+            expect(result.retryable).toBe(true);
+        });
     });
 
     it('does not declare a key dead over an error it does not know', () => {
@@ -128,6 +143,20 @@ describe('isRetryableNetworkError', () => {
 });
 
 describe('ProviderCallError', () => {
+    it('keeps its original provider classification when inspected again', () => {
+        const original = openAiError(503, '', 'temporarily unavailable');
+        const wrapped = asProviderCallError('gemini', 'gemini-3.7-flash', original);
+
+        expect(wrapped).toBeInstanceOf(ProviderCallError);
+        expect(classifyProviderError('openai', wrapped).provider).toBe('gemini');
+        expect(classifyProviderError('openai', wrapped).retryable).toBe(true);
+        expect(wrapped?.status).toBe(503);
+    });
+
+    it('does not mislabel ordinary application failures as provider calls', () => {
+        expect(asProviderCallError('gemini', 'gemini-3.7-flash', new Error('invalid session state'))).toBeNull();
+    });
+
     it('flags the credential only for quota and authentication', () => {
         const quota = new ProviderCallError(
             classifyProviderError('openai', openAiError(429, 'insufficient_quota', 'no credit')),
@@ -153,6 +182,50 @@ describe('ProviderCallError', () => {
     });
 });
 
+describe('the Interactions client, which hides the provider\'s words in `body`', () => {
+    /**
+     * What `@google/genai` 2.20 throws. Verified against the live API with a bad key:
+     * `status` is a real number, and `message` is «400 API error occurred:
+     * {"httpMeta":{"response":{},"request":{}}}» — the status restated and nothing
+     * else. Everything Google actually said is in `body`, unparsed.
+     */
+    function interactionsError(status: number, body: string) {
+        return Object.assign(new Error(`${status} API error occurred: {"httpMeta":{"response":{},"request":{}}}`), {
+            status,
+            statusCode: status,
+            body,
+        });
+    }
+
+    it('keeps a capacity 503 retryable and says why in the log', () => {
+        // This is the error that parked a scene job for 128 attempts. If its text is
+        // lost the operator reads «AI job failed» and has nothing to act on.
+        const error = interactionsError(503, JSON.stringify({
+            error: { code: 503, message: 'This model is currently experiencing high demand.', status: 'UNAVAILABLE' },
+        }));
+        const result = classifyProviderError('gemini', error);
+
+        expect(result.kind).toBe('UNREACHABLE');
+        expect(result.retryable).toBe(true);
+        expect(result.raw).toContain('currently experiencing high demand');
+        // And the durable layer keeps parking the job rather than failing it.
+        expect(isRetryableNetworkError(error)).toBe(true);
+    });
+
+    it('still finds a dead key, whose only trace is in the body', () => {
+        // A 400 with no marker classifies as a request fault and is not actionable by
+        // the user; the marker that makes it actionable exists only in `body`.
+        const error = interactionsError(400, JSON.stringify({
+            error: { code: 400, message: 'API key not valid. Please pass a valid API key.', status: 'INVALID_ARGUMENT' },
+        }));
+        const result = classifyProviderError('gemini', error);
+
+        expect(result.kind).toBe('AUTH_FAILED');
+        expect(result.actionableByUser).toBe(true);
+        expect(isRetryableNetworkError(error)).toBe(false);
+    });
+});
+
 describe('redactKeyLike', () => {
     it('strips the key the provider echoes back', () => {
         // OpenAI answers literally «Incorrect API key provided: sk-…».
@@ -168,5 +241,53 @@ describe('redactKeyLike', () => {
     it('leaves the rest of the message readable', () => {
         expect(redactKeyLike('You exceeded your current quota, check your plan'))
             .toBe('You exceeded your current quota, check your plan');
+    });
+});
+
+describe('what a retry line is allowed to hide', () => {
+    it('keeps the model name, which is the useful half of an overload message', () => {
+        // Google names the model when it is saturated. The redaction ate it — 18
+        // characters, letters and digits — and left «*** is currently experiencing
+        // high demand» in the one line an operator reads to find out what is down.
+        // A model id is not a secret: it is in the settings page, in ai_job.model
+        // and in ai_usage_log.
+        expect(redactKeyLike('gemini-3-pro-image is currently experiencing high demand'))
+            .toContain('gemini-3-pro-image');
+        expect(redactKeyLike('gemini-3.1-flash-lite-image')).toContain('flash-lite-image');
+    });
+
+    it('still strips a key, on the strength of its one long random run', () => {
+        const key = ['sk', 'proj', 'example', 'AbC123XyZ789def'].join('-');
+        expect(redactKeyLike(`Incorrect API key provided: ${key}`)).not.toContain(key);
+        expect(redactKeyLike(['AIza', 'SyB1cD3fG5hJ7kL9mN0pQ2rS4tU6vW8xY0z'].join(''))).toBe('***');
+        // Every part short, and still a credential: the shape rule alone let this one
+        // through, and an existing test on the key-verification endpoint caught it.
+        expect(redactKeyLike('Incorrect API key provided: sk-da-provare-9999'))
+            .not.toContain('sk-da-provare-9999');
+    });
+});
+
+describe('describeProviderError', () => {
+    it('says why, where the old line said «unknown»', () => {
+        // `error.status || error.code || 'unknown'` printed «unknown» for every socket
+        // fault against the Interactions client, whose status is often absent and whose
+        // words live in `body`.
+        const dropped = Object.assign(new TypeError('fetch failed'), {
+            cause: { code: 'UND_ERR_SOCKET', message: 'other side closed' },
+        });
+        const described = describeProviderError(dropped);
+        expect(described).not.toContain('unknown');
+        expect(described).toContain('UNREACHABLE');
+        expect(described).toContain('fetch failed');
+    });
+
+    it('leads with the status when there is one', () => {
+        const overloaded = Object.assign(new Error('503'), {
+            status: 503,
+            body: '{"error":{"message":"gemini-3-pro-image is currently experiencing high demand."}}',
+        });
+        const described = describeProviderError(overloaded);
+        expect(described.startsWith('503')).toBe(true);
+        expect(described).toContain('gemini-3-pro-image');
     });
 });

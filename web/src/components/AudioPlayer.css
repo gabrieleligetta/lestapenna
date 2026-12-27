@@ -1,0 +1,38 @@
+.audio-player {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 22rem;
+  margin: 0.35rem 0;
+}
+
+.audio-player__button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  /* 44px, the same floor every other icon control in the app holds
+     (.icon-button): a 1.9rem/30px circle was the one control on the session
+     reader too small to reliably tap. */
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  font-size: var(--fs-0);
+  line-height: 1;
+}
+
+.audio-player__bar {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 1.1rem;
+  accent-color: var(--spell);
+  cursor: pointer;
+}
+
+.audio-player__time {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.78rem;
+  opacity: 0.75;
+}

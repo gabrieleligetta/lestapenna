@@ -1,5 +1,13 @@
 import { clearHealthCache, isOllamaAlive, listOllamaModels } from '../../../src/bard/ai/resolver';
 
+// The local-node probes go through `fetchWithoutDeadline` (one unpooled connection per call, see
+// localTransport.ts), so the stub below is what `global.fetch` used to be for them.
+jest.mock('../../../src/bard/ai/localTransport', () => ({
+    ...jest.requireActual('../../../src/bard/ai/localTransport'),
+    fetchWithoutDeadline: (...args: unknown[]) => (global.fetch as any)(...args),
+}));
+
+
 /**
  * What is installed on the table's own Ollama node.
  *
@@ -26,10 +34,31 @@ describe('Ollama installed models', () => {
         global.fetch = originalFetch;
     });
 
-    it('reads the tags the node reports', async () => {
-        answerWith({ models: [{ name: 'qwen3:14b' }, { name: 'gemma3:12b' }] });
+    it('reads the tags the node reports, with what each weighs on it', async () => {
+        answerWith({
+            models: [
+                { name: 'qwen3:14b', size: 9_000_000_000 },
+                { name: 'gemma3:12b', size: 8_200_000_000 },
+            ],
+        });
 
-        await expect(listOllamaModels('http://pc:11434/v1')).resolves.toEqual(['qwen3:14b', 'gemma3:12b']);
+        // The size used to be discarded by the parse. It is the number that
+        // decides whether a 20GB model can load on a 16GB card, and nothing
+        // else in the settings page could know it.
+        await expect(listOllamaModels('http://pc:11434/v1')).resolves.toEqual([
+            { name: 'qwen3:14b', sizeMb: 8583 },
+            { name: 'gemma3:12b', sizeMb: 7820 },
+        ]);
+    });
+
+    it('reports an absent or nonsensical size as unknown, never as zero', async () => {
+        answerWith({ models: [{ name: 'a' }, { name: 'b', size: 0 }, { name: 'c', size: 'big' }] });
+
+        await expect(listOllamaModels('http://pc:11434/v1')).resolves.toEqual([
+            { name: 'a', sizeMb: null },
+            { name: 'b', sizeMb: null },
+            { name: 'c', sizeMb: null },
+        ]);
     });
 
     it('asks the native API, not the OpenAI-compatible one', async () => {
@@ -58,9 +87,11 @@ describe('Ollama installed models', () => {
     });
 
     it('ignores entries without a usable name', async () => {
-        answerWith({ models: [{ name: 'qwen3:8b' }, {}, { name: 42 }] });
+        answerWith({ models: [{ name: 'qwen3:8b', size: 5_000_000_000 }, {}, { name: 42 }] });
 
-        await expect(listOllamaModels('http://pc:11434')).resolves.toEqual(['qwen3:8b']);
+        await expect(listOllamaModels('http://pc:11434')).resolves.toEqual([
+            { name: 'qwen3:8b', sizeMb: 4768 },
+        ]);
     });
 
     it('answers liveness from the same call rather than a second one', async () => {

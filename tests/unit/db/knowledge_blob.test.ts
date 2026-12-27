@@ -3,7 +3,11 @@
  *
  * Invariants:
  *  - insert writes the BLOB (4 bytes × dim) and the round trip preserves the values;
- *  - decodeFragmentVector copies the Buffer (no view over a misaligned pool).
+ *  - it is the ONLY copy: the `embedding_json` twin is gone, and nothing writes
+ *    the vector out as text any more;
+ *  - decodeFragmentVector copies the Buffer (no view over a misaligned pool);
+ *  - a row with no usable BLOB answers null, so the caller skips it rather than
+ *    scoring against a vector that is not there.
  */
 
 import { wipeDatabase } from '../../../src/db/maintenance';
@@ -26,19 +30,24 @@ beforeAll(() => {
 });
 
 describe('insertKnowledgeFragment writes the BLOB', () => {
-    test('a 4×dim byte BLOB, identical Float32 roundtrip, JSON still there (dual-write)', () => {
+    test('a 4×dim byte BLOB, identical Float32 roundtrip, and no text twin', () => {
         const vec = makeVector(1);
         knowledgeRepository.insertKnowledgeFragment(campaignId, 'sess-blob-1', 'contenuto', vec, 'nomic-embed-text');
 
         const row = db.prepare(
-            `SELECT embedding, embedding_json FROM knowledge_fragments WHERE campaign_id = ? AND session_id = 'sess-blob-1'`
-        ).get(campaignId) as { embedding: Buffer; embedding_json: string };
+            `SELECT embedding FROM knowledge_fragments WHERE campaign_id = ? AND session_id = 'sess-blob-1'`
+        ).get(campaignId) as { embedding: Buffer };
 
         expect(Buffer.isBuffer(row.embedding)).toBe(true);
         expect(row.embedding.length).toBe(4 * DIM);
-        expect(JSON.parse(row.embedding_json)).toHaveLength(DIM);
 
-        const decoded = decodeFragmentVector({ embedding_json: row.embedding_json, embedding: row.embedding })!;
+        // The column that held the same numbers as text is gone: it was 64 KB a
+        // row against these 32 bytes, half the production database.
+        const columns = (db.prepare('PRAGMA table_info(knowledge_fragments)').all() as Array<{ name: string }>)
+            .map(column => column.name);
+        expect(columns).not.toContain('embedding_json');
+
+        const decoded = decodeFragmentVector({ embedding: row.embedding })!;
         expect(Array.from(decoded)).toEqual(vec);
     });
 
@@ -65,13 +74,17 @@ describe('decodeFragmentVector', () => {
         const unaligned = pool.subarray(3);
         expect(unaligned.byteOffset % 4).not.toBe(0);
 
-        const decoded = decodeFragmentVector({ embedding_json: '[]', embedding: unaligned })!;
+        const decoded = decodeFragmentVector({ embedding: unaligned })!;
         expect(Array.from(decoded)).toEqual(vec);
     });
 
-    test('falls back to embedding_json when the BLOB is missing', () => {
-        const vec = makeVector(7);
-        const decoded = decodeFragmentVector({ embedding_json: JSON.stringify(vec), embedding: null })!;
-        expect(Array.from(decoded)).toEqual(vec);
+    test('answers null when there is no usable vector, instead of guessing one', () => {
+        // There is no text fallback any more, so «missing» has to be said out
+        // loud: the caller skips the fragment, and `npm run reindex_embeddings`
+        // is what puts a vector back.
+        expect(decodeFragmentVector({ embedding: null })).toBeNull();
+        expect(decodeFragmentVector({ embedding: Buffer.alloc(0) })).toBeNull();
+        // Not a whole number of Float32s: truncated, not a vector.
+        expect(decodeFragmentVector({ embedding: Buffer.alloc(6) })).toBeNull();
     });
 });

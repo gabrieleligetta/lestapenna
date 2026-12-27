@@ -15,20 +15,20 @@
 
 import { db } from '../../db/client';
 import {
-    updateNpcEntry,
-    getNpcEntry,
-    getNpcIdByName,
+    updateNpcDossier,
+    getNpc,
     migrateKnowledgeFragments,
     migrateRagNpcReferences,
-    deleteNpcHistory,
-    deleteNpcEntry,
+    deleteNpc,
     artifactRepository,
-    getArtifactByName,
     knowledgeRepository,
+    factionRepository,
 } from '../../db';
 import { generateShortId } from '../../db/utils/idGenerator';
+import { recordAliases } from '../../db/utils/aliases';
 import { smartMergeBios } from './npc';
 import { invalidateEntityVectors } from './semantic';
+import { officialArtifactHeader, officialFactionHeader, officialNpcHeader } from '../rag/cardHeaders';
 
 export interface MergeNpcOptions {
     /** A merged description that is already prepared (e.g. from fieldOverrides). When absent and
@@ -53,59 +53,50 @@ export interface PreparedNpcMergeOptions {
 }
 
 /**
- * Merges a "source" NPC (loser) into a "target" (survivor) by name.
- * Atomic DB transaction plus RAG cleanup; invalidateEntityVectors fuori tx.
- * Ritorna null se source o target non esistono.
+ * Merges a "source" NPC (loser) into a "target" (survivor), both by id.
+ * Atomic DB transaction plus RAG cleanup; invalidateEntityVectors outside the transaction.
+ * Returns null when either does not exist.
  */
-export async function mergeNpcsByName(
-    campaignId: number,
-    oldName: string,
-    newName: string,
+export async function mergeNpcs(
+    sourceId: number,
+    targetId: number,
     opts: MergeNpcOptions = {}
 ): Promise<NpcMergeReport | null> {
-    const source = getNpcEntry(campaignId, oldName);
-    const target = getNpcEntry(campaignId, newName);
+    const source = getNpc(sourceId);
+    const target = getNpc(targetId);
     if (!source || !target) return null;
 
-    // Risolvi la descrizione merged.
     let mergedDescription = opts.mergedDescription;
     let bioAutoMerged = false;
     if (!mergedDescription && opts.autoMergeBio) {
         const sourceBio = source.description || '';
         const targetBio = target.description || '';
         if (sourceBio && targetBio) {
-            mergedDescription = await smartMergeBios(newName, targetBio, sourceBio);
+            mergedDescription = await smartMergeBios(target.name, targetBio, sourceBio);
             bioAutoMerged = !!mergedDescription;
         }
     }
 
-    return mergeNpcsByNamePrepared(campaignId, oldName, newName, {
-        mergedDescription,
-        bioAutoMerged,
-    });
+    return mergeNpcsPrepared(sourceId, targetId, { mergedDescription, bioAutoMerged });
 }
 
 /**
  * Applies an already planned NPC merge. It is synchronous so it can be composed
  * into the N→1 transaction of the web flow; any AI calls happen beforehand,
- * in `mergeNpcsByName` or in the capability's registry.
+ * in `mergeNpcs` or in the capability's registry.
  */
-export function mergeNpcsByNamePrepared(
-    campaignId: number,
-    oldName: string,
-    newName: string,
+export function mergeNpcsPrepared(
+    sourceId: number,
+    targetId: number,
     opts: PreparedNpcMergeOptions = {},
 ): NpcMergeReport | null {
-    const source = getNpcEntry(campaignId, oldName);
-    const target = getNpcEntry(campaignId, newName);
-    if (!source || !target) return null;
+    const source = getNpc(sourceId);
+    const target = getNpc(targetId);
+    if (!source || !target || sourceId === targetId) return null;
+    const campaignId = target.campaign_id;
 
-    const sourceId = getNpcIdByName(campaignId, oldName);
-    const targetId = getNpcIdByName(campaignId, newName);
-    if (sourceId == null || targetId == null) return null;
-
-    const propagateManual = (target as any).is_manual !== 1 && (source as any).is_manual === 1;
-    const shortIdCollision = (target as any).short_id && (target as any).short_id === (source as any).short_id;
+    const propagateManual = target.is_manual !== 1 && source.is_manual === 1;
+    const shortIdCollision = target.short_id && target.short_id === source.short_id;
 
     const report: NpcMergeReport = {
         historyRepointed: 0,
@@ -117,28 +108,45 @@ export function mergeNpcsByNamePrepared(
     };
 
     db.transaction(() => {
-        // 1. Move history (per nome, case-insensitive)
-        const histRes = db.prepare(
-            `UPDATE npc_history SET npc_name = ? WHERE campaign_id = ? AND lower(npc_name) = lower(?)`
-        ).run(newName, campaignId, oldName);
-        report.historyRepointed = histRes.changes;
+        // 1. The source's history becomes the survivor's: key and name copy together.
+        report.historyRepointed = db.prepare(
+            `UPDATE npc_history SET entity_id = ?, npc_name = ? WHERE entity_id = ?`
+        ).run(targetId, target.name, sourceId).changes;
 
-        // 2. Bio merged (se fornita/auto-mergiata)
+        // 2. The merged biography, when one was prepared.
         if (opts.mergedDescription) {
-            updateNpcEntry(campaignId, newName, opts.mergedDescription, undefined, undefined, undefined, true);
+            updateNpcDossier(targetId, { description: opts.mergedDescription, isManual: true });
         }
 
         // 3. Propagate manual + regenerate the survivor's short_id
         if (propagateManual) {
             db.prepare(
                 `UPDATE npc_dossier SET is_manual = 1, manual_description = COALESCE(?, manual_description) WHERE id = ?`
-            ).run((source as any).manual_description ?? null, targetId);
+            ).run(source.manual_description ?? null, targetId);
         }
         if (shortIdCollision) {
+            const newShortId = generateShortId('npc_dossier');
             db.prepare(`UPDATE npc_dossier SET short_id = ? WHERE id = ?`)
-                .run(generateShortId('npc_dossier'), targetId);
+                .run(newShortId, targetId);
+            // The portrait gallery and appearance card are keyed on the old
+            // short_id too — repoint them or the merge silently orphans them.
+            db.prepare(`UPDATE entity_media SET entity_key = ? WHERE campaign_id = ? AND entity_type = 'npc' AND entity_key = ?`)
+                .run(newShortId, campaignId, target.short_id);
+            db.prepare(`UPDATE entity_profile SET entity_key = ? WHERE campaign_id = ? AND entity_type = 'npc' AND entity_key = ?`)
+                .run(newShortId, campaignId, target.short_id);
             report.shortIdRegenerated = true;
         }
+
+        // 3b. From now on the survivor also answers to the name just absorbed.
+        //     A merge is a person stating that the two records are one entity; that
+        //     statement used to be deleted along with the loser, and with it the
+        //     aliases the loser had already collected.
+        recordAliases(
+            campaignId,
+            'npc_dossier',
+            { id: targetId, name: target.name },
+            { id: sourceId, name: source.name, aliases: source.aliases },
+        );
 
         // 4. Move faction_affiliations (conflict-delete: if the target already has an affiliation
         //    with the same faction, drop the source's instead of violating the unique).
@@ -161,22 +169,23 @@ export function mergeNpcsByNamePrepared(
         knowledgeRepository.mergeEntityRagSnapshots(
             campaignId,
             'DOSSIER_UPDATE',
-            `[[SCHEDA UFFICIALE: ${oldName}]]`,
-            `[[SCHEDA UFFICIALE: ${newName}]]`,
+            officialNpcHeader(source.name),
+            officialNpcHeader(target.name),
         );
 
-        // 6. Migrate RAG (associated_npcs name arrays) on the remaining fragments that
-        //    mention oldName (e.g. session chunks) → newName.
-        migrateKnowledgeFragments(campaignId, oldName, newName);
+        // 6. The name lists of the remaining fragments (session chunks) follow.
+        migrateKnowledgeFragments(campaignId, source.name, target.name);
 
-        // 7. Migrate RAG entity refs (npc:OLD → npc:NEW) — a gap in the original command,
-        //    which did not call migrateRagNpcReferences and left associated_entity_ids stale.
+        // 7. The typed references (npc:SOURCE → npc:TARGET).
         report.ragRefsMigrated = migrateRagNpcReferences(campaignId, sourceId, targetId);
 
-        // 8. Delete source (history + entry)
-        deleteNpcHistory(campaignId, oldName);
-        deleteNpcEntry(campaignId, oldName);
+        // 8. The source goes; its history has already moved.
+        deleteNpc(sourceId);
     })();
+
+    // The survivor inherited the source's affiliations and events: every
+    // faction either belonged to may now read a different set of contributions.
+    factionRepository.recomputeAlignments(campaignId);
 
     // Outside the transaction: invalidates the entity vector cache (bard layer).
     try {
@@ -185,24 +194,13 @@ export function mergeNpcsByNamePrepared(
         console.warn('[Merge] ⚠️ invalidateEntityVectors skip:', (e as Error).message);
     }
 
-    console.log(`[Merge] 👤 NPC merged: ${oldName} -> ${newName} (hist=${report.historyRepointed}, refs=${report.ragRefsMigrated})`);
+    console.log(`[Merge] 👤 NPC merged: ${source.name} -> ${target.name} (hist=${report.historyRepointed}, refs=${report.ragRefsMigrated})`);
     return report;
 }
 
-/**
- * Thin symmetry wrapper for artifacts. The full logic (DB + RAG + short_id)
- * lives in artifactRepository.mergeArtifacts; here we only resolve the names and return
- * a report consistent with the NPC one.
- */
-export function mergeArtifactsByName(
-    campaignId: number,
-    oldName: string,
-    newName: string,
-    mergedDescription?: string
-): boolean {
-    // Verifica esistenza source per ritornare false coerentemente.
-    if (!getArtifactByName(campaignId, oldName)) return false;
-    return artifactRepository.mergeArtifacts(campaignId, oldName, newName, mergedDescription);
+/** Folds an artifact into another, both by id. The full logic lives in artifactRepository.mergeArtifacts. */
+export function mergeArtifacts(sourceId: number, targetId: number, mergedDescription?: string): boolean {
+    return artifactRepository.mergeArtifacts(sourceId, targetId, mergedDescription);
 }
 
 // --- Renaming the survivor after a merge (final_name chosen by the user) ---
@@ -225,15 +223,13 @@ export function renameArtifactAfterMerge(
 ): RenameReport {
     const report: RenameReport = { historyRepointed: 0, ragHeadersRewritten: 0, ragRefsRewritten: 0 };
     if (!oldName || !newName || oldName === newName) return report;
-    const oldHeader = `[[SCHEDA ARTEFATTO UFFICIALE: ${oldName}]]`;
-    const newHeader = `[[SCHEDA ARTEFATTO UFFICIALE: ${newName}]]`;
+    const oldHeader = officialArtifactHeader(oldName);
+    const newHeader = officialArtifactHeader(newName);
     db.transaction(() => {
         db.prepare(`UPDATE artifacts SET name = ?, rag_sync_needed = 1 WHERE id = ?`).run(newName, survivorId);
-        const h = db.prepare(
-            `UPDATE artifact_history SET artifact_name = ?
-             WHERE campaign_id = ?
-               AND (entity_id = ? OR (entity_id IS NULL AND lower(artifact_name) = lower(?)))`,
-        ).run(newName, campaignId, survivorId, oldName);
+        // The name it used to carry is still the name the table says out loud.
+        recordAliases(campaignId, 'artifacts', { id: survivorId, name: newName }, { name: oldName });
+        const h = db.prepare('UPDATE artifact_history SET artifact_name = ? WHERE entity_id = ?').run(newName, survivorId);
         report.historyRepointed = h.changes;
         report.ragHeadersRewritten = knowledgeRepository.rewriteEntityRagHeader(campaignId, 'ARTIFACT_UPDATE', oldHeader, newHeader);
         report.ragRefsRewritten = knowledgeRepository.rewriteArtifactRagNameRefs(campaignId, oldName, newName);
@@ -253,15 +249,13 @@ export function renameNpcAfterMerge(
 ): RenameReport {
     const report: RenameReport = { historyRepointed: 0, ragHeadersRewritten: 0, ragRefsRewritten: 0 };
     if (!oldName || !newName || oldName === newName) return report;
-    const oldHeader = `[[SCHEDA UFFICIALE: ${oldName}]]`;
-    const newHeader = `[[SCHEDA UFFICIALE: ${newName}]]`;
+    const oldHeader = officialNpcHeader(oldName);
+    const newHeader = officialNpcHeader(newName);
     db.transaction(() => {
         db.prepare(`UPDATE npc_dossier SET name = ?, rag_sync_needed = 1 WHERE id = ?`).run(newName, survivorId);
-        const h = db.prepare(
-            `UPDATE npc_history SET npc_name = ?
-             WHERE campaign_id = ?
-               AND (entity_id = ? OR (entity_id IS NULL AND lower(npc_name) = lower(?)))`,
-        ).run(newName, campaignId, survivorId, oldName);
+        // The name it used to carry is still the name the table says out loud.
+        recordAliases(campaignId, 'npc_dossier', { id: survivorId, name: newName }, { name: oldName });
+        const h = db.prepare('UPDATE npc_history SET npc_name = ? WHERE entity_id = ?').run(newName, survivorId);
         report.historyRepointed = h.changes;
         report.ragHeadersRewritten = knowledgeRepository.rewriteEntityRagHeader(campaignId, 'DOSSIER_UPDATE', oldHeader, newHeader);
         report.ragRefsRewritten = knowledgeRepository.rewriteNpcRagAssociatedRefs(campaignId, oldName, newName);
@@ -281,8 +275,8 @@ export function renameFactionAfterMerge(
 ): RenameReport {
     const report: RenameReport = { historyRepointed: 0, ragHeadersRewritten: 0, ragRefsRewritten: 0 };
     if (!oldName || !newName || oldName === newName) return report;
-    const oldHeader = `[[SCHEDA FAZIONE UFFICIALE: ${oldName}]]`;
-    const newHeader = `[[SCHEDA FAZIONE UFFICIALE: ${newName}]]`;
+    const oldHeader = officialFactionHeader(oldName);
+    const newHeader = officialFactionHeader(newName);
 
     db.transaction(() => {
         const renamed = db.prepare(`
@@ -291,13 +285,10 @@ export function renameFactionAfterMerge(
             WHERE id = ? AND campaign_id = ?
         `).run(newName, survivorId, campaignId);
         if (renamed.changes !== 1) throw new Error('Faction survivor could not be renamed');
+        // The name it used to carry is still the name the table says out loud.
+        recordAliases(campaignId, 'factions', { id: survivorId, name: newName }, { name: oldName });
 
-        const history = db.prepare(`
-            UPDATE faction_history
-            SET faction_name = ?
-            WHERE campaign_id = ?
-              AND (entity_id = ? OR (entity_id IS NULL AND lower(faction_name) = lower(?)))
-        `).run(newName, campaignId, survivorId, oldName);
+        const history = db.prepare('UPDATE faction_history SET faction_name = ? WHERE entity_id = ?').run(newName, survivorId);
         report.historyRepointed = history.changes;
         report.ragHeadersRewritten = knowledgeRepository.rewriteEntityRagHeader(
             campaignId,

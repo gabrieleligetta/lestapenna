@@ -22,7 +22,8 @@ import { db } from '../db/client';
  * strengthen evidence that the timestamp and the Discord identity already give.
  */
 
-export type LegalDocument = 'terms' | 'privacy';
+/** `adult` is not a document but a declaration: «I am at least 18». Same register, same gate. */
+export type LegalDocument = 'terms' | 'privacy' | 'adult';
 
 /**
  * Current version of each document.
@@ -32,15 +33,31 @@ export type LegalDocument = 'terms' | 'privacy';
  * click without reading, which is the opposite of the point.
  */
 export const LEGAL_VERSIONS: Record<LegalDocument, string> = {
-    // Raised for the uploaded-pictures pass. The terms gained a clause that puts
-    // **new obligations on the user** — warranting they hold the rights to what
-    // they upload, and holding the operator harmless for what they do not — plus
-    // the notice-and-action mechanism a hosting service owes under DSA Article
-    // 16. The privacy notice gained a category of data it had never named
-    // (uploaded pictures) and their retention. New duties on one side and new
-    // data on the other: substantial on both, so both documents go up.
-    terms: '2026-08-12',
-    privacy: '2026-08-12',
+    // Terms raised for the AI Act (Art. 50): they now put a duty on whoever
+    // publishes a generated picture of a real person outside the table, and on
+    // whoever self-hosts. The privacy notice only gained a clarifying line —
+    // no automated decisions, no biometrics — which changes no processing, so
+    // it stays where it was rather than showing everybody the modal for nothing.
+    //
+    // Raised for BYOB. Two things changed that no comma could excuse. The
+    // sub-processor list is different: Oracle no longer holds anybody's
+    // recordings, and a party that was not there before — the storage provider
+    // each table chooses — now does, under that table's own account. And
+    // retention stopped being a promise we keep on everyone's behalf: an
+    // administrator can lengthen it or switch it off, which moves a duty onto
+    // the controller that the previous text said was ours. New recipient on one
+    // side and a new duty on the other, so both documents go up.
+    //
+    // The pass before this one was the uploaded-pictures one: the terms gained
+    // the rights warranty and the DSA Article 16 notice-and-action mechanism,
+    // the privacy notice gained a category of data it had never named.
+    //
+    // Both raised on 27 December 2026: eighteen is the minimum age now, a voice is recorded
+    // only after its owner says so, and the privacy notice names data it had left out.
+    terms: '2026-12-27',
+    privacy: '2026-12-27',
+    // The age declared, not a date: it changes only if the threshold does.
+    adult: '18',
 };
 
 export interface LegalStatus {
@@ -58,18 +75,18 @@ interface AcceptanceRow {
     accepted_at: number;
 }
 
-function latest(userId: string, document: LegalDocument): AcceptanceRow | undefined {
+export function latestAcceptance(userId: string, document: string): AcceptanceRow | undefined {
     return db.prepare(`
         SELECT version, accepted_at FROM legal_acceptances
         WHERE discord_user_id = ? AND document = ?
-        ORDER BY accepted_at DESC LIMIT 1
+        ORDER BY accepted_at DESC, id DESC LIMIT 1
     `).get(userId, document) as AcceptanceRow | undefined;
 }
 
 export function legalStatusFor(userId: string): LegalStatus[] {
     return (Object.keys(LEGAL_VERSIONS) as LegalDocument[]).map(document => {
         const current = LEGAL_VERSIONS[document];
-        const row = latest(userId, document);
+        const row = latestAcceptance(userId, document);
         return {
             document,
             currentVersion: current,
@@ -104,4 +121,15 @@ export function recordLegalAcceptance(userId: string, documents: LegalDocument[]
         }
     });
     tx();
+}
+
+/** True when this person has declared, on Discord or in the web app, that they are 18 or older. */
+export function hasDeclaredAdult(userId: string): boolean {
+    return latestAcceptance(userId, 'adult')?.version === LEGAL_VERSIONS.adult;
+}
+
+/** One line of the register, for an entry that is not one of the documents above. */
+export function appendAcceptance(userId: string, document: string, version: string): void {
+    db.prepare(`INSERT INTO legal_acceptances (discord_user_id, document, version, accepted_at)
+        VALUES (?, ?, ?, ?)`).run(userId, document, version, Date.now());
 }

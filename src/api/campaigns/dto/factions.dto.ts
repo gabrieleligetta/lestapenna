@@ -19,11 +19,17 @@ export class FactionMemberDto {
     })
     shortId!: string | null;
 
-    @ApiPropertyOptional({ nullable: true, description: 'Discord user id, for members of entityType "pc".' })
+    @ApiPropertyOptional({
+        nullable: true,
+        description: 'Discord user id of the player, for members of entityType "pc". Not the link: `shortId` is.',
+    })
     userId!: string | null;
 
     @ApiPropertyOptional({ nullable: true })
     notes!: string | null;
+
+    @ApiProperty({ description: 'Set by a person: a session neither changes its role nor ends it.' })
+    isManual!: boolean;
 }
 
 export class PaginatedFactionMemberDto extends Paginated(FactionMemberDto) {}
@@ -35,6 +41,7 @@ export function toFactionMemberDto(row: {
     short_id: string | null;
     user_id: string | null;
     notes: string | null;
+    is_manual?: number;
 }): FactionMemberDto {
     return {
         entityType: row.entity_type,
@@ -43,6 +50,7 @@ export function toFactionMemberDto(row: {
         shortId: row.short_id,
         userId: row.user_id,
         notes: row.notes,
+        isManual: row.is_manual === 1,
     };
 }
 

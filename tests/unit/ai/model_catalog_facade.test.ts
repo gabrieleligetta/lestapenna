@@ -92,12 +92,20 @@ describe('Model catalogue facade', () => {
             expect(options[0].contextTokens).toBe(400_000);
         });
 
-        it('keeps the tier separation', () => {
-            modelCatalogRepository.replaceAll([record({ tiers: ['quality'] })]);
+        it('offers every model in both groups, and lets the group decide the recommendation', () => {
+            // The price rule classifies a model; it does not hide it. Two lists
+            // of different lengths under the same provider read as one of them
+            // being stale, which is what a table reported.
+            modelCatalogRepository.replaceAll([
+                record({ tiers: ['quality'], recommendedFor: ['quality'] }),
+                record({ modelId: 'gpt-cheap', tiers: ['fast'], recommendedFor: ['fast'], inputPerMillion: 0.1 }),
+            ]);
 
-            expect(modelsFor('openai', 'quality').map(o => o.id)).toEqual(['gpt-from-catalogue']);
-            // Nothing in `fast`, so the curated list answers for that group only.
-            expect(modelsFor('openai', 'fast').map(o => o.id)).not.toContain('gpt-from-catalogue');
+            const quality = modelsFor('openai', 'quality');
+            const fast = modelsFor('openai', 'fast');
+            expect(quality.map(o => o.id)).toEqual(fast.map(o => o.id));
+            expect(quality.find(o => o.recommended)?.id).toBe('gpt-from-catalogue');
+            expect(fast.find(o => o.recommended)?.id).toBe('gpt-cheap');
         });
 
         it('prices a model the committed table has never heard of', () => {

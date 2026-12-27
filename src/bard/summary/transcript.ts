@@ -10,83 +10,21 @@ import {
     getSessionCampaignId
 } from '../../db';
 import { filterWhisperHallucinations } from '../../utils/filters/whisper';
+import { cleanTranscriptForNarrative, processChronologicalSession } from '../../utils/transcript';
 
-/**
- * Utility: Split text in chunks.
- *
- * The sizes are mandatory: the table's provider decides them (`chunkingFor`).
+/*
+ * This file used to carry its own `processChronologicalSession`, plus a
+ * `splitTextInChunks` nobody imported (the live one is in `bard/helpers.ts`) and
+ * an unused `smartTruncate`. The copy read `n.note_text` and `n.author_name`,
+ * two columns `session_notes` does not have — `getSessionNotes` selects `*`, so
+ * every user note arrived here as `undefined` text and was dropped by the
+ * `s.text || ''` filter below. The canonical one in `utils/transcript.ts` reads
+ * `n.content`, labels the author with the name they answered to that evening,
+ * and unwraps Whisper's JSON envelope instead of passing it on.
  */
-export function splitTextInChunks(text: string, chunkSize: number, overlap: number): string[] {
-    const chunks: string[] = [];
-    let i = 0;
-    while (i < text.length) {
-        const end = Math.min(i + chunkSize, text.length);
-        chunks.push(text.substring(i, end));
-        if (end >= text.length) break;
-        i = end - overlap;
-    }
-    return chunks;
-}
 
-/**
- * Utility: Smart Truncate
- */
-export function smartTruncate(text: string, maxChars: number): string {
-    if (text.length <= maxChars) return text;
-    // Semrified logic for now to save space, assuming full logic copied if needed
-    // or keep it simple: center cut.
-    // Copying full logic as it's important for context.
-
-    // 2. Fallback: 20% start + 80% end (matches the fallback in original codepath)
-    const startChunk = text.substring(0, maxChars * 0.2);
-    const endChunk = text.substring(text.length - (maxChars * 0.8));
-
-    const lastPeriodStart = startChunk.lastIndexOf('.');
-    const cleanStart = lastPeriodStart > 0 ? startChunk.substring(0, lastPeriodStart + 1) : startChunk;
-
-    const firstPeriodEnd = endChunk.indexOf('.');
-    const cleanEnd = firstPeriodEnd > 0 ? endChunk.substring(firstPeriodEnd + 1) : endChunk;
-
-    return cleanStart + '\n\n[...SEZIONE CENTRALE OMESSA...]\n\n' + cleanEnd;
-}
-
-/**
- * Utility: Process Chronological Session (Reconstructed from view or assumed logic)
- * In Step 906 view, it called processChronologicalSession.
- * It's likely a helper that merges transcript and notes by timestamp.
- */
-export function processChronologicalSession(transcriptions: any[], notes: any[], startTime: number, campaignId: number) {
-    // Basic implementation based on standard logic
-    const segments: Array<{ timestamp: number, type: 'TRANSCRIPT' | 'NOTE', text: string, character: string }> = [];
-
-    transcriptions.forEach(t => {
-        segments.push({
-            timestamp: t.timestamp || 0,
-            type: 'TRANSCRIPT',
-            text: t.transcription_text,
-            character: t.character_name || 'Sconosciuto'
-        });
-    });
-
-    notes.forEach(n => {
-        segments.push({
-            timestamp: n.timestamp || 0,
-            type: 'NOTE',
-            text: n.note_text,
-            character: n.author_name || 'Master'
-        });
-    });
-
-    segments.sort((a, b) => a.timestamp - b.timestamp);
-
-    const linearText = segments.map(s => {
-        const timeOffset = s.timestamp - startTime;
-        const mins = Math.floor(timeOffset / 60000); // approx
-        return `[t=${mins}m] [${s.character}]: ${s.text}`;
-    }).join('\n');
-
-    return { segments, linearText };
-}
+/** Turns between two elapsed-time markers in the text the Analyst reads. */
+const MARKER_EVERY = 20;
 
 /**
  * CLEAN TEXT PREPARATION
@@ -103,12 +41,41 @@ export function prepareCleanText(sessionId: string): string | undefined {
 
     const processed = processChronologicalSession(transcriptions, notes, startTime, campaignId);
 
+    // Both cleanups, in the order the linear path uses them. `filterWhisperHallucinations` removes
+    // what Whisper invented; `cleanTranscriptForNarrative` removes what the *storage* left behind —
+    // and only the second one knows about JSON artifacts.
+    //
+    // Without it this function, which is the one the production pipeline feeds the Analyst from,
+    // handed over every turn wrapped in its raw Whisper envelope:
+    //     [DM] [{"start":0,"end":72.46000000000001,"text":"Salve, come vi avevo anticipato…
+    // 913 of them on session 1, 641 on session 17 — a quarter of the characters the model reads,
+    // and it paid for all of them. `linearText` had been calling this all along, which is why the
+    // two paths disagreed and why measurements taken through the scripts looked cleaner than what
+    // production actually sends.
     const cleanedSegments = processed.segments
         .map(s => ({
             ...s,
-            text: filterWhisperHallucinations(s.text || '')
+            text: cleanTranscriptForNarrative(filterWhisperHallucinations(s.text || ''))
         }))
         .filter(s => s.text.length > 0);
 
-    return cleanedSegments.map(s => `[${s.character}] ${s.text}`).join('\n\n');
+    /*
+     * A clock every twenty turns, and nothing else added.
+     *
+     * The Analyst has always been able to say the party moved — `travel_sequence` carries
+     * the right places and the right reasons — and never *when*, because this text had no
+     * clock in it: every row of `location_history` ends up stamped with the session's
+     * start. A marker every MARKER_EVERY turns is the cheapest anchor that answers it:
+     * about six hundred tokens on a session, against the thirty-odd thousand a second
+     * reading of the whole transcript would cost.
+     */
+    const lines: string[] = [];
+    cleanedSegments.forEach((segment, index) => {
+        if (index % MARKER_EVERY === 0) {
+            lines.push(`[t=${Math.max(0, Math.floor((segment.absoluteTime - startTime) / 60_000))}m]`);
+        }
+        lines.push(`[${segment.character}] ${segment.text}`);
+    });
+
+    return lines.join('\n\n');
 }

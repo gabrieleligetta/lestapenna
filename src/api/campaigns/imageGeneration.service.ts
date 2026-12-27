@@ -10,6 +10,7 @@ import { phaseConfigFor } from '../../bard/config';
 import { getImageClient } from '../../bard/config';
 import { scopeForCampaign } from '../../bard/ai/scope';
 import { generateImage, ImageRefusedError } from '../../bard/llm/image';
+import { acquireGpuLease, releaseGpuLease, runWithGpuLease } from '../../bard/ai/gpuLease';
 import {
     AppearanceDossierRequiredError,
     buildPortraitPrompt,
@@ -61,10 +62,25 @@ import type {
 import type { EntityImageDto } from './dto/media.dto';
 import {
     ReferenceContractError,
+    needsHighInputFidelity,
     normalizeReferenceSelections,
+    personIdentityCount,
     validateReferenceCapabilities,
+    imageModelCapabilities,
     type ReferenceManifestEntry,
 } from '../../bard/imageReferences';
+import {
+    MentionError,
+    allocateCastReferences,
+    mediaTypeOf,
+    resolveCast,
+    type CastContribution,
+    type CastMember,
+    type PromptMention,
+    type Replacement,
+} from '../../bard/promptCast';
+import { MENTION_KINDS, type MentionKind } from '../../bard/promptMentions';
+import { EntityProfileService } from './entityProfile.service';
 
 const log = logger('ImageGeneration');
 
@@ -76,6 +92,17 @@ interface ImageJobParams {
     userPrompt: string | null;
     shot: GenerateEntityImageDto['shot'];
     references: ReferenceManifestEntry[];
+    /** References that describe the portrait's owner, excluding mentioned cast. */
+    subjectReferenceIds?: string[];
+    /**
+     * Who else was named, resolved at the moment of asking.
+     *
+     * Frozen rather than re-resolved: the job is also the audit record of what
+     * was paid for, and an entity renamed or deleted between the click and the
+     * run must not change what the picture was asked to be.
+     */
+    cast?: CastMember[];
+    mentionReplacements?: Replacement[];
     /** Jobs queued by the previous API shape remain readable during rollout. */
     referenceIds?: string[];
 }
@@ -86,10 +113,18 @@ interface ImageJobResult {
     height: number;
     mode: ImageGenerationMode;
     prompt: string;
-    sources: Array<'dossier' | 'sheet' | 'rag' | 'user'>;
+    sources: Array<'dossier' | 'reference' | 'sheet' | 'rag' | 'user' | 'cast' | 'records'>;
     references: ReferenceManifestEntry[];
     shot: GenerateEntityImageDto['shot'];
     user_prompt: string | null;
+    /**
+     * What the campaign's records said about this moment, when they were read.
+     *
+     * Kept whole, evidence included: it is what lets a scene say afterwards
+     * which sessions it came from, and it is the only record of what the picture
+     * was actually asked to show.
+     */
+    brief?: unknown;
     media_id?: string;
 }
 
@@ -113,10 +148,44 @@ interface ImageJobResult {
 export class ImageGenerationService implements AiJobHandler {
     private readonly storage = new EntityMediaStorage();
 
+    /**
+     * A provider that was not there is waited out, not lost.
+     *
+     * This used to be off, and the reason written in `aiJobs/types.ts` was sound when
+     * it was written: «a portrait that buys an appearance analysis first must leave
+     * this off, re-running it would buy the first stage twice». What has changed is
+     * that the first stage no longer trusts the request — `analyseMissingCast` asks
+     * the database whether a dossier exists — so a second attempt skips what the
+     * first one bought instead of buying it again.
+     *
+     * Leaving it off had a cost that only showed on a bad day: the picture is the
+     * last thing bought and the only thing the table asked for, so a single 503 from
+     * a busy image model failed the job outright, at attempt zero, for something that
+     * never happened. On an afternoon when that model answered 503 to everything, a
+     * portrait was simply impossible — while a scene, which differs in nothing that
+     * touches money, waited the same outage out.
+     */
+    readonly retryOnTransient = true;
+
+    /**
+     * And it resumes rather than restarts, which is what earns the retry.
+     *
+     * The portrait has exactly two paid stages and both are safe to meet twice: the
+     * appearance analyses, which are skipped the moment the dossier they would write
+     * exists, and the picture, which is last and pays once. `buildPortraitPrompt`
+     * between them buys nothing — it assembles the dossier locally and answers
+     * `usedTextCall: false` on every path — which is precisely why this claim can be
+     * made here without the brief-caching the scene needed to make it.
+     */
+    readonly rerunsWithoutRepaying = true;
+
     constructor(
         private readonly media: EntityMediaService,
         private readonly references: ReferenceImagesService,
         private readonly jobs: AiJobsService,
+        // Naming somebody who has never been described buys their analysis as
+        // well: this quotes it before the click and runs it inside the job.
+        private readonly profiles: EntityProfileService,
     ) {}
 
     /**
@@ -144,11 +213,14 @@ export class ImageGenerationService implements AiJobHandler {
         // prompt. It remains a coarse mode-only quote during rollout; the SPA
         // uses the POST draft estimate, which validates and prices the real job.
         if (typeof draft !== 'string') this.validateUserPrompt(body.prompt, mode);
-        this.assertDossier(campaignId, entity.entityType, entityId, mode);
-        const references = this.referenceManifest(campaignId, body);
+        const subject = subjectFacts(campaignId, entity.entityType, entityId);
+        const manual = this.referenceManifest(campaignId, body, subject?.name ?? null);
 
         const scope = scopeForCampaign(campaignId);
         const image = phaseConfigFor('image', scope);
+        const mentioned = this.resolveMentions(campaignId, body, mode, manual, image);
+        const references = mentioned.references;
+        this.assertSomethingToDrawFrom(campaignId, entity.entityType, entityId, mode, manual);
         try {
             validateReferenceCapabilities(image.provider, image.model, references);
         } catch (error) {
@@ -169,9 +241,18 @@ export class ImageGenerationService implements AiJobHandler {
                 cached: 0,
             });
         const referenceInputCostIncluded = references.length === 0 || referenceInputUsd !== null;
-        const totalUsd = imageCostUsd === null || referenceInputUsd === null
+
+        // Somebody named in the description whose appearance nobody has ever
+        // recorded gets analysed before the picture is drawn — on the analyst
+        // model, on the table's account. It is real money and it is spent
+        // because of this click, so it is quoted with the picture rather than
+        // discovered on the bill.
+        const pendingAnalyses = mentioned.cast.filter(member => member.needsAppearance);
+        const analysisUsd = this.appearanceCostUsd(campaignId, pendingAnalyses);
+
+        const totalUsd = imageCostUsd === null || referenceInputUsd === null || analysisUsd === null
             ? null
-            : imageCostUsd + referenceInputUsd;
+            : imageCostUsd + referenceInputUsd + analysisUsd;
 
         const exchangeRate = totalUsd === null ? UNAVAILABLE_EXCHANGE_RATE : await getUsdEurRate();
 
@@ -187,8 +268,31 @@ export class ImageGenerationService implements AiJobHandler {
             estimated_cost_eur: totalUsd === null ? null : usdToEur(totalUsd, exchangeRate),
             reference_count: references.length,
             reference_input_cost_included: referenceInputCostIncluded,
+            cast: mentioned.contributions,
+            appearance_analyses: pendingAnalyses.length,
             exchange_rate: exchangeRateDto(exchangeRate),
         };
+    }
+
+    /**
+     * What the analyses this request will trigger add to its price.
+     *
+     * Zero of them is zero — a measured zero, not an unknown. An unpriced
+     * analyst model is `null`, which makes the whole quote unavailable rather
+     * than quietly understating it.
+     */
+    appearanceCostUsd(campaignId: number, pending: CastMember[]): number | null {
+        if (pending.length === 0) return 0;
+
+        let total = 0;
+        for (const member of pending) {
+            // The upper end of the range, not the middle: a confirmation may
+            // overstate what a run costs, never understate it.
+            const quoted = this.profiles.quote(campaignId, member.kind, member.key).costUsd;
+            if (quoted === null) return null;
+            total += quoted.max;
+        }
+        return total;
     }
 
     /** What this generation could draw from, for the person to choose among. */
@@ -206,6 +310,7 @@ export class ImageGenerationService implements AiJobHandler {
             entity.entityType,
             entity.entityKey,
             subject?.factions ?? [],
+            subject?.name ?? null,
         );
     }
 
@@ -233,9 +338,12 @@ export class ImageGenerationService implements AiJobHandler {
 
         const mode = this.validateMode(body.mode);
         const userPrompt = this.validateUserPrompt(body.prompt, mode);
-        this.assertDossier(campaignId, entity.entityType, entityId, mode);
-        const references = this.referenceManifest(campaignId, body);
+        const subject = subjectFacts(campaignId, entity.entityType, entityId);
+        const manual = this.referenceManifest(campaignId, body, subject?.name ?? null);
         const configured = phaseConfigFor('image', scopeForCampaign(campaignId));
+        const mentioned = this.resolveMentions(campaignId, body, mode, manual, configured);
+        const references = mentioned.references;
+        this.assertSomethingToDrawFrom(campaignId, entity.entityType, entityId, mode, manual);
         try {
             validateReferenceCapabilities(configured.provider, configured.model, references);
         } catch (error) {
@@ -251,6 +359,11 @@ export class ImageGenerationService implements AiJobHandler {
             userPrompt,
             shot: body.shot ?? null,
             references,
+            subjectReferenceIds: manual
+                .filter(reference => reference.scope === 'entity' || reference.scope === 'scratch')
+                .map(reference => reference.id),
+            cast: mentioned.cast,
+            mentionReplacements: mentioned.replacements,
         };
 
         try {
@@ -262,7 +375,7 @@ export class ImageGenerationService implements AiJobHandler {
                 // what the URL, the prompt builder and the person all use.
                 targetType: entity.entityType,
                 targetKey: entityId,
-                targetLabel: subjectFacts(campaignId, entity.entityType, entityId)?.name ?? null,
+                targetLabel: subject?.name ?? null,
                 requestedBy: request.webSession.discordUserId,
                 params,
             });
@@ -305,6 +418,18 @@ export class ImageGenerationService implements AiJobHandler {
             (params.referenceIds ?? []).map((id, index) => ({ id, priority: index + 1 })),
         );
 
+        // Anybody named in the description whom the campaign has never described
+        // is analysed first: there is otherwise nothing to draw them from, and a
+        // picture of a name is a picture of somebody invented. It runs here
+        // rather than as its own job because `ai_job` rows have no dependency on
+        // one another, and it is charged to this job, which is the one that was
+        // quoted for it.
+        const cast = await this.analyseMissingCast(job, campaignId, params.cast ?? []);
+        const subjectReferenceIds = new Set(
+            params.subjectReferenceIds ?? inferSubjectReferenceIds(referenceManifest, params.cast ?? []),
+        );
+        const subjectReferences = referenceManifest.filter(reference => subjectReferenceIds.has(reference.id));
+
         let brief;
         try {
             brief = await buildPortraitPrompt({
@@ -314,15 +439,67 @@ export class ImageGenerationService implements AiJobHandler {
                 mode: params.mode,
                 userPrompt: params.userPrompt,
                 shot: params.shot ?? null,
+                references: referenceManifest,
+                subjectReferences,
+                cast,
+                mentionReplacements: params.mentionReplacements ?? [],
             });
         } catch (error) {
-            await this.references.releaseScratch(campaignId, referenceManifest);
+            this.references.holdScratchAfterFailure(campaignId, referenceManifest);
             if (error instanceof NothingToDrawError) {
                 throw new AiJobFailure('refused', error.message);
             }
             throw error;
         }
 
+        return this.drawAndStore(
+            job,
+            campaignId,
+            brief,
+            referenceManifest,
+            {
+                mode: params.mode,
+                shot: params.shot ?? null,
+                user_prompt: params.userPrompt,
+            },
+            // A sheet attaches one identity, so the cast rule below would read
+            // «one face, plenty of room» and drop to the smaller canvas — but a
+            // sheet puts three figures in that frame, and at 1K each of them
+            // gets a third of the pixels a face needs. It is the same argument
+            // the crowd rule is made of, arriving from the other direction.
+            params.shot?.framing === 'sheet' ? { quality: 'high' } : {},
+        );
+    }
+
+    /**
+     * Draws it, pays for it, and puts the bytes somewhere durable.
+     *
+     * Shared with the scene job, which differs from a portrait in exactly one
+     * thing — how its brief is written — and in nothing that touches money. Two
+     * copies of this would be two copies of the order that matters: the provider
+     * answers, the spend is recorded, and the bytes are written **before**
+     * anything else can go wrong.
+     */
+    async drawAndStore(
+        job: AiJobRow,
+        campaignId: number,
+        brief: Awaited<ReturnType<typeof buildPortraitPrompt>>,
+        referenceManifest: ReferenceManifestEntry[],
+        extra: Pick<ImageJobResult, 'mode' | 'shot' | 'user_prompt' | 'brief'>,
+        options: {
+            /**
+             * Overrides the canvas the cast would have chosen.
+             *
+             * Only a correction passes it, and it has to: a correction attaches
+             * one input — the picture being corrected — so the count below reads
+             * «one face, plenty of room» and drops to the smaller canvas, which
+             * would hand back a 1K version of a 2K picture. The number of faces
+             * in the *attachment* is what matters there, and nothing in the
+             * manifest can say it.
+             */
+            quality?: 'medium' | 'high';
+        } = {},
+    ): Promise<AiJobOutcome> {
         // Only what was asked for. Each reference is input tokens on the table's
         // own account, so they travel because somebody ticked them, never
         // because the server thought they might help.
@@ -330,7 +507,7 @@ export class ImageGenerationService implements AiJobHandler {
         try {
             validateReferenceCapabilities(configured.provider, configured.model, referenceManifest);
         } catch (error) {
-            await this.references.releaseScratch(campaignId, referenceManifest);
+            this.references.holdScratchAfterFailure(campaignId, referenceManifest);
             if (error instanceof ReferenceContractError) {
                 throw new AiJobFailure('reference', error.message);
             }
@@ -341,22 +518,65 @@ export class ImageGenerationService implements AiJobHandler {
         try {
             references = await this.references.collectChosen(campaignId, referenceManifest, job.id);
         } catch (error) {
-            await this.references.releaseScratch(campaignId, referenceManifest);
+            this.references.holdScratchAfterFailure(campaignId, referenceManifest);
             if (error instanceof ReferenceUnavailableError) {
                 throw new AiJobFailure('reference', error.message);
             }
             throw error;
         }
 
+        const route = await getImageClient(scopeForCampaign(campaignId));
+        // Drawing on the table's own computer queues behind whatever that card
+        // is already doing — a session being transcribed, most often. Waiting is
+        // the point: this is a background job with a dock and a bell, while the
+        // session it would displace is what somebody is actually waiting for.
+        // Cloud providers take no lease: there is no card to share.
+        const holder = route.provider === 'ollama' ? `image:${job.id}` : null;
+        const guildId = route.scope.guildId;
+        if (holder) await acquireGpuLease(guildId, holder);
+
+        // Nothing was choosing a resolution: the call left `quality` unset,
+        // `dispatchImage` fell back to `medium`, and on Gemini that is 1K. Every
+        // picture this product has ever drawn came out at 1376x768.
+        //
+        // Measured on the scene that exposed it — five portraits attached, right
+        // subjects, right roles, contract sent, and no likeness surviving: at
+        // 1376x768 five figures and a three-metre winged one leave each face a few
+        // dozen pixels, which is less than a face needs to be anybody. The
+        // identical request at 2K, changing nothing else, came back with all five
+        // recognisable and the fight legible.
+        //
+        // So the canvas follows the cast. A crowd gets the model's larger size; a
+        // lone portrait, where one face fills the frame and nothing was ever wrong,
+        // keeps the smaller one. Size is not free — on Gemini it is output tokens,
+        // on OpenAI a quality tier, on the table's own card a longer wait — and
+        // there is no reason to spend it where a face already has room.
+        const quality = options.quality
+            ?? (personIdentityCount(referenceManifest) > 1 ? 'high' : 'medium');
+
         let drawn;
         try {
-            drawn = await generateImage({
-                route: await getImageClient(scopeForCampaign(campaignId)),
-                prompt: brief.prompt,
-                shape: brief.shape,
-                referenceImages: references,
-            });
+            drawn = await (holder
+                ? runWithGpuLease(holder, () => generateImage({
+                    route,
+                    prompt: brief.prompt,
+                    shape: brief.shape,
+                    referenceImages: references,
+                    quality,
+                }))
+                : generateImage({
+                    route,
+                    prompt: brief.prompt,
+                    shape: brief.shape,
+                    referenceImages: references,
+                    quality,
+                }));
         } catch (error) {
+            // A one-time reference outlives the provider call: the next click
+            // after a refusal is another attempt, and it must not require the
+            // same file to be uploaded again. The bytes go when the picture is
+            // kept or discarded, or when the shortened lease runs out.
+            this.references.holdScratchAfterFailure(campaignId, referenceManifest);
             if (error instanceof ImageRefusedError) {
                 // Nothing is wrong with the key: the prompt has to change, and
                 // saying so is what stops someone auditing their billing page.
@@ -364,10 +584,10 @@ export class ImageGenerationService implements AiJobHandler {
             }
             throw error;
         } finally {
-            // A one-time reference has completed its only job whether the
-            // provider drew or refused. Its metadata remains in the job's
-            // immutable manifest, while the private bytes are removed.
-            await this.references.releaseScratch(campaignId, referenceManifest);
+            // The card goes back the moment the drawing is over, however it
+            // ended. What follows — transcoding, storing, the cost row — is our
+            // own work and has no business holding somebody's GPU.
+            if (holder) await releaseGpuLease(guildId, holder);
         }
 
         const cost = await this.recordSpend(job, campaignId, drawn, brief.textUsage);
@@ -376,7 +596,7 @@ export class ImageGenerationService implements AiJobHandler {
             // Transcoded now, not at acceptance: the variants are what gets
             // stored, and finding out here that the provider returned something
             // undecodable is better than finding out after a "keep it".
-            const variants = await transformImageVariants(drawn.bytes);
+            const variants = await transformImageVariants(drawn.bytes, { aiGenerated: true });
             const guildId = campaignRepository.getCampaignById(campaignId)?.guild_id ?? 'unknown';
             const prefix = `ai-jobs/${guildId}/${campaignId}/${job.id}`;
             const originalKey = `${prefix}/original.webp`;
@@ -388,12 +608,10 @@ export class ImageGenerationService implements AiJobHandler {
             const result: ImageJobResult = {
                 width: variants.width,
                 height: variants.height,
-                mode: params.mode,
                 prompt: brief.prompt,
                 sources: brief.sources,
                 references: referenceManifest,
-                shot: params.shot ?? null,
-                user_prompt: params.userPrompt,
+                ...extra,
             };
             return { status: 'awaiting_review', originalKey, displayKey, summary: result };
         } catch (error) {
@@ -401,6 +619,7 @@ export class ImageGenerationService implements AiJobHandler {
             // than letting this look like a provider failure is the difference
             // between "try again" and "your key is broken".
             log.error(`Could not store the picture for job ${job.id} (cost ${cost.cost_usd ?? 'unknown'})`, error as Error);
+            this.references.holdScratchAfterFailure(campaignId, referenceManifest);
             throw new AiJobFailure('storage', 'The picture was drawn but could not be stored');
         }
     }
@@ -454,11 +673,16 @@ export class ImageGenerationService implements AiJobHandler {
                     shot: params.shot ?? null,
                     references: result?.references ?? params.references ?? [],
                 } : null,
+                isReferenceSheet: params?.shot?.framing === 'sheet',
             },
         );
 
         aiJobRepository.markSucceeded(job.id, { ...(result ?? {}), media_id: stored.id });
         await this.dropArtifacts(job);
+        // The decision is what ends a one-time reference: it was kept alive so
+        // «generate again» could reuse it, and there is nothing left to try.
+        // Its metadata survives in the frozen request above; only the bytes go.
+        await this.releaseScratchOf(job);
         this.announce(job.id);
         return stored;
     }
@@ -468,6 +692,7 @@ export class ImageGenerationService implements AiJobHandler {
         const job = this.jobs.requireDecidable(request, jobId);
         aiJobRepository.markDiscarded(job.id);
         await this.dropArtifacts(job);
+        await this.releaseScratchOf(job);
         this.announce(job.id);
     }
 
@@ -495,7 +720,23 @@ export class ImageGenerationService implements AiJobHandler {
         return open ? toAiJobDto(open) : null;
     }
 
-    private async dropArtifacts(job: AiJobRow): Promise<void> {
+    /**
+     * Forgets the one-time pictures this job was given.
+     *
+     * The manifest is read from the frozen result first and the request second,
+     * because the two agree except for jobs that never got as far as a result.
+     */
+    async releaseScratchOf(job: AiJobRow): Promise<void> {
+        const result = job.result_json
+            ? (JSON.parse(job.result_json) as ImageJobResult)
+            : null;
+        const manifest = result?.references
+            ?? parseAiJobParams<ImageJobParams>(job)?.references
+            ?? [];
+        await this.references.releaseScratch(job.campaign_id, manifest, job.id);
+    }
+
+    async dropArtifacts(job: AiJobRow): Promise<void> {
         for (const key of [job.result_original_key, job.result_display_key]) {
             if (!key) continue;
             // Best effort: a decision already taken must not fail because a
@@ -510,13 +751,154 @@ export class ImageGenerationService implements AiJobHandler {
         if (updated) aiJobEvents.emitChanged(updated);
     }
 
-    private referenceManifest(
+    /** The scene job attaches its own one-time uploads through the same guard. */
+    attachScratchTo(campaignId: number, jobId: string, manifest: ReferenceManifestEntry[]): void {
+        this.references.attachScratch(campaignId, jobId, manifest);
+    }
+
+    /**
+     * Keeps a drawn picture around as a one-time reference for the next job.
+     *
+     * What «correct this» needs: the bytes of the attempt being corrected have to
+     * outlive the refusal of that attempt, and a scratch reference is already the
+     * thing that holds a picture for one generation and expires on its own.
+     * Passthrough rather than a second injection — `ScenesService` reaches the
+     * reference store through here for `attachScratchTo` too.
+     */
+    holdResultAsScratch(
+        campaignId: number,
+        guildId: string,
+        userId: string,
+        bytes: Buffer,
+        label: string | null,
+    ): Promise<{ id: string }> {
+        return this.references.storeScratch({
+            campaignId, guildId, userId, file: bytes, label, roles: ['whole_image'],
+        });
+    }
+
+    /**
+     * Fills in the appearances the cast is missing, then re-reads them.
+     *
+     * One failure does not sink the picture: a subject whose analysis refuses or
+     * throws simply keeps contributing its name, exactly as it would have if the
+     * analysis had found nothing. What must not happen is drawing *and* charging
+     * for a scene while pretending the words were there.
+     *
+     * **It asks the database, not the request.** `needsAppearance` was decided
+     * when the job was enqueued; a job that runs twice — because the provider was
+     * unreachable the first time — would find that flag still true and buy the
+     * same analysis again. The dossier is the truth about whether it exists, and
+     * it is one lookup away. This is what lets a scene be retried at all.
+     */
+    async analyseMissingCast(
+        job: AiJobRow,
+        campaignId: number,
+        cast: CastMember[],
+    ): Promise<CastMember[]> {
+        const filled: CastMember[] = [];
+        for (const member of cast) {
+            // A faction and a monster have no dossier to fill: their words come
+            // from the faction's own record and the bestiary entry, and asking
+            // for an analysis would pay for a row nothing could store.
+            const mediaType = mediaTypeOf(member.kind);
+            if (!member.needsAppearance || !mediaType) {
+                filled.push(member);
+                continue;
+            }
+
+            const already = describeFromDossier(campaignId, mediaType, member.key);
+            if (already) {
+                filled.push({ ...member, dossier: already, needsAppearance: false });
+                continue;
+            }
+
+            try {
+                await this.profiles.analyseInto(job, campaignId, mediaType, member.key);
+            } catch (error) {
+                log.warn(`Appearance analysis for ${member.kind} ${member.key} failed: ${(error as Error).message}`);
+            }
+            filled.push({
+                ...member,
+                dossier: describeFromDossier(campaignId, mediaType, member.key),
+                needsAppearance: false,
+            });
+        }
+        return filled;
+    }
+
+    /**
+     * What the `@` names in a description add to the request.
+     *
+     * One method for the estimate and the enqueue, because the two must agree:
+     * the report shown before paying is only worth reading if it describes the
+     * request that will actually run. It resolves the names, hands out the
+     * picture slots the configured model can take, and says what everybody
+     * ended up contributing.
+     *
+     * `auto` ignores it entirely — that mode does not read the person's words,
+     * so a mention inside them would be a charge for nothing.
+     */
+    resolveMentions(
+        campaignId: number,
+        body: Pick<GenerateEntityImageDto, 'mentions'>,
+        mode: ImageGenerationMode,
+        manual: ReferenceManifestEntry[],
+        model: { provider: string; model: string },
+    ): {
+        cast: CastMember[];
+        replacements: Replacement[];
+        references: ReferenceManifestEntry[];
+        contributions: CastContribution[];
+    } {
+        const mentions = mode === 'auto' ? [] : this.validateMentions(body.mentions);
+        if (mentions.length === 0) {
+            return { cast: [], replacements: [], references: manual, contributions: [] };
+        }
+
+        try {
+            const { members, replacements } = resolveCast(campaignId, mentions);
+            const capabilities = imageModelCapabilities(model.provider as never, model.model);
+            const allocated = allocateCastReferences(members, capabilities, manual);
+            const allocatedIds = new Set(allocated.references.map(reference => reference.id));
+            const cast = members.map(member => member.pictures.some(picture => allocatedIds.has(picture.id))
+                ? { ...member, needsAppearance: false }
+                : member);
+            return {
+                cast,
+                replacements,
+                references: allocated.references,
+                contributions: allocated.contributions,
+            };
+        } catch (error) {
+            if (error instanceof MentionError) throw new BadRequestException(error.message);
+            throw error;
+        }
+    }
+
+    validateMentions(raw: GenerateEntityImageDto['mentions']): PromptMention[] {
+        if (raw === undefined || raw === null) return [];
+        if (!Array.isArray(raw)) throw new BadRequestException('mentions must be an array');
+
+        return raw.map(entry => {
+            const kind = String(entry?.kind ?? '');
+            if (!MENTION_KINDS.includes(kind as MentionKind)) {
+                throw new BadRequestException(`Unknown mention kind: ${kind}`);
+            }
+            const display = String(entry?.display ?? '').trim();
+            if (!display) throw new BadRequestException('Every mention needs the word it stands for');
+            return { kind: kind as MentionKind, key: String(entry?.key ?? ''), display };
+        });
+    }
+
+    referenceManifest(
         campaignId: number,
         body: Pick<GenerateEntityImageDto, 'references' | 'reference_ids'>,
+        subjectName: string | null = null,
     ): ReferenceManifestEntry[] {
         try {
             const selections = normalizeReferenceSelections(body.references, body.reference_ids);
-            return this.references.snapshotChosen(campaignId, selections);
+            return this.references.snapshotChosen(campaignId, selections, subjectName);
         } catch (error) {
             if (error instanceof ReferenceContractError || error instanceof ReferenceUnavailableError) {
                 throw new BadRequestException(error.message);
@@ -525,16 +907,24 @@ export class ImageGenerationService implements AiJobHandler {
         }
     }
 
-    private assertDossier(
+    /**
+     * Refuses here what `buildPortraitPrompt` would refuse later, so the person
+     * hears it from the button rather than from a failed job they have queued.
+     *
+     * The two must agree on what counts as a record of the subject: the analysed
+     * appearance, or a chosen picture tagged as being of the subject.
+     */
+    private assertSomethingToDrawFrom(
         campaignId: number,
         entityType: Parameters<typeof describeFromDossier>[1],
         entityId: string,
         mode: ImageGenerationMode,
+        references: ReferenceManifestEntry[],
     ): void {
         if (mode === 'prompt') return;
-        if (!describeFromDossier(campaignId, entityType, entityId)) {
-            throw new BadRequestException(new AppearanceDossierRequiredError().message);
-        }
+        if (describeFromDossier(campaignId, entityType, entityId)) return;
+        if (needsHighInputFidelity(references)) return;
+        throw new BadRequestException(new AppearanceDossierRequiredError().message);
     }
 
     private validateMode(raw: unknown): ImageGenerationMode {
@@ -546,7 +936,7 @@ export class ImageGenerationService implements AiJobHandler {
         return raw as ImageGenerationMode;
     }
 
-    private validateUserPrompt(raw: unknown, mode: ImageGenerationMode): string | null {
+    validateUserPrompt(raw: unknown, mode: ImageGenerationMode): string | null {
         if (raw === undefined || raw === null) {
             if (mode === 'auto') return null;
             throw new BadRequestException('This mode needs a description to work from');
@@ -610,29 +1000,43 @@ export class ImageGenerationService implements AiJobHandler {
             ? calculateActualAiCost(text.provider, text.model, textUsage, scope)
             : null;
 
-        const totalUsd = imageUsd === null ? null : imageUsd + (textCost?.costUsd ?? 0);
+        // A text call that ran but whose price is unknown must poison the total, not be
+        // treated as free: `textCost?.costUsd ?? 0` silently turned "we don't know" into
+        // "€0 more", contradicting the same unknown-price-is-null rule this file otherwise
+        // follows for the image cost itself.
+        const totalUsd = imageUsd === null || (textUsage !== null && textCost?.costUsd === null)
+            ? null
+            : imageUsd + (textCost?.costUsd ?? 0);
         const exchangeRate = totalUsd === null ? UNAVAILABLE_EXCHANGE_RATE : await getUsdEurRate();
         const euro = totalUsd === null ? null : buildEuroCostSnapshot(totalUsd, exchangeRate);
 
+        // The row goes in whether or not the figure can be stated, and that is the
+        // whole point: it used to be written only `if (imageUsd !== null)`, so a
+        // generation whose price we could not express did not come out as an
+        // unknown — it came out as *nothing*, and the picture the table paid for
+        // left no trace in its own ledger at all. Every image since 11 August was
+        // in that hole. `cost_usd` is NOT NULL, so an unknown is 0 with the source
+        // saying so, which is the convention `monitor/engine.ts` already follows;
+        // what must never happen is the action disappearing.
         const entries = [] as Parameters<typeof aiUsageRepository.logSessionUsage>[3];
-        if (imageUsd !== null) {
-            const imageEuro = buildEuroCostSnapshot(imageUsd, exchangeRate);
-            entries.push({
-                phase: 'image',
-                provider: drawn.provider,
-                model: drawn.model,
-                inputTokens: drawn.usage.input,
-                outputTokens: drawn.usage.output,
-                cachedInputTokens: drawn.usage.cached,
-                costUSD: imageUsd,
-                costEUR: imageEuro.costEur ?? undefined,
-                usdPerEur: imageEuro.usdPerEur ?? undefined,
-                exchangeRateSource: imageEuro.exchangeRateSource,
-                exchangeRateDate: imageEuro.exchangeRateDate ?? undefined,
-                exchangeRateFetchedAt: imageEuro.exchangeRateFetchedAt ?? undefined,
-                pricingSource: imagePricing.source,
-            });
-        }
+        const imageEuro = imageUsd === null ? null : buildEuroCostSnapshot(imageUsd, exchangeRate);
+        entries.push({
+            phase: 'image',
+            provider: drawn.provider,
+            model: drawn.model,
+            inputTokens: drawn.usage.input,
+            outputTokens: drawn.usage.output,
+            cachedInputTokens: drawn.usage.cached,
+            costUSD: imageUsd ?? 0,
+            costEUR: imageEuro?.costEur ?? undefined,
+            usdPerEur: imageEuro?.usdPerEur ?? undefined,
+            exchangeRateSource: imageEuro?.exchangeRateSource,
+            exchangeRateDate: imageEuro?.exchangeRateDate ?? undefined,
+            exchangeRateFetchedAt: imageEuro?.exchangeRateFetchedAt ?? undefined,
+            // A zero that is really an absence has to say so, or the cost page
+            // reads it as a free picture.
+            pricingSource: imageUsd === null ? 'unknown' : imagePricing.source,
+        });
         if (text && textUsage && textCost?.costUsd !== null && textCost !== null) {
             const textEuro = buildEuroCostSnapshot(textCost.costUsd!, exchangeRate);
             entries.push({
@@ -670,6 +1074,17 @@ export class ImageGenerationService implements AiJobHandler {
             pricing_available: totalUsd !== null,
         };
     }
+}
+
+function inferSubjectReferenceIds(
+    references: ReferenceManifestEntry[],
+    cast: CastMember[],
+): string[] {
+    const castIds = new Set(cast.flatMap(member => member.pictures.map(picture => picture.id)));
+    return references
+        .filter(reference => !castIds.has(reference.id)
+            && (reference.scope === 'entity' || reference.scope === 'scratch'))
+        .map(reference => reference.id);
 }
 
 /** Conservative forecast only; actual input tokens always come from the provider. */

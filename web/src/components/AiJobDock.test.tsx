@@ -76,6 +76,35 @@ describe('AiJobDock', () => {
         expect(screen.queryByRole('button', { name: 'Close' })).not.toBeInTheDocument();
     });
 
+    it('cancels a job while it is waiting for the provider', async () => {
+        const user = userEvent.setup();
+        let cancelled = 0;
+        serve([job({ status: 'queued', attempts: 19 })], { active: 1 });
+        server.use(http.post('/api/v1/campaigns/7/ai-jobs/job-1/cancel', () => {
+            cancelled += 1;
+            return new HttpResponse(null, { status: 204 });
+        }));
+        renderWithProviders(<AiJobDock />);
+
+        expect(await screen.findByText(/attempt 19/)).toBeInTheDocument();
+        await user.click(screen.getByRole('button', { name: 'Cancel this job' }));
+        await waitFor(() => expect(cancelled).toBe(1));
+    });
+
+    it('says so when the cancel does not go through, instead of just stopping', async () => {
+        const user = userEvent.setup();
+        serve([job({ status: 'queued', attempts: 1 })], { active: 1 });
+        server.use(http.post(
+            '/api/v1/campaigns/7/ai-jobs/job-1/cancel',
+            () => new HttpResponse(null, { status: 500 }),
+        ));
+        renderWithProviders(<AiJobDock />);
+
+        await user.click(await screen.findByRole('button', { name: 'Cancel this job' }));
+
+        expect(await screen.findByText(/nothing changed/)).toBeInTheDocument();
+    });
+
     it('leads to the sheet once there is something to accept', async () => {
         serve([job({ status: 'awaiting_review', finished_at: Date.now() })], { active: 0 });
         renderWithProviders(<AiJobDock />);

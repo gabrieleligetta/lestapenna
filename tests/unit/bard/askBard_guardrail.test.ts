@@ -11,29 +11,34 @@ import { jest } from '@jest/globals';
 
 const mockGenerateJson: any = jest.fn();
 jest.mock('../../../src/bard/llm/generate', () => ({
-    generateJson: (...args: unknown[]) => mockGenerateJson(...args),
+    generateJson: (...args: unknown[]) => mockGenerateJson(...args)
 }));
 
 jest.mock('../../../src/bard/llm/embeddings', () => ({
     embedText: (jest.fn() as any).mockResolvedValue(new Array(768).fill(0.01)),
-    embedTexts: (jest.fn() as any).mockResolvedValue([]),
+    embedTexts: (jest.fn() as any).mockResolvedValue([])
 }));
 
 jest.mock('../../../src/bard/config', () => ({
     EMBEDDING_MODEL_OLLAMA: 'nomic-embed-text',
-    getChatClient: (jest.fn() as any).mockResolvedValue({ client: {}, model: 'gemini-3-flash-preview', provider: 'gemini' }),
+    getChatClient: (jest.fn() as any).mockResolvedValue({ client: {}, model: 'gemini-3-flash-preview', provider: 'gemini' })
 }));
 
 const mockRunAgent: any = jest.fn();
 jest.mock('../../../src/bard/agent/runtime', () => ({
-    runAgent: (...args: unknown[]) => mockRunAgent(...args),
+    runAgent: (...args: unknown[]) => mockRunAgent(...args)
 }));
 
 import { askBard } from '../../../src/bard/rag/search';
 import { createBardoTools } from '../../../src/bard/agent/tools';
 import { BARD_AGENTIC_PROMPT, RAG_QUERY_GENERATION_PROMPT } from '../../../src/bard/prompts';
 import { campaignRepository } from '../../../src/db/repositories/CampaignRepository';
-import { db } from '../../../src/db';
+import { npcRepository } from '../../../src/db/repositories/NpcRepository';
+import { artifactRepository } from '../../../src/db/repositories/ArtifactRepository';
+import { entityProfileRepository } from '../../../src/db/repositories/EntityProfileRepository';
+import { createCampaign, deleteCampaign, db } from '../../../src/db';
+import type { PersonAppearance, ObjectAppearance } from '../../../src/db/types';
+import { seedNpc } from '../../fixtures/entities';
 
 const GUILD = 'test_guild_askbard_guardrail';
 let campaignId: number;
@@ -80,12 +85,12 @@ describe('askBard guardrail — no web search, no general knowledge', () => {
         mockGenerateJson.mockResolvedValue({
             content: '', parsed: { queries: ['chiara poggi'], wantsLastSessionRecap: false },
             provider: 'gemini', model: 'gemini-3-flash-preview',
-            usage: { input: 10, output: 5, cached: 0 }, latencyMs: 1,
+            usage: { input: 10, output: 5, cached: 0 }, latencyMs: 1
         });
         mockRunAgent.mockResolvedValue({
             output: { answer: "Non conosco questo nome nei registri della campagna." },
             transcript: [], turns: 1,
-            usage: { input: 10, output: 5, inputChars: 0, outputChars: 0, cached: 0 },
+            usage: { input: 10, output: 5, inputChars: 0, outputChars: 0, cached: 0 }
         });
 
         const result = await askBard(campaignId, 'Chi è Chiara Poggi?', []);
@@ -124,20 +129,29 @@ describe('askBard guardrail — no web search, no general knowledge', () => {
             expect(prompt).toMatch(/VOICE APPLIES TO WORDING ONLY/i);
         });
 
+        it('requires the persona to color a "records are silent" answer too, not just a grounded one', () => {
+            const prompt = BARD_AGENTIC_PROMPT('You are a cheerful, slightly tipsy bard.', '', 'contesto');
+
+            // A silent-records answer must still be delivered in character —
+            // this is what keeps a heavily-grounded answer from reading flat.
+            expect(prompt).toMatch(/delivers, in character/i);
+            expect(prompt).not.toMatch(/however flat/i);
+        });
+
         it('reports the gap back to the caller rather than swallowing it', async () => {
             mockGenerateJson.mockResolvedValue({
                 content: '', parsed: { queries: ['Astrid Foe aspetto capelli volto'], wantsLastSessionRecap: false },
                 provider: 'gemini', model: 'gemini-3-flash-preview',
-                usage: { input: 10, output: 5, cached: 0 }, latencyMs: 1,
+                usage: { input: 10, output: 5, cached: 0 }, latencyMs: 1
             });
             mockRunAgent.mockResolvedValue({
                 output: {
                     answer: 'I registri non descrivono il suo aspetto fisico.',
                     grounded: false,
-                    missing: ['aspetto fisico', '   ', 42],
+                    missing: ['aspetto fisico', '   ', 42]
                 },
                 transcript: [], turns: 1,
-                usage: { input: 10, output: 5, inputChars: 0, outputChars: 0, cached: 0 },
+                usage: { input: 10, output: 5, inputChars: 0, outputChars: 0, cached: 0 }
             });
 
             const result = await askBard(campaignId, 'Mi descrivi fisicamente Astrid Foe?', []);
@@ -150,12 +164,12 @@ describe('askBard guardrail — no web search, no general knowledge', () => {
             mockGenerateJson.mockResolvedValue({
                 content: '', parsed: { queries: ['x'], wantsLastSessionRecap: false },
                 provider: 'gemini', model: 'gemini-3-flash-preview',
-                usage: { input: 10, output: 5, cached: 0 }, latencyMs: 1,
+                usage: { input: 10, output: 5, cached: 0 }, latencyMs: 1
             });
             mockRunAgent.mockResolvedValue({
                 output: { answer: 'Una risposta qualunque.' },
                 transcript: [], turns: 1,
-                usage: { input: 10, output: 5, inputChars: 0, outputChars: 0, cached: 0 },
+                usage: { input: 10, output: 5, inputChars: 0, outputChars: 0, cached: 0 }
             });
 
             const result = await askBard(campaignId, 'Qualcosa?', []);
@@ -171,6 +185,185 @@ describe('askBard guardrail — no web search, no general knowledge', () => {
 
             expect(prompt).toMatch(/ATTRIBUTE/);
             expect(prompt).toMatch(/what they look like/i);
+        });
+    });
+});
+
+/**
+ * The half of the Astrid Foe fix the guardrail above cannot cover on its own:
+ * the structured, sourced appearance card (`entity_profile`) must actually reach
+ * the Bard's context. Without it the prompt can forbid invention all it likes —
+ * the model still has nothing to ground on and confabulates. These check the
+ * injection structurally (no real model): the profile the sheet renders is in
+ * the systemPrompt that reaches `runAgent`, for every entity type that holds one.
+ */
+describe('askBard surfaces the recorded appearance profile', () => {
+    const GUILD = 'test_guild_askbard_profile';
+    let campaignId: number;
+
+    beforeAll(() => {
+        campaignId = createCampaign(GUILD, 'Profile Surfacing Campaign');
+
+        // NPC: a dossier with no appearance in its description (the bug's setup),
+        // plus a hand-written entity_profile the Bard must now see.
+        seedNpc(campaignId, 'Astrid Foe', 'Comandante delle Vergini di Ferro.', 'Capo delle Guardie', 'ALIVE');
+        const npc = npcRepository.findNpcByName(campaignId, 'Astrid Foe');
+        const npcKey = npc?.short_id;
+        if (npcKey) {
+            entityProfileRepository.upsert({
+                campaign_id: campaignId,
+                entity_type: 'npc',
+                entity_key: npcKey,
+                appearance: {
+                    hair: { colour: 'white as ice', length: 'short', style: 'bob' },
+                    eyes: 'golden',
+                    weapons: ['rapier'],
+                    insignia: 'stag'
+                } as PersonAppearance,
+                personality: { temperament: 'cold detachment', manner: 'rigid etiquette' },
+                // A manual write claims exactly these paths; without them the
+                // passed appearance is ignored and appearance_text stays null.
+                manualFields: [
+                    'hair.colour', 'hair.length', 'hair.style',
+                    'eyes', 'weapons', 'insignia',
+                    'personality.temperament', 'personality.manner',
+                ],
+                evidence: [
+                    { trait: 'hair.colour', quote: 'capelli bianchi come il ghiaccio', source: 'transcript' as const, session_id: '12' },
+                ],
+                confidence: 'HIGH',
+                provider: 'gemini',
+                model: 'gemini-3-flash-preview',
+                isManual: true
+            });
+        }
+
+        // Artifact: proves the fix is not NPC-only.
+        artifactRepository.upsertArtifact(campaignId, 'Corona di Spine');
+        const art = artifactRepository.findArtifactByName(campaignId, 'Corona di Spine');
+        const artKey = art?.short_id;
+        if (artKey) {
+            entityProfileRepository.upsert({
+                campaign_id: campaignId,
+                entity_type: 'artifact',
+                entity_key: artKey,
+                appearance: { material: 'black iron', ornament: 'thorns' } as ObjectAppearance,
+                personality: null,
+                evidence: [],
+                confidence: 'MEDIUM',
+                provider: 'gemini',
+                model: 'gemini-3-flash-preview',
+                isManual: false
+            });
+        }
+    });
+
+    afterAll(() => {
+        try { deleteCampaign(campaignId); } catch { /* the campaign may already be gone */ }
+    });
+
+    beforeEach(() => {
+        mockGenerateJson.mockReset();
+        mockRunAgent.mockReset();
+        mockGenerateJson.mockResolvedValue({
+            content: '', parsed: { queries: ['Astrid Foe aspetto'], wantsLastSessionRecap: false },
+            provider: 'gemini', model: 'gemini-3-flash-preview',
+            usage: { input: 10, output: 5, cached: 0 }, latencyMs: 1
+        });
+        mockRunAgent.mockResolvedValue({
+            output: { answer: 'ok', grounded: true },
+            transcript: [], turns: 1,
+            usage: { input: 10, output: 5, inputChars: 0, outputChars: 0, cached: 0 }
+        });
+    });
+
+    const systemPromptOfLastCall = (): string => mockRunAgent.mock.calls.at(-1)?.[0].systemPrompt as string;
+
+    it('injects the NPC appearance profile into the agent systemPrompt', async () => {
+        await askBard(campaignId, 'Mi descrivi fisicamente Astrid Foe?', []);
+        const sys = systemPromptOfLastCall();
+        expect(sys).toContain('[[RECORDED APPEARANCE PROFILES]]');
+        expect(sys).toContain('white as ice');
+        expect(sys).toContain('golden');
+        expect(sys).toContain('rapier');
+        // A hand-written dossier is flagged so the model weights it highest.
+        expect(sys).toContain('(hand-written)');
+    });
+
+    it('injects the personality (manner) alongside the appearance', async () => {
+        await askBard(campaignId, 'Mi descrivi fisicamente Astrid Foe?', []);
+        const sys = systemPromptOfLastCall();
+        expect(sys).toContain('cold detachment');
+        expect(sys).toContain('rigid etiquette');
+    });
+
+    it('injects an artifact appearance profile too, not only NPCs', async () => {
+        mockGenerateJson.mockResolvedValue({
+            content: '', parsed: { queries: ['Corona di Spine aspetto'], wantsLastSessionRecap: false },
+            provider: 'gemini', model: 'gemini-3-flash-preview',
+            usage: { input: 10, output: 5, cached: 0 }, latencyMs: 1
+        });
+        await askBard(campaignId, "Com'è fatta la Corona di Spine?", []);
+        const sys = systemPromptOfLastCall();
+        expect(sys).toContain('[[RECORDED APPEARANCE PROFILES]]');
+        expect(sys).toContain('Corona di Spine (artifact)');
+        expect(sys).toContain('black iron');
+    });
+
+    it('does not inject a profile block when the named entity has no profile', async () => {
+        mockGenerateJson.mockResolvedValue({
+            content: '', parsed: { queries: ['chiara poggi'], wantsLastSessionRecap: false },
+            provider: 'gemini', model: 'gemini-3-flash-preview',
+            usage: { input: 10, output: 5, cached: 0 }, latencyMs: 1
+        });
+        await askBard(campaignId, 'Chi è Chiara Poggi?', []);
+        const sys = systemPromptOfLastCall();
+        expect(sys).not.toContain('[[RECORDED APPEARANCE PROFILES]]');
+    });
+
+    /**
+     * The pre-injected block above is not the only path a model can take: in
+     * production, `gemini-3.7-flash` called `get_npc_dossier` instead of reading
+     * it and answered from the bare dossier (no appearance data), reintroducing
+     * the exact bug the injection was meant to close. These tools must carry
+     * the same grounded data, or a model that reaches for them anyway still
+     * lands on nothing to describe from.
+     */
+    describe('the tools a model may reach for instead of the injected block', () => {
+        it('get_npc_dossier carries the recorded appearance/personality', async () => {
+            const tools = createBardoTools(campaignId);
+            const dossier = tools.find(t => t.name === 'get_npc_dossier')!;
+            const result: any = await dossier.run({ name: 'Astrid Foe' });
+
+            expect(result.recorded_appearance).toContain('white as ice');
+            expect(result.recorded_appearance).toContain('golden');
+            expect(result.recorded_appearance).toContain('rapier');
+            expect(result.recorded_personality).toContain('cold detachment');
+            expect(result.recorded_appearance_hand_written).toBe(true);
+        });
+
+        it('find_entities carries it too, for npc and artifact', async () => {
+            const tools = createBardoTools(campaignId);
+            const find = tools.find(t => t.name === 'find_entities')!;
+
+            const npcs: any[] = await find.run({ type: 'npc', query: 'Astrid' }) as any;
+            const astrid = npcs.find(n => n.name === 'Astrid Foe');
+            expect(astrid?.recorded_appearance).toContain('golden');
+
+            const artifacts: any[] = await find.run({ type: 'artifact', query: 'Corona di Spine' }) as any;
+            const crown = artifacts.find(a => a.name === 'Corona di Spine');
+            expect(crown?.recorded_appearance).toContain('black iron');
+        });
+
+        it('does not add recorded_appearance fields when there is no profile', async () => {
+            const tools = createBardoTools(campaignId);
+            const dossier = tools.find(t => t.name === 'get_npc_dossier')!;
+            seedNpc(campaignId, 'Nessuna Scheda', 'Un tizio qualunque.', undefined, 'ALIVE');
+
+            const result: any = await dossier.run({ name: 'Nessuna Scheda' });
+
+            expect(result.recorded_appearance).toBeUndefined();
+            expect(result.recorded_personality).toBeUndefined();
         });
     });
 });

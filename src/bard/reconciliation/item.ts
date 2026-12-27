@@ -9,12 +9,13 @@ import { AI_CONFIRM_SAME_ITEM_PROMPT, AI_CONFIRM_SAME_ITEM_SEMANTIC_PROMPT } fro
 import { aiConfirmSameEntity } from './semantic';
 import { createNameReconciler, createBatchDeduper } from './entityReconciler';
 
-type ItemInput = { name: string; quantity?: number; description?: string; category?: InventoryCategory };
+type ItemInput = { id?: string; name: string; previous_name?: string; quantity?: number; description?: string; category?: InventoryCategory };
 
 const reconcile = createNameReconciler<any>({
     label: 'Item Reconcile',
     listEntities: listAllInventory,
     getName: i => i.item_name,
+    getShortId: i => i.short_id,
     getDescription: i => i.description || '',
     nameThreshold: () => 0.65,
     substringScore: 0.75,

@@ -221,7 +221,7 @@ function ReviewStep(props: {
             </p>
             <ul className="merge-cards">
                 {members.map((m) => (
-                    <MemberCard
+                    <DuplicateCard
                         key={m.short_id}
                         member={m}
                         isSurvivor={m.short_id === survivorId}
@@ -271,7 +271,7 @@ function ReviewStep(props: {
     );
 }
 
-function MemberCard({ member, isSurvivor, radioName, onPick }: { member: DuplicateMember; isSurvivor: boolean; radioName: string; onPick: () => void }) {
+function DuplicateCard({ member, isSurvivor, radioName, onPick }: { member: DuplicateMember; isSurvivor: boolean; radioName: string; onPick: () => void }) {
     const t = useT();
     return (
         <li className={isSurvivor ? 'merge-card merge-card--survivor' : 'merge-card merge-card--drop'}>
@@ -517,6 +517,7 @@ function SuccessStep(props: { result: MergeResult; guildId: string; campaignId: 
                 <li>{t.merge.reportRagDeleted(r.rag_fragments_deleted)}</li>
                 <li>{t.merge.reportRagRefs(r.rag_refs_rewritten)}</li>
                 {r.relations_repointed > 0 && <li>{t.merge.relationsPreserved(r.relations_repointed)}</li>}
+                {r.media_moved > 0 && <li>{t.merge.reportMedia(r.media_moved)}</li>}
                 {r.short_id_regenerated && <li>{t.merge.reportShortId}</li>}
                 {r.manual_propagated && <li>{t.merge.reportManual}</li>}
                 {r.bio_auto_merged && <li>{t.merge.reportBio}</li>}

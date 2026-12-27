@@ -16,8 +16,26 @@
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
 		Referrer-Policy "strict-origin-when-cross-origin"
-		Permissions-Policy "camera=(), geolocation=(), microphone=()"
-		Content-Security-Policy "default-src 'self'; base-uri 'none'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; img-src 'self' data: {$OCI_ENDPOINT}; media-src 'self' {$OCI_ENDPOINT}; object-src 'none'; script-src 'self'; style-src 'self'; upgrade-insecure-requests"
+		# `display-capture` is the one capability this application asks for: the
+		# «Segnala» dialog offers to photograph the tab the reader is looking at.
+		# Camera, microphone and location stay denied.
+		Permissions-Policy "camera=(), display-capture=(self), geolocation=(), microphone=()"
+		# `blob:` in img-src is not decoration: a screenshot chosen or captured in
+		# the report dialog is previewed from a `blob:` URL the page made from
+		# bytes it already holds. Without it the preview was blocked outright —
+		# which is what two reports described as «I cannot scroll down to the
+		# preview»: there was nothing to scroll to.
+		#
+		# Pictures and audio are `'self'` because they come from here: the API
+		# reads the object out of the table's bucket and hands over the bytes. It
+		# used to redirect the browser to a signed URL instead, which meant this
+		# list had to name every provider a table might bring — and the day one
+		# brought a self-hosted store on a private network, the list stopped being
+		# able to help: the URL was valid, the address was reachable by the server
+		# and by nobody else, and the page said the recording no longer existed.
+		# Anything served from a bucket goes through the API now, so nothing may
+		# be added back here; a new entry would be a redirect that should not exist.
+		Content-Security-Policy "default-src 'self'; base-uri 'none'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; img-src 'self' data: blob:; media-src 'self'; object-src 'none'; script-src 'self'; style-src 'self'; upgrade-insecure-requests"
 	}
 
 	# API and health — no cache, no index.

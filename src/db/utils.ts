@@ -1,4 +1,5 @@
-import { EntityRef, EntityType } from './types';
+import { ENTITY_TYPES, EntityRef, EntityType } from './types';
+import { parseStoredJsonArray } from '../utils/storedJson';
 
 // --- SISTEMA ENTITY REFS (Typed Prefixes for RAG) ---
 
@@ -22,9 +23,10 @@ export const parseEntityRef = (ref: string): EntityRef | null => {
 
     if (isNaN(id)) return null;
 
-    // Validate type (optional)
-    const validTypes: EntityType[] = ['npc', 'pc', 'quest', 'loc', 'item', 'monster', 'generic'];
-    if (!validTypes.includes(type)) return null;
+    // Against the single list, never a second copy: the copy that used to live
+    // here had lost `faction`, so a faction ref parsed to null and the fragment
+    // it was on became unreachable by reference without anything reporting it.
+    if (!(ENTITY_TYPES as readonly string[]).includes(type)) return null;
 
     return { type, id };
 };
@@ -54,6 +56,22 @@ export const serializeEntityRefs = (refs: EntityRef[]): string => {
 export const filterEntityRefsByType = (refs: EntityRef[], type: EntityType): number[] => {
     return refs.filter(r => r.type === type).map(r => r.id);
 };
+
+// --- LIKE ESCAPING ---
+
+/**
+ * Escapes the LIKE metacharacters (`%`, `_`, `\`) — ALWAYS use with `ESCAPE '\'`.
+ *
+ * It existed four times: here in spirit, in `RecordingRepository`, in
+ * `KnowledgeRepository` and inline in `repositories/shared.ts`. Three escaped
+ * the backslash and the fourth — the exported one in `api/common/sorting.ts`,
+ * which nothing ever imported — did not, so a term carrying a backslash would
+ * have matched by accident. One copy is the only way that stays fixed.
+ */
+export const escapeLike = (term: string): string => term.replace(/[\\%_]/g, char => `\\${char}`);
+
+/** `escapeLike` wrapped in the `%…%` a contains-search binds. */
+export const likePattern = (term: string): string => `%${escapeLike(term)}%`;
 
 // --- FUZZY MATCHING & HELPERS ---
 
@@ -89,27 +107,12 @@ export const cleanQuestTitle = (title: string): string => {
 };
 
 export const mergeJsonArrays = (json1: string | null, json2: string | null): string | null => {
-    let arr1: string[] = [];
-    let arr2: string[] = [];
-
-    try { if (json1) arr1 = JSON.parse(json1); } catch (e) { }
-    try { if (json2) arr2 = JSON.parse(json2); } catch (e) { }
+    // A side that fails to parse is dropped from the merge, which is how a merge
+    // loses data without saying so: `parseStoredJsonArray` counts and logs it.
+    const arr1 = parseStoredJsonArray<string>(json1, 'mergeJsonArrays.left');
+    const arr2 = parseStoredJsonArray<string>(json2, 'mergeJsonArrays.right');
 
     const set = new Set([...arr1, ...arr2]);
     return JSON.stringify(Array.from(set));
 };
 
-/**
- * Migra i vecchi ID NPC (numerici) in EntityRefs (es. "1,2" -> "npc:1,npc:2")
- */
-export const migrateOldNpcIds = (oldIds: string | null): string | null => {
-    if (!oldIds) return null;
-    // If it already contains "npc:", assume it has been migrated
-    if (oldIds.includes('npc:')) return oldIds;
-
-    const ids = oldIds.split(',').map(s => s.trim()).filter(s => s.length > 0 && !isNaN(parseInt(s)));
-    if (ids.length === 0) return null;
-
-    const refs = ids.map(id => createEntityRef('npc', parseInt(id)));
-    return serializeEntityRefs(parseEntityRefs(refs.join(',')));
-};

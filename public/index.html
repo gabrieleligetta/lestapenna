@@ -3,10 +3,10 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Lestapenna — Your campaign deserves a memory</title>
-    <meta name="description" content="Lestapenna turns your tabletop RPG sessions on Discord into narrative recaps and a searchable, living campaign archive.">
+    <title>Lestapenna — the Discord bot that writes your campaign's chronicle</title>
+    <meta name="description" content="Lestapenna records your tabletop RPG session on Discord, transcribes every player separately, and writes the chronicle. Free and open source, on your own AI keys and your own storage.">
     <meta name="robots" content="index, follow, max-image-preview:large">
-    <meta name="theme-color" content="#100c18">
+    <meta name="theme-color" content="#0f0b17">
     <link rel="canonical" href="https://lestapenna.quest/">
     <link rel="alternate" hreflang="en" href="https://lestapenna.quest/">
     <link rel="alternate" hreflang="it" href="https://lestapenna.quest/it/">
@@ -17,12 +17,14 @@
     <link rel="alternate" hreflang="x-default" href="https://lestapenna.quest/">
     <link rel="icon" href="/assets/mark.svg" type="image/svg+xml">
     <link rel="manifest" href="/site.webmanifest">
+    <link rel="preload" href="/assets/fonts/newsreader-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="/assets/fonts/manrope-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="/assets/site.css">
 
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="Lestapenna">
-    <meta property="og:title" content="Lestapenna — Your campaign deserves a memory">
-    <meta property="og:description" content="Narrative recaps and a living campaign archive for your tabletop RPG sessions on Discord.">
+    <meta property="og:title" content="Lestapenna — the Discord bot that writes your campaign's chronicle">
+    <meta property="og:description" content="Records your session on Discord, transcribes every player separately, writes the chronicle and keeps the campaign's archive. Your keys, your storage, no subscription.">
     <meta property="og:url" content="https://lestapenna.quest/">
     <meta property="og:locale" content="en_US">
     <meta property="og:locale:alternate" content="it_IT">
@@ -33,10 +35,10 @@
     <meta property="og:image" content="https://lestapenna.quest/assets/social-card.png">
     <meta property="og:image:width" content="1200">
     <meta property="og:image:height" content="630">
-    <meta property="og:image:alt" content="Lestapenna — Your campaign deserves a memory">
+    <meta property="og:image:alt" content="Lestapenna — the digital bard for tabletop stories">
     <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="Lestapenna — Your campaign deserves a memory">
-    <meta name="twitter:description" content="Narrative recaps and a living campaign archive for your tabletop RPG sessions on Discord.">
+    <meta name="twitter:title" content="Lestapenna — the Discord bot that writes your campaign's chronicle">
+    <meta name="twitter:description" content="Records your session on Discord, transcribes every player separately, writes the chronicle and keeps the campaign's archive. Your keys, your storage, no subscription.">
     <meta name="twitter:image" content="https://lestapenna.quest/assets/social-card.png">
 
     <script type="application/ld+json">
@@ -47,7 +49,7 @@
       "url": "https://lestapenna.quest/",
       "applicationCategory": "EntertainmentApplication",
       "operatingSystem": "Discord and web browser",
-      "description": "Narrative recaps and a living campaign archive for tabletop RPG sessions on Discord.",
+      "description": "Records tabletop RPG sessions on Discord, transcribes each player separately, writes a narrative chronicle and maintains a searchable campaign archive. Runs on the table's own AI keys and S3 storage.",
       "offers": {
         "@type": "Offer",
         "price": "0",
@@ -69,12 +71,25 @@
             <span>Lestapenna</span>
         </a>
         <ul class="nav-links">
-            <li><a href="#features">Features</a></li>
             <li><a href="#how-it-works">How it works</a></li>
-            <li><a href="#plans">Open source</a></li>
-            <li><a href="#faq">FAQ</a></li>
-            <li class="nav-cta"><a href="/api/v1/auth/discord">Log in with Discord</a></li>
-            <li class="nav-lang"><a class="lang-link" href="/it/" lang="it" hreflang="it" aria-label="Leggi in italiano">IT <span aria-hidden="true">↗</span></a></li>
+            <li><a href="#remembers">What it remembers</a></li>
+            <li><a href="#owned">What you own</a></li>
+            <li><a href="https://github.com/gabrieleligetta/lestapenna" rel="noopener">Source</a></li>
+            <li class="nav-login"><a href="/api/v1/auth/discord" aria-label="Log in with Discord"><svg class="discord-glyph" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20.32 4.57A19.8 19.8 0 0 0 15.43 3l-.24.45c1.63.4 2.98 1.05 4.2 1.93a13.9 13.9 0 0 0-14.78 0A12.7 12.7 0 0 1 8.82 3.4L8.57 3a19.8 19.8 0 0 0-4.9 1.57C.9 8.66-.14 12.66.04 16.6a19.9 19.9 0 0 0 6.03 3.06l.9-1.36c-.9-.33-1.75-.74-2.55-1.23.21-.15.42-.31.62-.47a14.2 14.2 0 0 0 12.1 0c.2.17.4.32.62.47-.8.49-1.66.9-2.56 1.24l.9 1.35a19.8 19.8 0 0 0 6.04-3.06c.22-4.56-1.44-8.53-3.82-12.03ZM8.05 14.2c-1.17 0-2.14-1.08-2.14-2.4 0-1.32.94-2.4 2.14-2.4 1.2 0 2.16 1.08 2.14 2.4 0 1.32-.95 2.4-2.14 2.4Zm7.9 0c-1.18 0-2.14-1.08-2.14-2.4 0-1.32.94-2.4 2.14-2.4 1.2 0 2.16 1.08 2.14 2.4 0 1.32-.94 2.4-2.14 2.4Z"/></svg><span class="nav-login__label">Log in</span></a></li>
+            <li class="nav-cta"><a href="https://discord.com/oauth2/authorize?client_id=1452746443772268615" rel="noopener">Add to Discord<svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-arrow"></use></svg></a></li>
+            <li class="nav-lang">
+                <details class="lang-menu">
+                    <summary aria-label="Language"><svg class="lang-globe" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3Z"/></svg><span class="lang-menu__code">EN</span></summary>
+                    <ul class="lang-menu__list">
+                        <li><a href="/" lang="en" hreflang="en" class="is-current" aria-current="true">English</a></li>
+                        <li><a href="/it/" lang="it" hreflang="it">Italiano</a></li>
+                        <li><a href="/es/" lang="es" hreflang="es">Espa&#241;ol</a></li>
+                        <li><a href="/fr/" lang="fr" hreflang="fr">Fran&#231;ais</a></li>
+                        <li><a href="/de/" lang="de" hreflang="de">Deutsch</a></li>
+                        <li><a href="/pt-BR/" lang="pt-BR" hreflang="pt-BR">Portugu&#234;s (Brasil)</a></li>
+                    </ul>
+                </details>
+            </li>
         </ul>
     </nav>
 </header>
@@ -83,225 +98,385 @@
     <section class="hero">
         <div class="container hero-grid">
             <div>
-                <p class="eyebrow">The digital bard for your table</p>
-                <h1>Your campaign deserves <em>a memory.</em></h1>
-                <p class="hero-copy">Lestapenna turns your tabletop sessions on Discord into narrative recaps and a living archive of characters, places, quests and unforgettable choices.</p>
+                <h1>A bot in your voice channel. <em>A chronicle the next morning.</em></h1>
+                <p class="lede">Lestapenna joins the Discord channel when the DM calls it, records every player on a separate track, and when the session ends it hands the table back three things: a transcript attributed speaker by speaker, a chronicle of the evening written the way a bard would tell it, and a campaign archive — NPCs, places, quests, factions, items — that updates itself instead of waiting for someone to update it.</p>
                 <div class="actions">
-                    <a class="button button-discord" href="/api/v1/auth/discord">Log in with Discord</a>
-                    <a class="button button-secondary" href="#how-it-works">See how it works</a>
+                    <a class="button button-primary button-lg" href="https://discord.com/oauth2/authorize?client_id=1452746443772268615" rel="noopener">Add to Discord<svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-arrow"></use></svg></a>
+                    <a class="button button-secondary button-lg" href="#how-it-works">See how it works</a>
                 </div>
-                <p class="beta-note">Already play at a table using the bot? Log in above. Not onboarded yet? <a href="#beta">Request early access</a>.</p>
+                <p class="hero-note"><strong>The bot is open to every server.</strong> Add it to yours and set it up on the web. Already play at a table that uses it? <a href="/api/v1/auth/discord">Log in with Discord</a>.</p>
+                <p class="hero-note">Free and open source under AGPL-3.0. The AI runs on your own keys, so nothing is billed by this project. There is nothing here to buy.</p>
             </div>
 
-            <aside class="chronicle" aria-label="Example campaign chronicle">
-                <div class="chronicle-inner">
-                    <div class="chronicle-top">
-                        <span>Campaign chronicle</span>
-                        <span class="status">Session complete</span>
-                    </div>
-                    <p class="chronicle-kicker">Session XII · The Sunken Crown</p>
-                    <h2>Where the old king still dreams</h2>
-                    <p class="chronicle-quote">“The gate yielded with a sound like a long-forgotten promise. Beyond it, the party found no treasure—only a throne waiting beneath the tide.”</p>
-                    <div class="chronicle-meta" aria-label="Updated campaign entities">
-                        <span class="chip">2 quests updated</span>
-                        <span class="chip">3 NPCs discovered</span>
-                        <span class="chip">1 new location</span>
-                    </div>
+            <aside class="forge" aria-label="Example: a recorded exchange and the chronicle written from it">
+                <p class="forge__label"><span>Example — Session XII</span><span class="forge__live"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-check"></use></svg>Session complete</span></p>
+                <div class="forge__raw">
+                    <p class="forge__line"><span class="forge__who">Vaelen</span><span class="forge__said">The lock is older than the door. Give me a minute.</span></p>
+                    <p class="forge__line"><span class="forge__who">Bram</span><span class="forge__said">We have not got a minute. The water is at my knees.</span></p>
+                    <p class="forge__line"><span class="forge__who">Dungeon Master</span><span class="forge__said">The gate gives. Beyond it there is no gold — there is a throne, and the tide is over it.</span></p>
+                    <p class="forge__line"><span class="forge__who">Ysolde</span><span class="forge__said">That is the king. That is the old king.</span></p>
                 </div>
+                <p class="forge__seam"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-quill"></use></svg>Written</p>
+                <div class="forge__out">
+                    <p class="forge__title">Where the old king still dreams</p>
+                    <p>“The gate yielded with a sound like a long-forgotten promise. Beyond it the party found no treasure — only a throne waiting beneath the tide, and Ysolde saying aloud the name nobody had wanted to say.”</p>
+                </div>
+                <p class="forge__chips">
+                    <span class="chip"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-mask"></use></svg>3 NPCs updated</span>
+                    <span class="chip"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-map"></use></svg>1 location added</span>
+                    <span class="chip"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-scroll"></use></svg>2 quests moved</span>
+                </p>
             </aside>
         </div>
     </section>
 
-    <div class="trust-strip" aria-label="Core principles">
-        <ul class="trust-list container">
-            <li><span class="trust-icon" aria-hidden="true">◇</span> No always-on recording</li>
-            <li><span class="trust-icon" aria-hidden="true">◇</span> You bring the AI keys — we earn nothing</li>
-            <li><span class="trust-icon" aria-hidden="true">◇</span> Your campaign content stays yours</li>
+    <div class="creed">
+        <ul class="creed-list container">
+            <li><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-mic"></use></svg>It records only when the DM starts a session</li>
+            <li><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-shield"></use></svg><span><span class="cmd">/forgetme</span> erases your own voice, whenever you want</span></li>
+            <li><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-key"></use></svg>Your AI keys, your bill. This project takes nothing</li>
+            <li><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-vault"></use></svg>Your storage bucket, your retention rules</li>
         </ul>
     </div>
 
-    <section class="section" id="features">
+    <section class="section" id="how-it-works">
         <div class="container">
-            <div class="section-heading animate">
-                <div>
-                    <p class="eyebrow">The story, after the session</p>
-                    <h2>More play.<br>Less note-taking.</h2>
-                </div>
-                <p>Lestapenna gives the table a shared memory without turning the session into admin work. The adventure stays in Discord; its history becomes easy to revisit.</p>
+            <div class="section-heading">
+                <h2>From a voice channel to a campaign that remembers.</h2>
+                <p>Six stages, and you can point at where each one runs. Nothing happens in the background, and nothing runs on hardware you did not choose.</p>
             </div>
 
-            <div class="feature-grid">
-                <article class="feature-card animate animate-delay-1">
-                    <span class="feature-number" aria-hidden="true">01</span>
-                    <h3>Narrative recaps</h3>
-                    <p>Every completed session becomes a readable, novel-style chronicle with the drama, discoveries and finest party blunders intact.</p>
-                </article>
-                <article class="feature-card animate animate-delay-2">
-                    <span class="feature-number" aria-hidden="true">02</span>
-                    <h3>A living world archive</h3>
-                    <p>Characters, NPCs, places, factions, quests, loot and timeline evolve after each session instead of disappearing into scattered notes.</p>
-                </article>
-                <article class="feature-card animate animate-delay-3">
-                    <span class="feature-number" aria-hidden="true">03</span>
-                    <h3>Ask the Bard</h3>
-                    <p>Ask what happened, who made a promise or where an artefact appeared. Answers are grounded in the history of your own campaign.</p>
-                </article>
-                <article class="feature-card animate animate-delay-4">
-                    <span class="feature-number" aria-hidden="true">04</span>
-                    <h3>One campaign dashboard</h3>
-                    <p>Browse sessions and world data, choose your Discord server and campaign, and keep your keys, models and estimated costs visible in one place.</p>
-                </article>
-            </div>
-        </div>
-    </section>
-
-    <section class="section section-tight" id="how-it-works">
-        <div class="container">
-            <div class="section-heading animate">
-                <div>
-                    <p class="eyebrow">How it works</p>
-                    <h2>From voice chat<br>to campaign lore.</h2>
-                </div>
-                <p>A deliberate four-step flow keeps the table in control—from starting the recording to reviewing the finished chronicle.</p>
-            </div>
-
-            <ol class="steps">
-                <li class="animate animate-delay-1">
-                    <h3>Connect the table</h3>
-                    <p>During the private beta, we help configure the Discord server and campaign.</p>
+            <ol class="pipeline">
+                <li>
+                    <span class="stage-mark" aria-hidden="true"></span>
+                    <div class="stage-head">
+                        <span class="stage-where"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-mic"></use></svg>In Discord</span>
+                        <h3>The bot joins the channel</h3>
+                        <span><span class="cmd">/listen</span></span>
+                    </div>
+                    <div>
+                        <p>The bot joins the voice channel. Everyone who agrees, with a button, is recorded on their own track and tagged with the character they play, so the transcript says who spoke and not merely that somebody did.</p>
+                        <p>It refuses to start if the table has no transcription route or no storage bucket configured. Better to hear that now than after four hours of audio nobody will ever be able to read.</p>
+                    </div>
                 </li>
-                <li class="animate animate-delay-2">
-                    <h3>Start deliberately</h3>
-                    <p>The DM starts recording only after the group is ready and informed.</p>
+                <li>
+                    <span class="stage-mark" aria-hidden="true"></span>
+                    <div class="stage-head">
+                        <span class="stage-where"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-key"></use></svg>On your key</span>
+                        <h3>It becomes text</h3>
+                    </div>
+                    <div>
+                        <p>Transcription runs on your provider key: Gemini by default, the same key that covers every other stage. Nothing to install, nothing to keep switched on.</p>
+                        <p>What comes back is the whole evening in text, attributed line by line, already cleaned of the filler a speech model invents when nobody is talking.</p>
+                        <p>You can point it at a computer your table owns instead. That route is <strong>experimental</strong>: it needs a companion app running on that machine, and if the machine does not answer, the session is not transcribed.</p>
+                    </div>
                 </li>
-                <li class="animate animate-delay-3">
-                    <h3>Play as usual</h3>
-                    <p>Lestapenna captures each participant and processes the session when it ends.</p>
+                <li>
+                    <span class="stage-mark" aria-hidden="true"></span>
+                    <div class="stage-head">
+                        <span class="stage-where"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-lens"></use></svg>The analyst</span>
+                        <h3>A pass that reads for what changed</h3>
+                    </div>
+                    <div>
+                        <p>One model goes through the transcript looking for the world rather than the prose: who appeared, what was promised, which quest moved, what was picked up, where the party ended the night.</p>
+                        <p>What it duplicates — the same innkeeper under two spellings — is reconciled against the campaign as it already stands, and whatever is left over is proposed in the web app as a merge you confirm.</p>
+                    </div>
                 </li>
-                <li class="animate animate-delay-4">
-                    <h3>Return to the story</h3>
-                    <p>Read the recap and explore the updated campaign archive from Discord or the web.</p>
+                <li>
+                    <span class="stage-mark" aria-hidden="true"></span>
+                    <div class="stage-head">
+                        <span class="stage-where"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-quill"></use></svg>The writer</span>
+                        <h3>The chronicle</h3>
+                    </div>
+                    <div>
+                        <p>A second model tells the evening back, in the language your table plays in, from the transcript and from nothing else.</p>
+                        <p>This is the stage where a better model is actually worth the money, which is why the settings ask you for two choices instead of fifteen: a <strong>Quality</strong> pair for the analyst and the writer, a <strong>Fast</strong> one for everything else. Per-phase control exists, in the campaign's advanced settings, where it is out of the way.</p>
+                    </div>
+                </li>
+                <li>
+                    <span class="stage-mark" aria-hidden="true"></span>
+                    <div class="stage-head">
+                        <span class="stage-where"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-memory"></use></svg>The memory</span>
+                        <h3>Indexed into the campaign</h3>
+                    </div>
+                    <div>
+                        <p>The session is embedded and added to the campaign's searchable memory, which is what lets the Bard answer from it later, and what keeps every archive entry connected to the words that changed it.</p>
+                    </div>
+                </li>
+                <li>
+                    <span class="stage-mark" aria-hidden="true"></span>
+                    <div class="stage-head">
+                        <span class="stage-where"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-send"></use></svg>Back to the table</span>
+                        <h3>Published where you asked</h3>
+                    </div>
+                    <div>
+                        <p>The recap is posted to the Discord channel you nominated, emailed to the addresses you set, and waiting in the web app next to the transcript and the session's audio.</p>
+                    </div>
                 </li>
             </ol>
         </div>
     </section>
 
-    <section class="section">
-        <div class="container split">
-            <div class="split-copy animate">
-                <p class="eyebrow">Recording with intent</p>
-                <h2>The table always knows when the bard is listening.</h2>
-                <p>Recording is a deliberate session action, never a background feature. Server administrators remain responsible for informing participants and obtaining the consent required for their table and jurisdiction.</p>
-                <p><a href="/privacy">Read our recording and data policy <span aria-hidden="true">→</span></a></p>
+    <section class="section section-tight" id="remembers">
+        <div class="container">
+            <div class="section-heading">
+                <h2>Nine things it keeps, and keeps updating.</h2>
+                <p>Not a wiki somebody has to maintain. Every entry below is written from sessions you actually played, and grows as you play more of them.</p>
             </div>
-            <aside class="consent-card animate" aria-label="Recording safeguards">
-                <div class="recording-state"><span aria-hidden="true"></span> Recording starts only on command</div>
+
+            <dl class="index-grid">
+                <div>
+                    <svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-people"></use></svg>
+                    <dt>Characters</dt>
+                    <dd>The party: race, class, alignment, and a portrait when you want one.</dd>
+                </div>
+                <div>
+                    <svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-mask"></use></svg>
+                    <dt>NPCs</dt>
+                    <dd>Their role, whether they are still alive, their alignment, and where they stand with the party.</dd>
+                </div>
+                <div>
+                    <svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-map"></use></svg>
+                    <dt>Locations</dt>
+                    <dd>Region and place, from the province down to the room you are standing in.</dd>
+                </div>
+                <div>
+                    <svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-banner"></use></svg>
+                    <dt>Factions</dt>
+                    <dd>Status, alignment, and the reputation the party has earned with them.</dd>
+                </div>
+                <div>
+                    <svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-scroll"></use></svg>
+                    <dt>Quests</dt>
+                    <dd>Open, in progress, completed or failed, moved by what happened, not by someone remembering to tick a box.</dd>
+                </div>
+                <div>
+                    <svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-pouch"></use></svg>
+                    <dt>Inventory</dt>
+                    <dd>What the party is carrying, and who is carrying it.</dd>
+                </div>
+                <div>
+                    <svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-gem"></use></svg>
+                    <dt>Artifacts</dt>
+                    <dd>The named items that matter, each with its own history of what it has been through.</dd>
+                </div>
+                <div>
+                    <svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-claw"></use></svg>
+                    <dt>Bestiary</dt>
+                    <dd>What you fought, and what fighting it cost.</dd>
+                </div>
+                <div>
+                    <svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-hourglass"></use></svg>
+                    <dt>Timeline</dt>
+                    <dd>In-world dates, counted from a year zero you define yourself.</dd>
+                </div>
+            </dl>
+
+            <div class="index-notes">
+                <p><strong>What you write stays yours.</strong> Entries you create or edit by hand are marked as manual, and regenerating the campaign never overwrites them.</p>
+                <p><strong>Portraits on request.</strong> A card can draw its own portrait, and it keeps your prompt so you can run it again or change one word and try once more.</p>
+                <p><strong>It says where it got it.</strong> Every entry is tied to the session that produced it, so you can go back and read the moment itself.</p>
+            </div>
+        </div>
+    </section>
+
+    <section class="section section-tight">
+        <div class="container split">
+            <div class="split-copy">
+                <h2>Ask the Bard, and get an answer with a footnote.</h2>
+                <p>Ask in Discord or in the web app: what did we promise the harbourmaster, who was carrying the seal, where did we first see that sigil. The answer is retrieved from your campaign's own recorded sessions and comes back with the sessions it was drawn from, so you can go and read them yourself.</p>
+                <p>It answers from what the table actually said. If the campaign never said it, the Bard does not say it either.</p>
+                <a class="link-next" href="#remembers">See what the archive holds<svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-arrow"></use></svg></a>
+            </div>
+            <aside class="ask" aria-label="Example of a question to the Bard and its answer">
+                <p class="ask__q">Who has the key to the sunken vault, and how did we get it?</p>
+                <div class="ask__a">
+                    <p>Ysolde took it from the reeve of Ashfen in Session IX, after the party agreed to carry his letter north. She has held it since, and no later session records it changing hands. <em>The reeve is still recorded as alive.</em></p>
+                    <p class="ask__cite">Drawn from <span>Session IX</span><span>Session XII</span></p>
+                </div>
+            </aside>
+        </div>
+    </section>
+
+    <section class="section section-tight">
+        <div class="container split">
+            <div class="split-copy">
+                <h2>Half of it is not Discord.</h2>
+                <p>The bot lives in the voice channel; the campaign is read on the web. Sign in with the same Discord account and you get the session archive with each chronicle set as a book you turn, the transcript beside it, the session's audio, the party, the scenes, the nine archives above, and the chat with the Bard.</p>
+                <p>Server and campaign settings live there too: your keys, the models you picked, and what each session has actually cost, to the token.</p>
+            </div>
+            <aside class="reader" aria-label="Example: the session archive on the web">
+                <nav class="reader__rail" aria-hidden="true">
+                    <span class="is-active">Sessions</span>
+                    <span>Party</span>
+                    <span>Quests</span>
+                    <span>NPCs</span>
+                    <span>Bard</span>
+                </nav>
+                <article class="reader__page">
+                    <p class="reader__kicker">Session XII</p>
+                    <h3>Where the old king still dreams</h3>
+                    <p>“The gate yielded with a sound like a long-forgotten promise. Beyond it the party found no treasure — only a throne waiting beneath the tide, and Ysolde saying aloud the name nobody had wanted to say.</p>
+                    <p>Bram would not go closer. Vaelen, who had picked the lock and therefore felt owed something, went closer twice. What the tide had kept was not a body but the shape of one, and the crown still on it was the crown from the mural at Ashfen — the one the party had been told was a fiction.”</p>
+                    <p class="reader__foot"><span>Transcript</span><span>Session audio</span><span>Ask the Bard about this</span></p>
+                </article>
+            </aside>
+        </div>
+    </section>
+
+    <section class="section section-tight" id="owned">
+        <div class="container">
+            <div class="section-heading">
+                <h2>You bring the keys. You bring the bucket. This project takes nothing.</h2>
+                <p>No subscription, no credits, and no account with us beyond the Discord one you already have. The costs are real, but they are between you and whoever you chose to pay.</p>
+            </div>
+
+            <div class="owned">
+                <div class="owned__branches">
+                    <article class="branch branch--default">
+                        <p class="tag tag--default"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-check"></use></svg>The default</p>
+                        <h3><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-key"></use></svg>The AI keys</h3>
+                        <p>One key, set per Discord server, covers the whole pipeline, transcription included. Every stage ships pointed at <strong>Google Gemini</strong>; OpenAI works too.</p>
+                        <ul>
+                            <li><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-check"></use></svg><span>Every action that spends money shows its <strong>estimate before</strong> you run it, and the real token cost after.</span></li>
+                            <li><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-check"></use></svg><span>A four-hour session usually lands around a couple of euros, billed by your provider straight to you.</span></li>
+                            <li><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-check"></use></svg><span>If you have negotiated your own rates, you can enter them and the estimates will use yours.</span></li>
+                        </ul>
+                    </article>
+                    <p class="branch-or">or</p>
+                    <article class="branch branch--experimental">
+                        <p class="tag"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-cpu"></use></svg>Experimental</p>
+                        <h3><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-cpu"></use></svg>Your own machine</h3>
+                        <p>A PC your table owns can do the work instead, and then the money part disappears entirely.</p>
+                        <ul>
+                            <li><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-check"></use></svg><span>Whisper transcribes there, reached over your own Tailscale network and woken on demand.</span></li>
+                            <li><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-check"></use></svg><span>Ollama runs the models, so no request leaves the house.</span></li>
+                            <li><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-check"></use></svg><span>A session then costs your time and your electricity, and nothing else.</span></li>
+                        </ul>
+                        <p class="caveat">The app labels this experimental and so does this page. It needs a companion app installed and running on that computer. The machine being switched on is not enough, and a session pointed at a machine that does not answer is a session that does not get transcribed. Start on a key; move here once you want to.</p>
+                    </article>
+                </div>
+
+                <article class="owned__required">
+                    <p class="required-tag"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-check"></use></svg>Needed either way</p>
+                    <h3><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-vault"></use></svg>The storage</h3>
+                    <p>Recordings and generated pictures go to an S3 bucket on your own account, whichever of the two routes above you take.</p>
+                    <ul>
+                        <li><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-check"></use></svg><span><strong>Backblaze B2 is a free ten-gigabyte account and asks for no card</strong>. About five minutes of setup. Cloudflare R2, Scaleway, Oracle and AWS work too, as does MinIO on a machine at home.</span></li>
+                        <li><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-check"></use></svg><span>There is <strong>no fallback</strong> to anyone else's bucket. Without one connected the bot declines to record.</span></li>
+                        <li><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-check"></use></svg><span>How long audio is kept is your decision, up to switching the cleanup off entirely, recorded with who decided it and when.</span></li>
+                    </ul>
+                </article>
+            </div>
+
+            <div class="disclosure">
+                <h3>And what is still on our side</h3>
+                <p>A page like this should say so plainly. On the shared bot, the campaign database and the reports you send with the flag button sit on the maintainer's infrastructure, and recap emails leave through its mail provider. The privacy policy names all of it.</p>
+                <p>Your recordings and your generated pictures are <strong>not</strong> on that list. Those are on your bucket, and there is no code path that puts them anywhere else. There is no analytics or tracking script anywhere in this project, and nothing is ever sold.</p>
+            </div>
+        </div>
+    </section>
+
+    <section class="section section-tight">
+        <div class="container split">
+            <div class="split-copy">
+                <h2>The table always knows when the bard is listening.</h2>
+                <p>Recording is something the DM does on purpose, with a command, and it is visible for as long as it lasts: the bot is sitting in the voice channel where everyone can see it. Nobody's voice is captured until they press the button to agree. Server administrators remain the ones responsible for telling their table beforehand.</p>
+                <a class="link-next" href="/privacy">Read the recording and data policy<svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-arrow"></use></svg></a>
+            </div>
+            <aside class="consent-card" aria-label="Recording safeguards">
+                <p class="recording-state"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-mic"></use></svg><span>Recording starts on <span class="cmd">/listen</span>, and not before</span></p>
                 <ul class="consent-list">
-                    <li><span class="check" aria-hidden="true">✓</span><span><strong>No passive listening.</strong> Lestapenna does not record outside an explicitly active session.</span></li>
-                    <li><span class="check" aria-hidden="true">✓</span><span><strong>Visible state.</strong> The bot joins the voice channel while the session is active.</span></li>
-                    <li><span class="check" aria-hidden="true">✓</span><span><strong>A clear choice.</strong> Anyone who does not consent should not join, or should leave, the recorded channel.</span></li>
-                    <li><span class="check" aria-hidden="true">✓</span><span><strong>Purpose-bound processing.</strong> Audio exists to create the transcript, recap and campaign memory.</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-check"></use></svg><span><strong>No passive listening.</strong> Outside an explicitly started session the bot is not recording anything.</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-check"></use></svg><span><strong>Visible while it runs.</strong> The bot stays in the voice channel for exactly as long as the session does.</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-check"></use></svg><span><strong>A real choice.</strong> Anyone who does not want to be recorded says so with a button, stays in the channel and keeps playing. For adults only, 18 and over.</span></li>
+                    <li><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-check"></use></svg><span><strong>Yours to take back.</strong> <span class="cmd">/forgetme</span> erases your own recordings and transcripts on that server, <span class="cmd">/mydata</span> gives you a copy of what it holds about you, and <strong>removing the bot from the server</strong> wipes the archive entirely.</span></li>
                 </ul>
             </aside>
         </div>
     </section>
 
-    <section class="section section-tight" id="plans">
-        <div class="container">
-            <div class="section-heading animate">
-                <div>
-                    <p class="eyebrow">Free, and open source</p>
-                    <h2>We earn nothing.<br>You bring the AI keys.</h2>
-                </div>
-                <p>Lestapenna is a personal effort donated to the tabletop community. There is no subscription, no credits, no payment of any kind: the software is free and its source is public under AGPL-3.0. The AI runs on <strong>your own provider keys</strong>, so what it costs is charged straight to your account — and you can see the estimate before every action.</p>
-            </div>
-
-            <div class="plans-grid">
-                <article class="plan-card animate animate-delay-1">
-                    <p class="plan-label">Bring your own key</p>
-                    <h3>Bring your own key</h3>
-                    <p class="price">OpenAI or Google Gemini</p>
-                    <ul>
-                        <li>One key covers the whole pipeline</li>
-                        <li>You see the estimated cost before acting</li>
-                        <li>You set your own prices if you have a discount</li>
-                    </ul>
-                </article>
-                <article class="plan-card animate animate-delay-2">
-                    <p class="plan-label">Or your own machine</p>
-                    <h3>Or your own machine</h3>
-                    <p class="price">Ollama and your own PC</p>
-                    <ul>
-                        <li>Transcription on a computer you own</li>
-                        <li>Local models: no money at all</li>
-                        <li>Only your time and electricity</li>
-                    </ul>
-                </article>
-                <article class="plan-card animate animate-delay-3">
-                    <p class="plan-label">Self-host it</p>
-                    <h3>Self-host it</h3>
-                    <p class="price">Docker, in one command</p>
-                    <ul>
-                        <li>The whole stack is public</li>
-                        <li>Your data never leaves your server</li>
-                        <li>AGPL-3.0: it stays free for whoever comes next</li>
-                    </ul>
-                </article>
-            </div>
-            <p class="plan-note"><strong>Shared public bot:</strong> the free hardware currently supports at most two simultaneous recordings across two Discord servers. For dedicated capacity and smoother continuity, self-host your own instance; donations help us invest in shared cloud infrastructure.</p>
-            <p class="plan-note"><strong>What we do not do:</strong> we receive no money, we sell no data, and there is no analytics or tracking script anywhere in this project. Third-party services are named explicitly in the privacy policy: Discord, Oracle Cloud (Milan) for storage, and the AI provider <em>you</em> choose — where the relationship is directly between you and them.</p>
-        </div>
-    </section>
-
     <section class="section section-tight" id="sponsor">
         <div class="container">
-            <div class="cta-panel animate">
-                <p class="eyebrow">Support the project</p>
-                <h2>Nothing to buy. Something to sustain.</h2>
-                <p>If Lestapenna is useful to your table and you want to help keep it alive, you can sponsor the work on GitHub. It is entirely optional and unlocks nothing: every feature is free for everyone, always.</p>
-                <a class="button button-primary" href="https://github.com/sponsors/gabrieleligetta" rel="noopener">Sponsor on GitHub <span aria-hidden="true">→</span></a>
+            <div class="cta-panel">
+                <h2>Nothing to buy. Something to keep running.</h2>
+                <p>Lestapenna asks for a donation instead of a subscription, and the difference is the whole point: every feature is free for everyone, and giving unlocks precisely nothing. If it is useful to your table, this is what pays for the hardware the shared bot sits on.</p>
+                <div class="support-actions">
+                    <a class="button button-kofi" href="https://ko-fi.com/gabrieleligetta" rel="noopener">Buy me a coffee<svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-arrow"></use></svg></a>
+                </div>
+                <p class="note">Entirely optional. Nothing sits behind it, and there is nothing to cancel.</p>
             </div>
         </div>
     </section>
 
     <section class="section section-tight" id="faq">
         <div class="container">
-            <div class="section-heading animate">
-                <div>
-                    <p class="eyebrow">Questions from the tavern</p>
-                    <h2>Before you invite the bard.</h2>
-                </div>
-                <p>We are opening access gradually while the authenticated web dashboard and Discord publication flow are completed.</p>
+            <div class="section-heading">
+                <h2>Before you invite the bard.</h2>
+                <p>The five questions that actually get asked, answered without the marketing tense.</p>
             </div>
 
             <div class="faq">
-                <details class="animate">
-                    <summary>What does it actually cost me?</summary>
-                    <p>Nothing to us. The AI runs on your provider key, so you pay OpenAI or Google directly — a four-hour session is typically a couple of euros, and the estimate is shown before you start. If you run transcription and models on your own machine, it costs nothing at all.</p>
+                <details open>
+                    <summary>What does a session cost me?<svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-chevron"></use></svg></summary>
+                    <p>Nothing to this project, which takes no money from anyone. The AI runs on your key, so OpenAI or Google bills you directly: a four-hour session usually lands around a couple of euros, and the estimate is on screen before you start. There is an experimental route that runs on a PC you own, where a session costs electricity instead. But the default, and the one that simply works, is the key.</p>
                 </details>
-                <details class="animate">
-                    <summary>Who profits from this?</summary>
-                    <p>Nobody. There is no company, no revenue and no investor behind Lestapenna: it is one person's project, released under AGPL-3.0 so it stays open for whoever comes next. Sponsorship on GitHub is welcome but buys no feature.</p>
+                <details>
+                    <summary>Where do the recordings live?<svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-chevron"></use></svg></summary>
+                    <p>On the S3 bucket your server connected, on your account, not here. There is no fallback to anyone else's storage: with no bucket connected the bot refuses to record rather than quietly writing your table's voices onto somebody else's. You set how long the audio is kept, and you can switch the automatic cleanup off entirely.</p>
                 </details>
-                <details class="animate">
-                    <summary>Can I self-host it?</summary>
-                    <p>Yes. The source is public and the whole stack runs with Docker. On your own server nothing leaves your machine except the calls to the AI provider you configure.</p>
+                <details>
+                    <summary>What language does it work in?<svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-chevron"></use></svg></summary>
+                    <p>The bot, the web app and this site are in English, Italian, Spanish, French, German and Brazilian Portuguese. The language your table speaks is set separately from the language the bot answers in, because the two are not always the same.</p>
                 </details>
-                <details class="animate">
-                    <summary>What data do you collect?</summary>
-                    <p>What a session needs: the audio you explicitly record, its transcript, and the campaign material generated from it. No analytics, no tracking, no profiling — and nothing is ever sold or shared. The privacy policy lists every third party involved.</p>
+                <details open>
+                    <summary>Can I self-host it?<svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-chevron"></use></svg></summary>
+                    <p>Yes, and it is the intended route if you want capacity that does not depend on anyone's goodwill. The whole stack is public under AGPL-3.0 and runs with Docker. On your own server nothing leaves the machine except the calls to whichever AI provider you configured — and with Ollama, not even those.</p>
+                </details>
+                <details>
+                    <summary>Who profits from this?<svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-chevron"></use></svg></summary>
+                    <p>Nobody. There is no company, no revenue and no investor: it is one person's project given to the tabletop community, and the licence is what keeps it that way for whoever comes next. Sponsorship is welcome and buys nothing at all — no feature, no priority, no place in a queue.</p>
                 </details>
             </div>
         </div>
     </section>
 
-    <section class="section section-tight" id="beta">
+    <section class="section section-tight" id="start">
         <div class="container">
-            <div class="cta-panel animate">
-                <p class="eyebrow">Private beta</p>
-                <h2>Give your next adventure a place to return to.</h2>
-                <p>Tell us about your table and preferred language. We will get in touch as private beta capacity becomes available.</p>
-                <a class="button button-primary" href="mailto:info@lestapenna.quest?subject=Lestapenna%20private%20beta">Request early access <span aria-hidden="true">→</span></a>
+            <div class="section-heading">
+                <h2>Add it to your server.</h2>
+                <p>You need permission to manage the server. Everyone who is recorded has to be at least 18, and has to agree first.</p>
+            </div>
+
+            <div class="start">
+                <ol class="start-steps">
+                    <li>
+                        <strong>Add the bot</strong>
+                        <p>Pick your server and confirm the permissions. The bot joins and tells you what is still missing.</p>
+                    </li>
+                    <li>
+                        <strong>Finish the setup on the web</strong>
+                        <p>Sign in with the same Discord account and complete the server's setup: a Gemini or OpenAI key for the models, and an S3 bucket for the recordings. The wizard tells you what is still missing.</p>
+                    </li>
+                    <li>
+                        <strong>Set the world</strong>
+                        <p>Create a campaign and say where and when it is: the in-world year, where the party is standing, the party's name. Everyone in the voice channel says which character they play — that is what makes a transcript attributable to a person rather than to a microphone.</p>
+                    </li>
+                    <li>
+                        <strong>Play, then read it back</strong>
+                        <p><span class="cmd">/listen</span> when you start, <span class="cmd">/stop</span> when you finish. The recap arrives in the channel you nominated, and the archive is waiting on the web.</p>
+                    </li>
+                </ol>
+
+                <aside class="invite-card">
+                    <h3>Need a hand?</h3>
+                    <p>The first setup asks for a key and a bucket. If you get stuck, write to me: tell me which server and where you stopped.</p>
+                    <a class="button button-primary" href="mailto:info@lestapenna.quest?subject=Lestapenna%20-%20help%20with%20the%20setup"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#i-mail"></use></svg>Open my mail app</a>
+                    <p class="invite-alt">Or copy the address: <span class="invite-addr">info@lestapenna.quest</span></p>
+                    <p class="invite-alt">No email? <a href="https://github.com/gabrieleligetta/lestapenna/discussions" rel="noopener">Open a thread on GitHub Discussions</a> instead.</p>
+                    <p class="invite-reply">I usually answer within a few days. If a week goes by with nothing, write again: it got lost, not ignored.</p>
+                    <p class="note"><strong>The shared bot is small.</strong> It runs on donated hardware and holds at most two simultaneous recordings, one per server. If you want capacity that is yours, self-hosting is a <span class="cmd">docker compose up</span> and is exactly what the AGPL source is there for.</p>
+                </aside>
             </div>
         </div>
     </section>
@@ -314,21 +489,17 @@
                 <img src="/assets/mark.svg" alt="" width="36" height="36">
                 <span>Lestapenna</span>
             </a>
-            <p class="footer-copy">The digital bard for tabletop stories. Built in Italy for parties that want to remember where the adventure took them.</p>
+            <p class="footer-copy">The digital bard for tabletop stories. Written in Italy, given away under AGPL-3.0, for parties who want to remember where the adventure took them.</p>
         </div>
         <ul class="footer-links">
             <li><a href="https://github.com/gabrieleligetta/lestapenna" rel="noopener">Source code</a></li>
             <li><a href="/license">Licence (AGPL-3.0)</a></li>
-            <li><a href="https://github.com/sponsors/gabrieleligetta" rel="noopener">Sponsor</a></li>
+            <li><a href="https://ko-fi.com/gabrieleligetta" rel="noopener">Donate</a></li>
+            <li><a href="/api/v1/auth/discord">Log in</a></li>
             <li><a href="/privacy">Privacy</a></li>
             <li><a href="/terms">Terms</a></li>
             <li><a href="/notice">Report content</a></li>
             <li><a href="mailto:info@lestapenna.quest">Contact</a></li>
-            <li><a href="/it/" lang="it" hreflang="it">Italiano</a></li>
-            <li><a href="/fr/" lang="fr" hreflang="fr">Français</a></li>
-            <li><a href="/es/" lang="es" hreflang="es">Español</a></li>
-            <li><a href="/de/" lang="de" hreflang="de">Deutsch</a></li>
-            <li><a href="/pt-BR/" lang="pt-BR" hreflang="pt-BR">Português (Brasil)</a></li>
         </ul>
     </div>
 </footer>

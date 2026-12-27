@@ -13,10 +13,21 @@ import { resolveEmbedding, type ResolvedEmbedding } from '../ai/embeddings';
 import { requireAiScope } from '../ai/ambientScope';
 import { scopeForCampaign } from '../ai/scope';
 import { createProviderClient } from '../ai/providerFactory';
-import { classifyProviderError, redactKeyLike } from '../ai/providerErrors';
+import { asProviderCallError, classifyProviderError, redactKeyLike } from '../ai/providerErrors';
 import { flagCredential } from '../ai/credentials';
 import { monitor } from '../../monitor';
 import type { AiScope } from '../ai/types';
+import { ResourceDependencyBlockedError, isCredentialFailure } from '../../services/resourceProtection';
+import { embeddingProfile, type EmbeddingInputKind } from '../ai/embeddingCatalog';
+import {
+    CpuEmbeddingUnavailableError,
+    embedOnLocalNode,
+    type EmbeddingExecution,
+} from '../ai/embeddingRuntime';
+
+function preserveResourcePause(error: unknown): void {
+    if (error instanceof ResourceDependencyBlockedError || isCredentialFailure(error)) throw error;
+}
 
 /**
  * Estimate of the tokens consumed.
@@ -57,22 +68,83 @@ function handleProviderError(resolved: ResolvedEmbedding, error: unknown): void 
     }
 }
 
+
+/**
+ * One call, wherever this campaign's vectors are made.
+ *
+ * On the table's own node it goes through `embedOnLocalNode`, which asks for the
+ * processor when the card is busy with the pipeline's own text model — see the
+ * comment there for what that eviction costs. A native GPU failure may retain
+ * the compatible fallback; a CPU failure may not, because that endpoint cannot
+ * preserve the placement and would silently take the card.
+ */
+async function callEmbeddings(
+    resolved: ResolvedEmbedding,
+    scope: AiScope | undefined,
+    inputs: string[],
+    execution: EmbeddingExecution,
+): Promise<{ vectors: Array<number[] | null>; tokens: number }> {
+    if (resolved.provider === 'ollama' && resolved.creds.baseUrl) {
+        try {
+            const local = await embedOnLocalNode(
+                scope ?? requireAiScope(), resolved.creds.baseUrl, resolved.model, inputs, execution,
+            );
+            return { vectors: local.vectors, tokens: local.tokens ?? tokensOf(null, inputs) };
+        } catch (error) {
+            // `/v1/embeddings` cannot carry `num_gpu: 0`. Falling back after a
+            // CPU request would evict the model and KV cache this path exists to
+            // preserve, so RAM pressure is a real failure, never permission to
+            // take the card.
+            if (error instanceof CpuEmbeddingUnavailableError) throw error;
+            console.warn(`[Embeddings] ⚠️ Endpoint nativo non utilizzabile (${(error as Error).message}); uso quello compatibile.`);
+        }
+    }
+
+    const client = createProviderClient(resolved.creds);
+    const response = await client.embeddings.create({ model: resolved.model, input: inputs });
+    // The API guarantees ordering via index: we remap for safety.
+    //
+    // ⚠️ `index` has to be read as «missing means 0». Gemini's compatible
+    // endpoint **does not emit `index` for the first element**: it is
+    // Google's protobuf JSON, which omits fields at their default value, and
+    // 0 is the default of an integer. Taken literally, the first fragment of
+    // every batch was lost — out of 253 fragments at 32 at a time, eight
+    // pieces of memory gone in silence, which is the worst way this code can
+    // break. The position in the array is the right source: responses come
+    // back in order, and `index` only serves to confirm it.
+    const byIndex = new Map(response.data.map((d: any, position: number) => [
+        typeof d.index === 'number' ? d.index : position,
+        d.embedding as number[],
+    ]));
+    return {
+        vectors: inputs.map((_, i) => byIndex.get(i) ?? null),
+        tokens: tokensOf(response, inputs),
+    };
+}
+
 /**
  * Embeds a single text. It rethrows the error (callers decide the tolerance
  * policy), but always logs cost and latency to the monitor.
  */
-export async function embedText(text: string, scope?: AiScope): Promise<number[]> {
+export async function embedText(
+    text: string,
+    scope?: AiScope,
+    kind: EmbeddingInputKind = 'document',
+    execution: EmbeddingExecution = 'auto',
+): Promise<number[]> {
     const resolved = await resolveFor(scope);
+    const input = embeddingProfile(resolved.model)?.format(text, kind) ?? text;
     const start = Date.now();
     try {
-        const client = createProviderClient(resolved.creds);
-        const response = await client.embeddings.create({ model: resolved.model, input: text });
-        logUsage(resolved, tokensOf(response, [text]), start, false);
-        return response.data[0].embedding as number[];
+        const { vectors, tokens } = await callEmbeddings(resolved, scope, [input], execution);
+        logUsage(resolved, tokens, start, false);
+        const vector = vectors[0];
+        if (!vector) throw new Error('EMBEDDING_MISSING: il provider non ha restituito il vettore');
+        return vector;
     } catch (err) {
         logUsage(resolved, 0, start, true);
         handleProviderError(resolved, err);
-        throw err;
+        throw asProviderCallError(resolved.provider, resolved.model, err) ?? err;
     }
 }
 
@@ -81,42 +153,49 @@ export async function embedText(text: string, scope?: AiScope): Promise<number[]
  * ingestion. If the batch fails it degrades to per-item, so an error does not
  * lose everything. Returns `null` in the positions of the failed texts.
  */
-export async function embedTexts(texts: string[], scope?: AiScope): Promise<Array<number[] | null>> {
+export async function embedTexts(
+    texts: string[],
+    scope?: AiScope,
+    options: {
+        kind?: EmbeddingInputKind;
+        fallbackPerItem?: boolean;
+        execution?: EmbeddingExecution;
+    } = {},
+): Promise<Array<number[] | null>> {
     if (texts.length === 0) return [];
+    const kind = options.kind ?? 'document';
     if (texts.length === 1) {
-        try { return [await embedText(texts[0], scope)]; } catch { return [null]; }
+        try { return [await embedText(texts[0], scope, kind, options.execution)]; } catch (error) {
+            preserveResourcePause(error);
+            if (options.fallbackPerItem === false) throw error;
+            return [null];
+        }
     }
 
     const resolved = await resolveFor(scope);
+    const profile = embeddingProfile(resolved.model);
+    const inputs = texts.map(value => profile?.format(value, kind) ?? value);
     const start = Date.now();
     try {
-        const client = createProviderClient(resolved.creds);
-        const response = await client.embeddings.create({ model: resolved.model, input: texts });
-        logUsage(resolved, tokensOf(response, texts), start, false);
-
-        // The API guarantees ordering via index: we remap for safety.
-        //
-        // ⚠️ `index` has to be read as «missing means 0». Gemini's compatible
-        // endpoint **does not emit `index` for the first element**: it is
-        // Google's protobuf JSON, which omits fields at their default value, and
-        // 0 is the default of an integer. Taken literally, the first fragment of
-        // every batch was lost — out of 253 fragments at 32 at a time, eight
-        // pieces of memory gone in silence, which is the worst way this code can
-        // break. The position in the array is the right source: responses come
-        // back in order, and `index` only serves to confirm it.
-        const byIndex = new Map(response.data.map((d: any, position: number) => [
-            typeof d.index === 'number' ? d.index : position,
-            d.embedding as number[],
-        ]));
-        return texts.map((_, i) => byIndex.get(i) ?? null);
+        const { vectors, tokens } = await callEmbeddings(resolved, scope, inputs, options.execution ?? 'auto');
+        logUsage(resolved, tokens, start, false);
+        return vectors;
     } catch (err: any) {
         logUsage(resolved, 0, start, true);
         handleProviderError(resolved, err);
+        const providerError = asProviderCallError(resolved.provider, resolved.model, err) ?? err;
+        preserveResourcePause(providerError);
+        if (options.fallbackPerItem === false) throw providerError;
         console.warn(`[Embeddings] ⚠️ Batch da ${texts.length} fallito (${err?.message}), fallback per-item...`);
 
         const results: Array<number[] | null> = [];
         for (const text of texts) {
-            try { results.push(await embedText(text, scope)); } catch { results.push(null); }
+            try {
+                results.push(await embedText(text, scope, kind, options.execution));
+            } catch (error) {
+                preserveResourcePause(error);
+                results.push(null);
+            }
         }
         return results;
     }

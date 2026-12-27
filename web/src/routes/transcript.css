@@ -1,0 +1,969 @@
+/*
+ * The session transcript, set as a critical edition.
+ *
+ * A recorded evening is a document, so the page is built like one: the speech
+ * alone holds the measure, and everything that is *about* the speech — the
+ * clock, the place, the listening, the doubt, the destructive act — lives in
+ * the margins and appears only for the line being touched. The rule the whole
+ * file obeys is that a mark is printed once, at the moment it changes: the
+ * place on a scene rule, the voice when the voice changes, never again under
+ * every line.
+ *
+ * The paper tokens (--page-paper, --page-ink, --page-line…) come from
+ * sessions.css, which also holds the daylight block that keeps this sheet
+ * readable at night. The app's own tokens are for the apparatus around it.
+ */
+
+.session-transcript-page {
+  width: min(100%, 64rem);
+  margin-inline: auto;
+  animation: arcane-reveal var(--motion-base) var(--ease-out) both;
+}
+
+/* ── The head ───────────────────────────────────────────────────────────── */
+
+.session-transcript-page__header {
+  max-width: 48rem;
+  margin: 0 auto var(--space-5);
+  text-align: center;
+}
+
+.session-transcript-page__header h1 {
+  margin: 0;
+}
+
+.session-transcript-page__session-title {
+  margin: var(--space-1) 0 0;
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: clamp(var(--fs-3), 2.5vw, var(--fs-4));
+  font-weight: 650;
+}
+
+/* The colophon: what this document is, in facts rather than in a subtitle that
+   repeats the title in longer words. */
+.tx-colophon {
+  margin: var(--space-2) 0 var(--space-4);
+  color: var(--text-muted);
+  font-size: var(--fs-1);
+  font-variant-numeric: tabular-nums;
+}
+
+.session-transcript-page__back {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 2.75rem;
+  padding: 0.55rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+  background: var(--surface);
+  font-weight: 700;
+  text-decoration: none;
+  box-shadow: var(--shadow-sm);
+}
+
+.session-transcript-page__back:hover {
+  border-color: var(--gold);
+  box-shadow: 0 0 1.25rem var(--glow);
+}
+
+/* ── The apparatus ──────────────────────────────────────────────────────── */
+
+/* Sticky, because on a three-hour session the navigation is the only thing
+   standing between the reader and 1067 lines of scrolling. It is app surface,
+   not paper: these are tools laid beside the document, not printed on it. */
+.tx-tools {
+  /* ponytail: the wrapped mobile header has no height token — 3.5rem is its
+     measured second row (the campaign switcher). If that row ever goes away on
+     a narrow screen the tools float that far below it instead of hiding under
+     it, which is the harmless side of the mistake. Publishing the real height
+     from AppShell would end the guess for every sticky thing in the app. */
+  --tx-top: calc(var(--app-header-h) + var(--space-2));
+
+  position: sticky;
+  top: var(--tx-top);
+  z-index: 3;
+  display: grid;
+  /* A grid track is max-content by default, so the one row that refuses to wrap
+     sets the width of every row above it: without this the search field and the
+     scene bar were dragged past the panel's own edge on a phone. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  backdrop-filter: blur(0.75rem);
+  box-shadow: var(--shadow-sm);
+}
+
+.tx-tools__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.tx-help {
+  color: var(--text-muted);
+  font-size: var(--fs-1);
+}
+
+.tx-help summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--spell);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 0.2rem;
+}
+
+.tx-help p {
+  max-width: 66ch;
+  margin: var(--space-2) 0 0;
+}
+
+.tx-find {
+  display: flex;
+  flex: 1 1 18rem;
+  max-width: 30rem;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 2.5rem;
+  padding-inline: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+  background: var(--bg);
+}
+
+.tx-find:focus-within {
+  border-color: var(--spell);
+  box-shadow: 0 0 0 3px var(--glow);
+}
+
+.tx-find__glyph {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.tx-find input {
+  min-width: 4rem;
+  flex: 1 1 auto;
+  padding: 0.5rem 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+}
+
+.tx-find input:focus-visible {
+  outline: none;
+}
+
+.tx-find__count {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--fs-0);
+  font-variant-numeric: tabular-nums;
+}
+
+.tx-find__steps {
+  display: flex;
+  flex: none;
+  gap: 0.15rem;
+}
+
+.tx-find__steps button {
+  display: grid;
+  width: 1.9rem;
+  height: 1.9rem;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-1);
+  background: none;
+  color: var(--text-muted);
+  place-items: center;
+}
+
+.tx-find__steps button:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+/* The voices, as filters. A chip is a filter in this world's grammar, so the
+   shape says what the control does before the label is read. */
+.tx-voices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.tx-voice {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2rem;
+  padding: 0.2rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: var(--fs-1);
+  font-weight: 600;
+}
+
+.tx-voice__count {
+  color: color-mix(in srgb, var(--text) 74%, transparent);
+  font-size: var(--fs-0);
+  font-variant-numeric: tabular-nums;
+}
+
+.tx-voice:hover {
+  border-color: var(--border-strong);
+}
+
+/* A silenced voice is still on the page, still countable, still one click from
+   coming back — so it recedes rather than disappearing. */
+.tx-voice.is-muted {
+  border-style: dashed;
+  background: none;
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+/* A chosen one of several, wherever this row asks that: the flagged-lines filter
+   and the cut the timeline is drawn on. Gold is the seal of selection here. */
+.tx-voice--doubt.is-on,
+.tx-cut .tx-voice.is-on {
+  border-color: var(--gold);
+  background: var(--gold-bright);
+  color: var(--text);
+}
+
+/* Which cut the timeline is drawn on. The same chip as everything else in this row:
+   the filter beside it is already an exclusive choice wearing this shape, and a
+   second grammar for the same kind of decision, twenty pixels away, would be a
+   distinction the reader has to learn for nothing. The group is a group for the
+   screen reader, not a box on the page. */
+.tx-cut {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 0.35rem;
+}
+
+/* ── The session bar ────────────────────────────────────────────────────── */
+
+/*
+ * Three hours drawn to scale: each scene as wide as it was long, the flagged
+ * moments where they actually fall, and the reading position walking across.
+ * It is index and ruler at once, which is why there is no second one.
+ */
+.tx-bar {
+  position: relative;
+  display: flex;
+  overflow: hidden;
+  height: 2.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+  background: var(--surface-2);
+}
+
+.tx-bar__scene {
+  position: relative;
+  overflow: hidden;
+  /* To scale, but never so narrow that the name it carries stops being one:
+     a thirteen-minute scene inside three hours is 7% of the bar. */
+  min-width: 4.5rem;
+  padding: 0 0.5rem;
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-radius: 0;
+  background: none;
+  color: var(--text);
+  font-size: var(--fs-0);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-align: left;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tx-bar__scene:last-of-type {
+  border-right: 0;
+}
+
+.tx-bar__scene > span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tx-bar__scene:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--spell) 10%, transparent);
+}
+
+.tx-bar__scene:disabled {
+  opacity: 0.4;
+}
+
+/* The scene being read is the one the page is inside, so it is filled, not
+   outlined: the bar reads as a progress through named chapters. */
+.tx-bar__scene.is-here {
+  background: color-mix(in srgb, var(--spell) 16%, transparent);
+}
+
+.tx-bar__here {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--spell);
+  box-shadow: 0 0 0.5rem var(--glow);
+  transition: left var(--motion-fast) linear;
+}
+
+/* Ten-minute gradations. An evening spent in one room gives the scene index a
+   single name, and then this is the only thing on the bar a reader can aim at. */
+.tx-bar__tick {
+  position: absolute;
+  top: 0;
+  width: 1px;
+  height: 0.4rem;
+  background: color-mix(in srgb, var(--text) 28%, transparent);
+  pointer-events: none;
+}
+
+.tx-bar__tick.is-hour {
+  height: 0.7rem;
+}
+
+/* The clock under the pointer: a ruler nobody can read is a decoration. */
+.tx-bar__aim {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  padding-left: 0.3rem;
+  border-left: 1px solid color-mix(in srgb, var(--text) 55%, transparent);
+  color: var(--text);
+  font-size: var(--fs-0);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+/* The doubt has its own colour in this world, and it is gold: a seal, not an
+   alarm. Nine of these on a bar of three hours is exactly the map a reader
+   needs to go and settle them. */
+.tx-bar__mark {
+  position: absolute;
+  bottom: 0;
+  width: 2px;
+  height: 0.45rem;
+  background: var(--gold);
+}
+
+/* The grey zone: the same mark, quieter. It asks to be listened to, not removed. */
+.tx-bar__mark--listen {
+  background: var(--text-muted);
+  opacity: 0.6;
+}
+
+/* ── The sheet ──────────────────────────────────────────────────────────── */
+
+.session-transcript-page__sheet {
+  /* Everything the apparatus prints on the paper — clock, scene length, the
+     margin's glyphs — is tinted from the ink, not greyed. `--page-muted` is the
+     diary's own secondary and measures 4.49:1 against the darker edge of this
+     paper, which is under the floor for twelve-pixel text. */
+  --page-mark: color-mix(in srgb, var(--page-ink) 74%, var(--page-paper-deep));
+
+  position: relative;
+  min-height: 24rem;
+  padding: clamp(1.25rem, 4vw, 3rem) clamp(0.9rem, 3vw, 2.5rem);
+  border: 1px solid var(--page-line);
+  border-radius: var(--radius-4);
+  background:
+    radial-gradient(circle at 50% 0, color-mix(in srgb, var(--page-paper) 24%, transparent), transparent 28rem),
+    linear-gradient(110deg, var(--page-paper-deep), var(--page-paper) 7%, var(--page-paper) 93%, var(--page-paper-deep));
+  color: var(--page-ink);
+  box-shadow: 0 1.5rem 3.5rem color-mix(in srgb, var(--page-ink) 16%, transparent);
+}
+
+.tx-doc {
+  /* The whole apparatus, centred on the measure it protects: a gutter for the
+     clock, the speech at reading width, a margin for the tools. */
+  --gutter: 3.4rem;
+  --measure: 34rem;
+  --margin: 7.5rem;
+
+  display: grid;
+  width: min(100%, calc(var(--gutter) + var(--measure) + var(--margin) + 2rem));
+  margin-inline: auto;
+}
+
+/* ── Scene rules ────────────────────────────────────────────────────────── */
+
+.tx-scene {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin: var(--space-6) 0 var(--space-3);
+  padding-bottom: 0.4rem;
+  border-bottom: 1px solid var(--page-line);
+  color: var(--page-ink);
+  font-size: var(--fs-2);
+  scroll-margin-top: 9rem;
+}
+
+.tx-run:first-child .tx-scene {
+  margin-top: 0;
+}
+
+.tx-scene__name {
+  font-family: var(--font-display);
+  font-weight: 650;
+  text-wrap: balance;
+}
+
+/* Where the scene happened, under what it is called. */
+.tx-scene__place {
+  color: var(--text-muted);
+  font-size: var(--fs-1);
+  font-weight: 600;
+}
+
+.tx-scene__span {
+  flex: none;
+  color: var(--page-mark);
+  font-family: var(--font-ui);
+  font-size: var(--fs-0);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* ── The line ───────────────────────────────────────────────────────────── */
+
+.tx-line {
+  display: grid;
+  margin: 0;
+  padding: 0.28rem 0;
+  column-gap: 1rem;
+  grid-template-columns: var(--gutter) minmax(0, var(--measure)) var(--margin);
+  scroll-margin-top: 9rem;
+}
+
+.tx-line__at {
+  grid-row: 1;
+  grid-column: 1;
+  align-self: baseline;
+  color: var(--page-mark);
+  font-family: var(--font-ui);
+  font-size: var(--fs-0);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* The voice, printed once, where a screenplay prints it: above the words and
+   in the operating face, so it never reads as part of what was said. */
+.tx-line__who {
+  grid-row: 1;
+  grid-column: 2;
+  margin-top: 0.55rem;
+  color: var(--page-ink);
+  font-family: var(--font-ui);
+  font-size: var(--fs-0);
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+}
+
+.tx-line__who + .tx-line__said {
+  grid-row: 2;
+}
+
+.tx-line__said {
+  grid-row: 1;
+  grid-column: 2;
+  font-family: var(--font-display);
+  font-size: 1.02rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.tx-line__said mark {
+  border-radius: var(--radius-1);
+  background: var(--gold-bright);
+  color: var(--page-ink);
+  box-shadow: 0 0 0 0.15rem var(--gold-bright);
+}
+
+.tx-line__doubt {
+  grid-column: 2;
+  margin-top: 0.15rem;
+  color: var(--page-mark);
+  font-family: var(--font-ui);
+  font-size: var(--fs-0);
+}
+
+/* The line the ear is on. A read line is not selected, it is being spoken —
+   so the mark is a lit gutter and a warmer ground, not a selection box. */
+.tx-line.is-speaking {
+  background: color-mix(in srgb, var(--page-spell) 9%, transparent);
+  box-shadow: -0.75rem 0 0 color-mix(in srgb, var(--page-spell) 9%, transparent);
+}
+
+.tx-line.is-speaking .tx-line__at {
+  color: var(--page-spell);
+  font-weight: 700;
+}
+
+/* The column is one tab stop, so the line holding it has to say so — and the
+   ring belongs around the words, not around the grid's full width. */
+.tx-line:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 0.15rem;
+  border-radius: var(--radius-1);
+}
+
+/* Every line one verdict will settle, lit while its button is hovered or focused:
+   a verdict is on the fragment, and a fragment can hold several phrases. */
+.tx-line.is-judged {
+  background: color-mix(in srgb, var(--page-spell) 6%, transparent);
+  box-shadow: -0.75rem 0 0 color-mix(in srgb, var(--page-spell) 6%, transparent);
+  outline: 1px dashed color-mix(in srgb, var(--page-spell) 45%, transparent);
+  outline-offset: 0.15rem;
+  border-radius: var(--radius-1);
+}
+
+.tx-line.is-found {
+  background: color-mix(in srgb, var(--gold-bright) 55%, transparent);
+  box-shadow: -0.75rem 0 0 color-mix(in srgb, var(--gold-bright) 55%, transparent);
+}
+
+/* The doubt, made visible.
+   A marked passage is not an error and must not read as one: the words are in
+   the transcript and may well be real. It is an invitation to listen, so the
+   line keeps its shape and gains a seal in the gutter — enough to find while
+   scrolling, not enough to shout. Drawn from the app's own icon set: a glyph
+   borrowed from the body face would have been the one mark on this page that
+   changes shape with the font stack. */
+.tx-line__seal {
+  display: block;
+  width: 0.85rem;
+  height: 0.85rem;
+  margin-top: 0.15rem;
+  margin-left: auto;
+  color: var(--gold);
+}
+
+/* Grey zone and settled lines share the doubt's slot under the clock, in muted ink:
+   gold on this page means «doubted», and neither of these is. */
+/* A line a rule threw away: the engine's words, in the muted ink of a draft — they
+   are evidence to be judged, not part of what was said at the table. */
+.tx-line--skipped .tx-line__said {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.tx-line__seal--listen,
+.tx-line__seal--verified {
+  color: var(--text-muted);
+}
+
+.tx-line__seal--verified {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.tx-line__seal--verified:hover,
+.tx-line__seal--verified:focus-visible {
+  color: var(--text);
+}
+
+.tx-line__seal--verified svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.tx-line--doubted .tx-line__said {
+  border-bottom: 1px dashed color-mix(in srgb, var(--gold) 60%, transparent);
+}
+
+/* ── The margin ─────────────────────────────────────────────────────────── */
+
+/*
+ * Empty until the line is touched. This is the whole argument of the page: the
+ * incumbent printed a player, a place and a delete button under all 1067 lines
+ * and spent 233,000 pixels doing it.
+ */
+/* Left-aligned inside the margin, so the apparatus hugs the text block it
+   belongs to rather than drifting to the page edge. */
+/* Two stacked groups, not one row: listening on top, deciding underneath, with
+   a gap wide enough that a slip does not cross it. Side by side, «play» sat
+   against «not a hallucination», and a misclick cleared a passage's badge
+   without anybody having heard it. */
+.tx-line__margin {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 0.55rem;
+  grid-row: 1 / span 3;
+  grid-column: 3;
+  padding-top: 0.1rem;
+  opacity: 0;
+  transition: opacity var(--motion-fast) var(--ease-out);
+}
+
+.tx-line:hover .tx-line__margin,
+.tx-line:focus-within .tx-line__margin,
+.tx-line.is-open .tx-line__margin,
+.tx-line.is-speaking .tx-line__margin {
+  opacity: 1;
+}
+
+.tx-act-group {
+  display: flex;
+  gap: 0.15rem;
+}
+
+.tx-line--doubted .tx-line__margin {
+  opacity: 1;
+}
+
+.tx-act {
+  display: grid;
+  width: 1.85rem;
+  height: 1.85rem;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-1);
+  background: none;
+  color: var(--page-mark);
+  place-items: center;
+}
+
+.tx-act:hover:not(:disabled) {
+  border-color: var(--page-line);
+  background: color-mix(in srgb, var(--page-ink) 5%, transparent);
+  color: var(--page-ink);
+}
+
+.tx-act:disabled {
+  opacity: 0.35;
+}
+
+.tx-act--keep:hover:not(:disabled) {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.tx-act--drop {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--page-line));
+  color: var(--danger);
+}
+
+.tx-act--drop:hover:not(:disabled) {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.tx-line.is-speaking .tx-act {
+  color: var(--page-spell);
+}
+
+/* What the ear is on, printed beside the controls rather than beside the line —
+   following a three-hour mix puts the reader far from the button they pressed. */
+/* Floats under the tools instead of growing them. As a row inside the sticky
+   panel it pushed the whole sheet down when a fragment started and pulled it back
+   up when it ended, so the next button moved under the reader's finger while they
+   were judging fragments in a hurry (17-10-2026). */
+.tx-playing {
+  /* Bottom right of the window, above the footer: under the tools it sat on the
+     scene headings' time at the right of the sheet (17-10-2026). */
+  position: fixed;
+  bottom: calc(var(--space-7) + env(safe-area-inset-bottom, 0px));
+  right: var(--space-4);
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  max-width: calc(100% - 2 * var(--space-3));
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: blur(0.75rem);
+  box-shadow: var(--shadow-sm);
+  color: var(--text-muted);
+  font-size: var(--fs-1);
+}
+
+/* Not a warning: the words are still in the transcript and still audible. It
+   is a change of source the listener has to be told about, because what plays
+   is the whole table and not the speaker they asked for. */
+.tx-playing__borrowed {
+  color: var(--text);
+}
+
+.tx-playing__where {
+  padding: 0.2rem 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: var(--fs-1);
+  font-variant-numeric: tabular-nums;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.tx-playing__stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 2rem;
+  padding: 0.2rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-raised);
+  font-size: var(--fs-1);
+}
+
+/* ── The purge ──────────────────────────────────────────────────────────── */
+
+/* Off the paper and after the document, because deleting every flagged
+   fragment at once is a decision about the archive, not a reading act. */
+/* The apparatus line over the flagged passages.
+   Its rule sits underneath, because it speaks for the document below it rather
+   than closing the one above — it used to live at the very end of the page,
+   where the reader who wanted it never got to it. No panel and no background:
+   on this page the margins are hairlines and small caps, never boxes. */
+.tx-purge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin: 0 0 var(--space-4);
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: var(--fs-1);
+}
+
+/* The same seal each flagged line carries in its own margin, so the set and its
+   members are marked by one glyph and one colour. */
+.tx-purge__seal {
+  flex: none;
+  width: 0.95rem;
+  height: 0.95rem;
+  color: var(--gold);
+}
+
+.tx-purge span {
+  flex: 1 1 20rem;
+  max-width: 66ch;
+}
+
+/* The grey zone's summary: the same banner, in the muted ink its lines carry. */
+.tx-purge--listen .tx-purge__seal {
+  color: var(--text-muted);
+}
+
+/* ── Narrow screens ─────────────────────────────────────────────────────── */
+
+/*
+ * A margin needs a page wide enough to have one. Below that the apparatus folds
+ * into the line: the clock goes inline before the voice, and the tools become a
+ * row that opens under the line the reader tapped — one at a time, because
+ * showing them on every line is the mistake this page was rebuilt to undo.
+ */
+@media (width < 48rem) {
+  .tx-doc {
+    --gutter: 0;
+    --measure: 100%;
+    --margin: 0;
+  }
+
+  .tx-line {
+    grid-template-columns: minmax(0, 1fr);
+    column-gap: 0;
+    padding: 0.35rem 0;
+  }
+
+  .tx-line__at {
+    grid-row: 1;
+    grid-column: 1;
+    margin-top: 0.5rem;
+    text-align: left;
+  }
+
+  .tx-line__who {
+    grid-row: 1;
+    grid-column: 1;
+    /* As wide as the name, not the cell: spanning it, the name lay over the seal at
+       the right end of the clock's row and took the tap meant for «undo». */
+    justify-self: start;
+    margin-top: 0.5rem;
+    margin-left: 3.2rem;
+  }
+
+  .tx-line__at + .tx-line__said,
+  .tx-line__who + .tx-line__said {
+    grid-row: 2;
+  }
+
+  .tx-line__said,
+  .tx-line__doubt {
+    grid-column: 1;
+  }
+
+  .tx-line__margin {
+    justify-content: flex-start;
+    grid-row: auto;
+    grid-column: 1;
+    height: 0;
+    padding-top: 0;
+    overflow: hidden;
+  }
+
+  /* Hover does not exist here; the tap does. */
+  .tx-line:hover .tx-line__margin,
+  .tx-line.is-speaking .tx-line__margin {
+    height: 0;
+    opacity: 0;
+  }
+
+  .tx-line.is-open .tx-line__margin,
+  .tx-line:focus-within .tx-line__margin {
+    height: auto;
+    padding-top: 0.35rem;
+    opacity: 1;
+  }
+
+  .tx-line.tx-line--doubted .tx-line__margin {
+    height: auto;
+    padding-top: 0.35rem;
+    opacity: 1;
+  }
+
+  .tx-act {
+    width: 2.75rem;
+    height: 2.75rem;
+    border-color: var(--page-line);
+  }
+
+  .tx-act--drop {
+    border-color: color-mix(in srgb, var(--danger) 45%, var(--page-line));
+  }
+
+  .tx-line--doubted .tx-line__at::after {
+    display: inline;
+    margin-left: 0.35rem;
+  }
+
+  .tx-tools {
+    --tx-top: calc(var(--app-header-h) + 3.5rem + var(--space-2));
+
+    gap: var(--space-2);
+    padding: var(--space-2);
+  }
+
+  /* Six voices plus three filters is four wrapped rows on a phone, and a
+     sticky block that tall eats the reading. One strip that scrolls, with the
+     next chip cut by the edge to say so. */
+  .tx-voices {
+    flex-wrap: nowrap;
+    margin-inline: calc(var(--space-2) * -1);
+    padding-inline: var(--space-2);
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--gold) transparent;
+  }
+
+  .tx-voices::-webkit-scrollbar {
+    height: 0.25rem;
+  }
+
+  .tx-voice {
+    flex: none;
+  }
+
+  /* Six scenes at their floor width are wider than a phone. The bar keeps the
+     floor — a name that fits is the whole point of it — and scrolls, with the
+     next scene cut by the edge to say that it does. */
+  .tx-bar {
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--gold) transparent;
+  }
+
+  .tx-bar::-webkit-scrollbar {
+    height: 0.25rem;
+  }
+
+  .tx-bar__scene {
+    font-size: var(--fs-0);
+  }
+
+  .tx-line,
+  .tx-scene {
+    scroll-margin-top: 13rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tx-bar__here {
+    transition: none;
+  }
+}
+
+/*
+ * The scrollbar is part of the navigation contract here.
+ *
+ * The shell hides scrollbars almost everywhere, and almost everywhere that is
+ * right. Not on a transcript: it is the one page whose content runs for
+ * thousands of lines, and the bar is the browser's own answer to «how far in am
+ * I, and can I throw myself to the middle in one drag». The session bar above
+ * indexes the evening; this indexes the document.
+ *
+ * Scoped with `:has()` rather than a class toggled from an effect, so the
+ * exception lives entirely in the stylesheet of the page it is for and cannot
+ * outlive a navigation. What scrolls here is the window — the shell puts no
+ * scroll container between the transcript and the viewport — so the bar has to
+ * be asked for on the root element.
+ */
+html:has(.session-transcript-page) {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+html:has(.session-transcript-page)::-webkit-scrollbar {
+  display: block;
+  width: 0.75rem;
+}
+
+html:has(.session-transcript-page)::-webkit-scrollbar-thumb {
+  border: 0.25rem solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--border);
+  background-clip: content-box;
+}
+
+html:has(.session-transcript-page)::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+  background-clip: content-box;
+}

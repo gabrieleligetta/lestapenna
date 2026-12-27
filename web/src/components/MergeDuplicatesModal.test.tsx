@@ -46,6 +46,7 @@ const MERGE_RESULT: MergeResult = {
         relations_repointed: 0,
         short_id_regenerated: false,
         manual_propagated: false,
+    media_moved: 0,
     },
 };
 

@@ -18,8 +18,30 @@
 }
 
 .status-hint {
-  font-size: 0.9rem;
+  font-size: var(--fs-1);
   color: var(--text-muted);
+}
+
+/* Compact, contextual feedback belongs beside the action that produced it.
+   Full-page loading, empty and error states keep the larger `.status` panel. */
+.inline-feedback {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  margin: var(--space-2) 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  background: color-mix(in srgb, var(--surface-2) 78%, transparent);
+  color: var(--text-muted);
+  font-size: var(--fs-1);
+}
+
+.inline-feedback--success {
+  border-color: color-mix(in srgb, var(--success) 38%, var(--border));
+  background: color-mix(in srgb, var(--success) 9%, var(--surface));
+  color: var(--success-text);
 }
 
 .visually-hidden {
@@ -62,8 +84,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2.65rem;
-  height: 2.65rem;
+  width: 2.75rem;
+  height: 2.75rem;
   padding: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius-3);
@@ -78,10 +100,11 @@
     box-shadow var(--motion-fast) ease;
 }
 
+/* No glow: a halo on every icon hover spent the one signal DESIGN.md keeps for
+   presence, choice and active state. */
 .icon-button:hover {
   color: var(--spell);
   border-color: color-mix(in srgb, var(--spell) 54%, var(--border));
-  box-shadow: 0 0 24px var(--glow);
   transform: translateY(-1px);
 }
 
@@ -97,6 +120,33 @@
 
 .state-view p {
   margin: 0;
+}
+
+.state-view > button {
+  margin-top: var(--space-2);
+}
+
+.not-found-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+
+.not-found-actions > * {
+  min-height: 2.75rem;
+  padding: 0.6rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.not-found-actions > *:hover {
+  border-color: var(--spell);
 }
 
 .state-view__icon {
@@ -156,7 +206,7 @@
   inset: -0.4rem;
   content: '';
   border: 1px solid color-mix(in srgb, var(--gold) 44%, transparent);
-  border-radius: 1.75rem;
+  border-radius: var(--radius-5);
   box-shadow:
     0 0 0 0.4rem color-mix(in srgb, var(--gold) 5%, transparent),
     0 0 38px var(--glow);
@@ -191,7 +241,7 @@
   padding: 0.75rem 1.35rem;
   border-radius: var(--radius-3);
   background: var(--discord);
-  color: #fff;
+  color: var(--on-discord);
   font-weight: 700;
   text-decoration: none;
   box-shadow: var(--shadow-sm);
@@ -274,7 +324,7 @@
   display: flex;
   align-items: center;
   gap: 0.75rem;
-  min-height: 4rem;
+  min-height: var(--app-header-h);
   padding: 0.65rem clamp(0.75rem, 2vw, 1.25rem);
   border-bottom: 1px solid var(--border);
   background: color-mix(in srgb, var(--bg) 86%, transparent);
@@ -285,6 +335,8 @@
 }
 
 .app-header .brand {
+  min-height: 2.75rem;
+  min-width: 2.75rem;
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
@@ -309,33 +361,149 @@
   margin-left: auto;
 }
 
-.app-header-actions select,
-.app-header-actions button,
-.campaign-switcher select {
+/* Direct children only: the account panel's own controls are styled as rows,
+   not as header buttons. */
+.app-header-actions > button {
   border: 1px solid var(--border);
   background: color-mix(in srgb, var(--surface) 92%, transparent);
   color: var(--text);
   border-radius: var(--radius-3);
-  min-height: 2.65rem;
+  min-height: 2.75rem;
+  min-width: 2.75rem;
   padding: 0.45rem 0.75rem;
   max-width: 10rem;
   box-shadow: var(--shadow-sm);
 }
 
-.campaign-switcher {
+/*
+ * Who is signed in, and the settings that belong to that person: theme,
+ * language, and the way out. One identity in the header instead of three
+ * controls competing with the bell.
+ */
+.account-menu {
+  position: relative;
+}
+
+.account-menu__trigger {
   display: flex;
-  gap: 0.5rem;
-  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 14rem;
+  min-height: 2.75rem;
+  min-width: 2.75rem;
+  padding: 0.25rem 0.55rem 0.25rem 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  color: var(--text);
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: border-color var(--motion-fast) ease;
 }
 
-.campaign-switcher select {
-  flex: 1 1 0;
-  min-width: 0;
-  max-width: min(14rem, 28vw);
+.account-menu__trigger:hover,
+.account-menu__trigger[aria-expanded='true'] {
+  border-color: color-mix(in srgb, var(--spell) 45%, var(--border));
 }
 
-.campaign-switcher-slot {
+.account-menu__trigger .monogram {
+  width: 2rem;
+  height: 2rem;
+  font-size: var(--fs-1);
+}
+
+.account-menu__name {
   min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 650;
+}
+
+.account-menu__chevron {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.account-menu__panel {
+  position: absolute;
+  top: calc(100% + var(--space-2));
+  right: 0;
+  z-index: 30;
+  width: 17rem;
+  max-width: calc(100vw - 2 * var(--space-4));
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+
+.account-menu__who {
+  margin: 0 0 var(--space-3);
+  font-family: var(--font-display);
+  font-size: var(--fs-3);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.account-menu__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 2.75rem;
+  color: var(--text-muted);
+  font-size: var(--fs-1);
+}
+
+.account-menu__row select {
+  max-width: 9.5rem;
+}
+
+.account-menu__choices {
+  display: flex;
+  gap: 0.25rem;
+}
+
+/* The chosen theme, marked by the gold that means «this is the one». */
+.account-menu__choices .icon-button[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--gold) 55%, var(--border));
+  background: color-mix(in srgb, var(--gold-bright) 45%, transparent);
+  color: var(--text);
+}
+
+.account-menu__logout {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 2.75rem;
+  margin-top: var(--space-2);
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.account-menu__logout:hover {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  color: var(--danger);
+}
+
+@media (max-width: 720px) {
+  /* The monogram alone: a name in the header is the first thing a phone
+     cannot afford. */
+  .account-menu__name,
+  .account-menu__chevron {
+    display: none;
+  }
+
+  .account-menu__trigger {
+    padding: 0.25rem;
+  }
 }
 
 .app-body {
@@ -356,12 +524,10 @@
 /* The support bar: the header's mirror image at the other end of the page.
    Same glass, same border, a third of the height — it has to be readable and
    forgettable at once, and a footer that competes with the chrome above it
-   would be neither. Sticky rather than fixed so it settles at the end of the
-   document instead of floating over its last line forever. */
+   would be neither. The shell is already a flex column, so its body pushes this
+   to the viewport edge on short pages and ordinary document flow keeps it after
+   the content on long ones. */
 .support-bar {
-  position: sticky;
-  bottom: 0;
-  z-index: 10;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -374,6 +540,13 @@
   border-top: 1px solid var(--border);
   background: color-mix(in srgb, var(--bg) 86%, transparent);
   backdrop-filter: blur(18px) saturate(135%);
+  /* Pinned to the viewport edge on pages taller than the screen, same as the
+     header at the other end — otherwise it scrolls away with the content it
+     was supposed to always be reachable from. .ai-job-dock's offset already
+     assumes this. */
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
 }
 
 .support-bar__tagline {
@@ -397,15 +570,6 @@
 .support-bar a:hover {
   color: var(--text);
   border-bottom-color: currentColor;
-}
-
-/* The channel is named but not open yet. Not a link, and it must not look like
-   one: a reader who clicks would land somewhere that asks for nothing. */
-.support-bar__pending {
-  cursor: default;
-  opacity: 0.6;
-  text-decoration: underline dotted;
-  text-underline-offset: 0.2em;
 }
 
 /* The two donation buttons.
@@ -482,6 +646,10 @@
 
 /* Sidebar: an off-canvas drawer until the viewport can afford a column. */
 .app-sidebar {
+  /* The panel's own look, named once: above `lg` it is worn by the sticky nav
+     inside rather than by the column, and two copies of a gradient would drift. */
+  --sidebar-skin:
+    linear-gradient(180deg, color-mix(in srgb, var(--surface) 97%, transparent), color-mix(in srgb, var(--surface-2) 91%, transparent));
   position: fixed;
   top: 0;
   bottom: 0;
@@ -491,8 +659,20 @@
   max-width: 85vw;
   padding: var(--space-4) var(--space-3);
   overflow-y: auto;
+  /* A fade where the list runs on below the fold — classic two-layer scroll
+     shadow (background-attachment: local vs scroll), not a scroll-driven
+     animation: that version (position: sticky pseudo-element on
+     animation-timeline: scroll()) measured unreliable in practice, showing no
+     fade at all while there was more list below the fold. The "cover" layer
+     scrolls with the content and only reaches the visible bottom edge once
+     scrolled all the way down, where it paints over the "shadow" layer
+     (pinned to the visible edge) with the same flat colour — so the last
+     entry is never veiled, and a short menu with nothing to scroll never
+     shows either layer at all, because neither one ever needs to move. */
   background:
-    linear-gradient(180deg, color-mix(in srgb, var(--surface) 97%, transparent), color-mix(in srgb, var(--surface-2) 91%, transparent));
+    linear-gradient(var(--surface-2), var(--surface-2)) bottom / 100% 2.5rem local no-repeat,
+    linear-gradient(transparent, var(--surface-2)) bottom / 100% 2.5rem scroll no-repeat,
+    var(--sidebar-skin);
   border-right: 1px solid var(--border);
   transform: translateX(-100%);
   transition: transform var(--motion-base) var(--ease-out);
@@ -511,17 +691,35 @@
   position: fixed;
   inset: 0;
   z-index: 19;
-  background: rgb(0 0 0 / 0.45);
+  background: color-mix(in srgb, var(--shadow-ink) 45%, transparent);
 }
 
 .sidebar-heading {
-  margin: 1.45rem 0 0.4rem;
+  margin: 1.05rem 0 0.35rem;
   padding: 0 0.6rem;
-  font-size: 0.68rem;
+  font-size: var(--fs-0);
   font-weight: 750;
   text-transform: uppercase;
   letter-spacing: 0.12em;
   color: var(--text-muted);
+}
+
+/* The menu entry the incident names, marked where the repair actually is. */
+.sidebar-alert {
+  flex: none;
+  display: inline-flex;
+  color: var(--danger);
+}
+
+/* Overview, sessions and the Bard: no heading, only the gap a heading would take. */
+.sidebar-list--lead {
+  margin-top: var(--space-3);
+}
+
+/* The campaign's settings, set apart from the story they configure. */
+.sidebar-manage {
+  margin-top: var(--space-4);
+  border-top: 1px solid var(--border);
 }
 
 .sidebar-list {
@@ -530,12 +728,151 @@
   padding: 0;
 }
 
+/*
+ * The scope seal: the campaign's card, the server under it, and the switcher
+ * that opens in place. It carries the deck's own palette as custom properties,
+ * so the card is printed in this server's metal on this campaign's ground.
+ */
+.scope-seal {
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+
+.scope-seal__current {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--motion-fast) ease,
+    background var(--motion-fast) ease;
+}
+
+.scope-seal__current:hover,
+.scope-seal__current[aria-expanded='true'] {
+  border-color: color-mix(in srgb, var(--gold) 55%, var(--border));
+  background: var(--surface);
+}
+
+/* A card, at the size of a thumbnail: the proportion of a real one, the
+   printing of this deck, and the frame that says it is printed. */
+.scope-seal__card {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2.4rem;
+  height: 3.8rem;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--tarot-edge) 70%, transparent);
+  border-radius: var(--radius-1);
+  background: linear-gradient(160deg, var(--tarot-cover), var(--tarot-cover-deep));
+  color: var(--tarot-edge);
+  box-shadow: inset 0 0 0.7rem color-mix(in srgb, var(--shadow-ink) 45%, transparent);
+}
+
+/* A deck's back is bounded by its own printed rule, not by a border round the
+   card: on the shelf there is nothing there, and one here read as a second box. */
+.scope-seal__card--back {
+  border-color: transparent;
+}
+
+.scope-seal__art {
+  width: 1.5rem;
+  height: 2rem;
+}
+
+.scope-seal__cover {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.scope-seal__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.scope-seal__name {
+  font-family: var(--font-display);
+  font-size: var(--fs-3);
+  font-weight: 600;
+  line-height: 1.18;
+  letter-spacing: -0.02em;
+  /* Two lines of a long campaign name, then the ellipsis: the header's select
+     used to cut «Ashes of Vaelor» mid-word at full width. */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.scope-seal__meta {
+  display: block;
+  margin-top: 0.15rem;
+  font-size: var(--fs-0);
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.scope-seal__chevron {
+  flex: none;
+  color: var(--text-muted);
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+.scope-seal__current[aria-expanded='true'] .scope-seal__chevron {
+  transform: rotate(180deg);
+}
+
+.scope-seal__panel .search-input {
+  margin-top: var(--space-3);
+}
+
+.scope-seal__up {
+  display: block;
+  text-decoration: none;
+}
+
+.scope-seal__up:hover {
+  color: var(--spell);
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+
+/* Each other server as its own deck back, at the size of the icon it stands in for. */
+.scope-seal__chip {
+  position: relative;
+  flex: none;
+  width: 1.15rem;
+  height: 1.5rem;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--tarot-edge) 70%, transparent);
+  border-radius: 0.2rem;
+  background: linear-gradient(160deg, var(--tarot-cover), var(--tarot-cover-deep));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scope-seal__chevron {
+    transition: none;
+  }
+}
+
 .sidebar-link {
   display: flex;
   align-items: center;
   gap: 0.6rem;
-  min-height: 2.55rem;
-  padding: 0.55rem 0.65rem;
+  min-height: 2.4rem;
+  padding: 0.45rem 0.65rem;
   border: 1px solid transparent;
   border-radius: var(--radius-3);
   text-decoration: none;
@@ -547,10 +884,13 @@
     transform var(--motion-fast) var(--ease-out);
 }
 
-.sidebar-link:hover {
-  background: color-mix(in srgb, var(--spell-soft) 62%, transparent);
-  color: var(--text);
-  transform: translateX(2px);
+/* Pointer only: on touch the wash stuck to the last link tapped. */
+@media (hover: hover) {
+  .sidebar-link:hover {
+    background: color-mix(in srgb, var(--spell-soft) 62%, transparent);
+    color: var(--text);
+    transform: translateX(2px);
+  }
 }
 
 .sidebar-link.active {
@@ -559,7 +899,12 @@
   border-color: color-mix(in srgb, var(--spell) 24%, var(--border));
   color: var(--text);
   font-weight: 700;
-  box-shadow: inset 2px 0 var(--spell), 0 6px 20px var(--glow);
+  /* The wash, border and inset ruler already say "current page" three ways;
+     a permanent diffuse glow on top of them was a fourth, always-on signal
+     the Earned Glow Rule reserves for a momentary choice or state change,
+     not a resting nav item — and the detector flags the hairline-ruler +
+     wide-blur combo as the generated-UI tell it usually is. */
+  box-shadow: inset 2px 0 var(--spell);
 }
 
 .sidebar-label {
@@ -573,18 +918,20 @@
   font-variant-numeric: tabular-nums;
 }
 
-.sidebar-mobile-actions {
-  margin-top: var(--space-5);
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--border);
-}
-
-.sidebar-mobile-actions .sidebar-link {
-  width: 100%;
+/* One step up, and only on a phone: the trail itself takes over at 640px. */
+.breadcrumbs__up {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 2.75rem;
+  margin-bottom: var(--space-3);
+  font-size: var(--fs-2);
+  color: var(--text-muted);
+  text-decoration: none;
 }
 
 .breadcrumbs ol {
-  display: flex;
+  display: none;
   flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem;
@@ -611,6 +958,16 @@
   opacity: 0.5;
 }
 
+@media (min-width: 640px) {
+  .breadcrumbs__up {
+    display: none;
+  }
+
+  .breadcrumbs ol {
+    display: flex;
+  }
+}
+
 .section-head {
   display: flex;
   align-items: baseline;
@@ -635,12 +992,12 @@
   justify-content: center;
   gap: var(--space-2);
   padding: 0.7rem 1rem;
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 700;
   text-decoration: none;
   border: 1px solid color-mix(in srgb, var(--spell) 70%, white);
   border-radius: var(--radius-3);
-  background: linear-gradient(135deg, var(--spell), color-mix(in srgb, var(--spell) 68%, #382366));
+  background: linear-gradient(135deg, var(--spell), color-mix(in srgb, var(--spell) 68%, var(--text)));
   box-shadow: 0 10px 28px var(--glow);
   transition:
     transform var(--motion-fast) var(--ease-out),
@@ -665,8 +1022,11 @@
   color: var(--text);
   border: 1px solid color-mix(in srgb, var(--spell) 22%, var(--border));
   border-radius: var(--radius-5);
+  /* No violet spotlight behind the sigil: a 19rem radial pinned at 80% 15% is
+     cut in half by the panel's own edge, and what is left reads as a lilac
+     semicircle sitting under the circle. The light on this hero comes from the
+     sigil, which is burning. */
   background:
-    radial-gradient(circle at 80% 15%, var(--glow), transparent 19rem),
     linear-gradient(135deg, color-mix(in srgb, var(--surface-raised) 96%, transparent), color-mix(in srgb, var(--surface-2) 88%, transparent));
   box-shadow: var(--shadow-arcane);
 }
@@ -682,24 +1042,6 @@
     linear-gradient(-30deg, transparent 48%, color-mix(in srgb, var(--spell) 12%, transparent) 49%, transparent 50%);
   background-size: 3.5rem 3.5rem;
   mask-image: linear-gradient(90deg, transparent, black);
-}
-
-.campaign-hero::after {
-  position: absolute;
-  z-index: -1;
-  top: -7rem;
-  right: -5rem;
-  width: 18rem;
-  height: 18rem;
-  border: 1px solid color-mix(in srgb, var(--spell) 18%, transparent);
-  border-radius: 50%;
-  box-shadow:
-    0 0 0 2.4rem color-mix(in srgb, var(--spell) 3%, transparent),
-    0 0 5rem var(--glow);
-  content: '';
-  opacity: 0.78;
-  animation: spell-breathe 5.5s ease-in-out infinite;
-  pointer-events: none;
 }
 
 .campaign-kicker {
@@ -725,7 +1067,9 @@
 }
 
 .campaign-context small {
-  color: var(--text-muted);
+  /* The hero's ground is tinted, and muted ink on it measured 4.0:1 — under the
+     floor for a label this size. */
+  color: color-mix(in srgb, var(--text) 88%, transparent);
   font-size: var(--fs-0);
   font-weight: 650;
   letter-spacing: 0.06em;
@@ -733,6 +1077,7 @@
 }
 
 .campaign-sigil {
+  position: relative;
   display: grid;
   width: clamp(6rem, 14vw, 9rem);
   aspect-ratio: 1;
@@ -740,7 +1085,7 @@
   justify-self: end;
   align-self: center;
   color: var(--gold);
-  font-size: 2rem;
+  font-size: var(--space-6);
   border: 1px solid color-mix(in srgb, var(--gold) 40%, transparent);
   border-radius: 50%;
   box-shadow:
@@ -749,11 +1094,254 @@
     0 0 42px var(--glow);
 }
 
-.campaign-sigil img {
+/* The light the circle gives off once the core takes: it flares as the sigil
+   closes and stays as a low aura, so the ring reads as lit rather than drawn. */
+.campaign-sigil::after {
+  content: '';
+  position: absolute;
+  inset: -14%;
+  border-radius: 50%;
+  background: radial-gradient(circle, color-mix(in srgb, var(--gold) 24%, transparent), transparent 62%);
+  opacity: 0;
+  pointer-events: none;
+  animation: sigil-flare 1.6s var(--ease-out) 1.05s both;
+}
+
+@keyframes sigil-flare {
+  from {
+    opacity: 0;
+    transform: scale(0.72);
+  }
+
+  35% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  to {
+    opacity: 0.3;
+    transform: scale(1);
+  }
+}
+
+/*
+ * The hearth's room. The embers are born on the drawn ring — a third of the
+ * way out from the centre of this box — and lift off it, so the canvas has to
+ * be wider than the circle or the fire would stop at a square edge.
+ */
+.campaign-sigil__embers {
+  position: absolute;
+  /* Sized, not inset: a `<canvas>` carries width and height attributes that act
+     as CSS, so four insets left it at its own 300×150 and the fire burned
+     beside the circle instead of on it. */
+  top: -25%;
+  left: -25%;
+  width: 150%;
+  height: 150%;
+  pointer-events: none;
+}
+
+.campaign-sigil__mark {
   width: 76%;
   height: 76%;
-  color: inherit;
-  animation: sigil-drift 14s linear infinite;
+  /* The core's bloom reaches past the drawing; clipping it to the viewBox is
+     what turned the kindling into a disc with a hard edge. */
+  overflow: visible;
+}
+
+.campaign-sigil__wheel,
+.campaign-sigil__slow,
+.campaign-sigil__counter {
+  transform-box: view-box;
+  transform-origin: 80px 80px;
+}
+
+/*
+ * The composed circle is one object and turns as one.
+ *
+ * Rings that keep sliding past each other never stop looking like parts: the
+ * differential belongs to the assembly, where it says «not yet», and ends the
+ * moment the drawing closes.
+ */
+.campaign-sigil__wheel {
+  animation: sigil-drift 72s linear 1.15s infinite;
+}
+
+/*
+ * The circle turns in pieces before it is a circle.
+ *
+ * Each group spins at its own rate and out of phase while its strokes are being
+ * inscribed, eases down, and locks at zero the moment the drawing closes — then
+ * the slow drift takes over, all three turning together. Two animations on one
+ * property: the second carries the delay and the later declaration wins once it
+ * starts, which is the chain.
+ */
+.campaign-sigil__slow {
+  animation: sigil-assemble-cw 1.15s var(--ease-out) both;
+}
+
+.campaign-sigil__counter {
+  animation: sigil-assemble-ccw 1.15s var(--ease-out) both;
+}
+
+@keyframes sigil-assemble-cw {
+  from {
+    transform: rotate(-520deg) scale(1.09);
+  }
+}
+
+@keyframes sigil-assemble-ccw {
+  from {
+    transform: rotate(610deg) scale(0.88);
+  }
+}
+
+@keyframes sigil-assemble-runes {
+  from {
+    transform: rotate(-760deg) scale(1.14);
+  }
+}
+
+/*
+ * Inscribed, one stroke after another. `pathLength="1"` makes every line the
+ * same length to the pen, so a single keyframe draws the ring, the stars and
+ * the ticks without measuring any of them.
+ */
+.campaign-sigil__stroke {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: sigil-inscribe var(--sigil-draw, 620ms) var(--ease-out) var(--sigil-delay, 0ms) both;
+}
+
+.campaign-sigil__star {
+  --sigil-delay: 180ms;
+  --sigil-draw: 720ms;
+}
+
+.campaign-sigil__star-inner {
+  --sigil-delay: 380ms;
+  --sigil-draw: 620ms;
+}
+
+.campaign-sigil__runes {
+  transform-box: view-box;
+  transform-origin: 80px 80px;
+  animation: sigil-assemble-runes 1.15s var(--ease-out) both;
+}
+
+/*
+ * Written round the circle in order, then left glinting.
+ *
+ * The second animation is why both are declared here: `animation` is one
+ * property, so a rule that adds the glint has to carry the inscription with it
+ * or lose it. Each mark takes its own turn to brighten, so the band shimmers
+ * round rather than pulsing as one lamp.
+ */
+.campaign-sigil__rune {
+  --sigil-delay: calc(420ms + var(--rune) * 34ms);
+  --sigil-draw: 220ms;
+  animation:
+    sigil-inscribe var(--sigil-draw) var(--ease-out) var(--sigil-delay) both,
+    sigil-rune-glint 4.2s ease-in-out calc(1.3s + var(--rune) * 230ms) infinite;
+}
+
+/* A light going round the band, one mark at a time, not twelve lamps dimming
+   together: each rune is dark until its turn and burns for a fifth of the cycle. */
+@keyframes sigil-rune-glint {
+  0%,
+  72%,
+  100% {
+    opacity: 0.42;
+    filter: none;
+  }
+
+  12% {
+    opacity: 1;
+    filter: drop-shadow(0 0 0.4rem var(--gold)) drop-shadow(0 0 0.1rem var(--gold-bright));
+  }
+
+  40% {
+    opacity: 0.75;
+    filter: drop-shadow(0 0 0.14rem var(--gold));
+  }
+}
+
+.campaign-sigil__dashes {
+  animation: sigil-appear 700ms var(--ease-out) 420ms both;
+}
+
+/* Last, and the only part that lights: the same gold the session bead takes
+   under the pointer, blooming once and then settling to an ember. */
+.campaign-sigil__core {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: sigil-kindle 900ms var(--ease-out) 1.02s both;
+}
+
+@keyframes sigil-inscribe {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes sigil-appear {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 0.8;
+  }
+}
+
+/*
+ * Reduced motion keeps the circle and its light, and drops the hand that drew
+ * them: nothing turns, nothing is traced, and the core is simply lit — the
+ * state the sequence was heading for.
+ */
+@media (prefers-reduced-motion: reduce) {
+  .campaign-sigil::after,
+  .campaign-sigil__wheel,
+  .campaign-sigil__slow,
+  .campaign-sigil__counter,
+  .campaign-sigil__runes,
+  .campaign-sigil__rune,
+  .campaign-sigil__stroke,
+  .campaign-sigil__dashes,
+  .campaign-sigil__core {
+    animation: none;
+  }
+
+  .campaign-sigil::after {
+    opacity: 0.3;
+  }
+
+  .campaign-sigil__stroke {
+    stroke-dashoffset: 0;
+  }
+
+  .campaign-sigil__core {
+    filter: drop-shadow(0 0 0.3rem color-mix(in srgb, var(--gold) 70%, transparent));
+  }
+}
+
+@keyframes sigil-kindle {
+  from {
+    opacity: 0;
+    transform: scale(0.2);
+  }
+
+  55% {
+    opacity: 1;
+    transform: scale(1.5);
+    filter: drop-shadow(0 0 0.75rem var(--gold));
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
+    filter: drop-shadow(0 0 0.3rem color-mix(in srgb, var(--gold) 70%, transparent));
+  }
 }
 
 .latest-chronicle {
@@ -779,7 +1367,9 @@
 
 .party-preview {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  /* Capped, not stretched: a table of one was one card a metre wide. */
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 21rem));
+  justify-content: start;
   gap: var(--space-3);
   margin: 0 0 var(--space-6);
   padding: 0;
@@ -818,24 +1408,110 @@
   color: var(--text-muted);
 }
 
+.overview-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin-bottom: var(--space-5);
+  padding: var(--space-4);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-4);
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+}
+
+.overview-empty p {
+  margin: 0;
+  color: var(--text-muted);
+}
+
 @media (min-width: 1024px) {
   .nav-toggle {
     display: none;
   }
 
+  /*
+   * Above `lg` the drawer becomes a column, and the column is a plain flex item
+   * again: it stretches to the row it is in, so its background runs the full
+   * height of the page without anything being told how tall that is.
+   *
+   * It used to be `position: sticky; height: calc(100svh - 3.5rem)` on the aside
+   * itself, and both halves of that were wrong. A sticky item of that height,
+   * *below* a 4rem header, made every page taller than the window by the
+   * difference plus the support bar — so a short page scrolled by forty-odd
+   * pixels with nothing to show for it. And it stuck 3.5rem from the top, over a
+   * header that ends at 4rem and below it in stacking order, which is what drew
+   * the nav across the header as soon as anyone scrolled.
+   *
+   * What sticks is the nav inside it, under the header rather than through it.
+   */
   .app-sidebar {
-    position: sticky;
-    top: 3.5rem;
-    align-self: flex-start;
-    height: calc(100svh - 3.5rem);
+    position: static;
+    height: auto;
+    padding: 0;
+    overflow: visible;
     transform: none;
     transition: none;
     flex: none;
+    /* Bare. The column stretches the whole page, so a background here scrolls
+       up behind the header — which is 86% opaque glass, and showed the panel
+       and swallowed the logo the moment anyone scrolled. The skin belongs to
+       the part that stays between the two bars. */
+    background: none;
+    border-right: 0;
+    box-shadow: none;
+  }
+
+  .app-sidebar > nav {
+    position: sticky;
+    top: var(--app-header-h);
+    /*
+     * The column keeps its own scroll, and says so.
+     *
+     * A menu taller than the window inside a scroller nobody can see is a menu
+     * whose last entries do not exist: the wheel moves the page unless the
+     * pointer happens to be over the sidebar, and on macOS the bar only appears
+     * once you are already scrolling. So the track is always there, and the
+     * scroll stops at the ends instead of handing the rest to the page.
+     */
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--text-muted) 55%, transparent) transparent;
+    scrollbar-gutter: stable;
+    overscroll-behavior: contain;
+    /* The window, less the two bars it sits between: a definite height, so the
+       panel always fills exactly the visible column and never more. Taller than
+       this and the nav alone would make the page taller than the window, which
+       is the forty-five pixels of scroll nobody could account for. */
+    height: calc(100svh - var(--app-header-h) - var(--support-bar-h));
+    padding: var(--space-4) var(--space-3);
+    overflow-y: auto;
+    /* Same two-layer scroll shadow as the mobile drawer — see the comment on
+       .app-sidebar's own background, which this column scrolls instead of it. */
+    background:
+      linear-gradient(var(--surface-2), var(--surface-2)) bottom / 100% 2.5rem local no-repeat,
+      linear-gradient(transparent, var(--surface-2)) bottom / 100% 2.5rem scroll no-repeat,
+      var(--sidebar-skin);
+    border-right: 1px solid var(--border);
+    box-shadow: var(--shadow-md);
+  }
+
+  .app-sidebar > nav::-webkit-scrollbar {
+    width: 0.45rem;
+  }
+
+  .app-sidebar > nav::-webkit-scrollbar-thumb {
+    border-radius: var(--radius-pill);
+    background: color-mix(in srgb, var(--text-muted) 45%, transparent);
+  }
+
+  .app-sidebar > nav:hover::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--text-muted) 70%, transparent);
   }
 
   .scrim {
     display: none;
   }
+
 
   .app-main {
     max-width: 82rem;
@@ -863,54 +1539,20 @@
     height: 1.9rem;
   }
 
-  .app-header-actions select {
-    width: 3.6rem;
-    padding-inline: 0.4rem;
-  }
-
-  .app-header-actions > button:not(.icon-button) {
-    display: none;
-  }
-
-  .campaign-switcher select {
-    max-width: min(9rem, 28vw);
-  }
-
   .campaign-sigil {
+    /* Inside the panel, not hung over its corner: the circle used to be cropped
+       to a quarter and dimmed to 0.42, which was fine for a static ornament and
+       is not for one that is burning. */
     position: absolute;
-    right: -1.5rem;
-    top: -1.5rem;
-    opacity: 0.42;
+    right: 0.75rem;
+    top: 0.75rem;
+    width: 5.5rem;
+    opacity: 0.88;
   }
 
   .latest-chronicle {
     align-items: stretch;
     flex-direction: column;
-  }
-}
-
-@media (max-width: 900px) {
-  .app-header {
-    flex-wrap: wrap;
-  }
-
-  .campaign-switcher-slot {
-    order: 3;
-    flex: 1 0 100%;
-  }
-
-  .campaign-switcher-slot:empty {
-    display: none;
-  }
-
-  .campaign-switcher {
-    width: 100%;
-  }
-
-  .campaign-switcher select {
-    flex: 1 1 0;
-    width: 0;
-    max-width: none;
   }
 }
 
@@ -923,66 +1565,17 @@
 
 .back-link {
   display: inline-block;
-  margin-bottom: 1rem;
-  text-decoration: none;
-  color: var(--text-muted);
+  margin-bottom: var(--space-4);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  color: var(--spell);
 }
 
-.card-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: var(--space-3);
-}
-
-.card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 4.5rem;
-  padding: var(--space-4) var(--space-5);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-4);
-  background:
-    linear-gradient(135deg, color-mix(in srgb, var(--surface-raised) 96%, transparent), color-mix(in srgb, var(--surface) 90%, transparent));
-  text-decoration: none;
-  color: var(--text);
-  box-shadow: var(--shadow-sm);
-  transition:
-    border-color var(--motion-fast) ease,
-    box-shadow var(--motion-fast) ease,
-    transform var(--motion-fast) var(--ease-out);
-}
-
-.card:hover {
-  border-color: color-mix(in srgb, var(--spell) 38%, var(--border));
-  box-shadow: var(--shadow-md);
-  transform: translateY(-2px);
-}
-
+/* The flat card and the grid it sat in went with the servers page, which is a
+   table of decks now; only the title survives, on the party and detail lists
+   that still use it. */
 .card-title {
   font-weight: 700;
-}
-
-.guild-card-list {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
-}
-
-.guild-card-list .card {
-  justify-content: flex-start;
-}
-
-.guild-monogram {
-  width: 3rem;
-  height: 3rem;
-}
-
-.guild-card-title {
-  flex: 1;
-  min-width: 0;
-  font-family: var(--font-display);
-  font-size: 1.2rem;
 }
 
 .badge {
@@ -1012,7 +1605,7 @@
 
 .badge-accent {
   background: var(--gold-bright);
-  color: #2b1d08;
+  color: var(--paper-ink);
   border-color: color-mix(in srgb, var(--gold) 40%, transparent);
 }
 
@@ -1124,19 +1717,29 @@
    which is why the tier name is always beside it. */
 .reputation {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-3);
 }
 
+/* `dd` right-aligns every field value in the mobile card (`.data-card-fields
+   dd { text-align: right }`); scoped here rather than on `.reputation` itself
+   so the desktop table — where the meter sits in a left-aligned `td` — and the
+   detail page — where it is not inside a field row at all — are untouched. */
+.data-card-fields dd .reputation {
+  justify-content: flex-end;
+}
+
 .reputation-track {
   display: flex;
+  flex: none;
   gap: 2px;
 }
 
 .reputation-step {
   width: 1.1rem;
   height: 0.5rem;
-  border-radius: 2px;
+  border-radius: var(--radius-1);
   opacity: 0.3;
 }
 
@@ -1156,6 +1759,13 @@
 
 .reputation-label {
   font-size: var(--fs-1);
+  /* `.data-card-fields dd` sets `overflow-wrap: anywhere` so a long value never
+     forces the card wider; inherited here it split "Amichevole" one letter per
+     line the moment the track left no room on the first one. Wrapping the row
+     itself (above) is the real fix — this just keeps the label word-safe if it
+     is ever squeezed again. */
+  overflow-wrap: normal;
+  white-space: nowrap;
 }
 
 .list-controls {
@@ -1194,7 +1804,7 @@
   background: var(--surface);
   color: var(--text);
   min-width: 14rem;
-  min-height: 2.65rem;
+  min-height: 2.75rem;
   padding-left: 2.35rem;
   transition:
     border-color var(--motion-fast) ease,
@@ -1270,12 +1880,31 @@
 }
 
 .filter-select select {
-  min-height: 2.65rem;
+  min-height: 2.75rem;
+  min-width: 2.75rem;
   padding: var(--space-2) 2.2rem var(--space-2) var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius-2);
   background: var(--surface);
   color: var(--text);
+}
+
+/* Depleted inventory: hidden behind the filter, and unmistakable once shown. */
+.filter-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  align-self: end;
+  min-height: 2.75rem;
+  min-width: 2.75rem;
+  color: var(--text-muted);
+  font-size: var(--fs-0);
+  font-weight: 650;
+}
+
+.entity-name-cell--depleted .entity-name-cell__copy > span:first-child {
+  color: var(--danger);
+  text-decoration: line-through;
 }
 
 .chip {
@@ -1295,7 +1924,7 @@
 .chip.is-active {
   background: var(--gold-bright);
   border-color: color-mix(in srgb, var(--gold) 52%, var(--border));
-  color: #2b1d08;
+  color: var(--paper-ink);
   font-weight: 600;
 }
 
@@ -1345,7 +1974,14 @@
   gap: var(--space-3);
 }
 
+/* The whole card opens the sheet, not just the name.
+   A stretched link and not a `<Link>` wrapped round the card: the thumbnail is
+   a zoom button, and a button inside a link is invalid markup that would also
+   steal the click. The overlay is generated by the title's own `::after`, so
+   what the keyboard and a screen reader see is still one ordinary link — and
+   the zoom button sits above it. */
 .member-card {
+  position: relative;
   display: flex;
   gap: var(--space-3);
   align-items: flex-start;
@@ -1377,7 +2013,9 @@
   place-items: center;
   font-weight: 700;
   font-size: var(--fs-1);
-  color: var(--gold);
+  /* Gold over its own tint is 4.47:1 at this weight: a hair under, and these are
+     two letters standing in for a person's face. */
+  color: color-mix(in srgb, var(--gold) 72%, var(--text));
   background:
     radial-gradient(circle at 35% 25%, color-mix(in srgb, var(--gold-bright) 58%, transparent), transparent 58%),
     var(--surface-2);
@@ -1401,37 +2039,93 @@
   text-decoration: none;
 }
 
+.member-head .card-title::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  content: '';
+}
+
+.member-card .entity-thumbnail--zoomable {
+  position: relative;
+  z-index: 1;
+}
+
 @media (min-width: 640px) {
   .member-list {
     grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
   }
 }
 
-.overview-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
-  gap: var(--space-3);
-  margin-bottom: var(--space-6);
-}
-
-.overview-grid > div {
-  padding: var(--space-4);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-3);
-  background: color-mix(in srgb, var(--surface) 80%, transparent);
-  box-shadow: var(--shadow-sm);
-}
-
-.overview-grid .label,
 .count-grid .label {
   display: block;
-  font-size: 0.8rem;
+  font-size: var(--fs-1);
   color: var(--text-muted);
 }
 
 .plain-list {
   margin: 0 0 1.5rem;
   padding-left: 1.25rem;
+}
+
+/* Name on the left, affiliation on the right. It used to be a bulleted list with
+   the raw enum trailing the name in grey. */
+.faction-members {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.faction-members li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+}
+
+/* The name, link or not: the badge is pushed to the far edge either way. */
+.faction-members li > :first-child {
+  margin-right: auto;
+}
+
+/* Members and places: the action sits in the heading row, where the list it
+   adds to is named, rather than under the last entry. */
+.faction-members-section + .faction-members-section {
+  margin-top: var(--space-6);
+}
+
+.faction-members-section__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.faction-members-section__head h2 {
+  margin: 0;
+}
+
+.faction-members-section__head button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.faction-members-section__head button .icon {
+  width: 1rem;
+  height: 1rem;
+}
+
+.faction-members .row-actions {
+  align-self: center;
 }
 
 /* Two columns on a phone: auto-fit at 6rem produces four cramped columns at
@@ -1447,15 +2141,18 @@
   display: block;
   margin-bottom: var(--space-1);
   font-family: var(--font-display);
-  font-size: 1.8rem;
+  /* The counters are the campaign's map, not its headline: the story above them
+     is what the page is for, and eight numbers set at display size argued with
+     it. */
+  font-size: var(--fs-4);
   font-weight: 650;
 }
 
 .stat-tile {
   position: relative;
   display: block;
-  min-height: 5.25rem;
-  padding: var(--space-4);
+  min-height: 4.4rem;
+  padding: var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius-4);
   background: var(--surface);
@@ -1475,8 +2172,7 @@
   width: 1.25rem;
   height: 1.25rem;
   color: var(--spell);
-  opacity: 0.72;
-  filter: drop-shadow(0 0 0.55rem var(--glow));
+  opacity: 0.62;
 }
 
 .stat-tile:hover {
@@ -1528,7 +2224,6 @@
   min-width: 0;
 }
 
-.entity-name-cell__icon,
 .entity-thumbnail {
   --entity-focal-x: 50%;
   --entity-focal-y: 50%;
@@ -1560,7 +2255,6 @@
   object-position: var(--entity-focal-x) var(--entity-focal-y);
 }
 
-.entity-name-cell__icon .icon,
 .entity-thumbnail > .icon {
   width: 1rem;
   height: 1rem;
@@ -1597,6 +2291,34 @@
   padding: 0;
   display: grid;
   gap: var(--space-3);
+}
+
+.data-card-sort {
+  display: flex;
+  align-items: end;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-3);
+}
+
+.data-card-sort label {
+  display: grid;
+  gap: var(--space-1);
+  flex: 1;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-0);
+}
+
+.data-card-sort select,
+.data-card-sort button {
+  min-height: 2.75rem;
+}
+
+.data-card-sort button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  white-space: nowrap;
 }
 
 .data-card {
@@ -1646,7 +2368,7 @@
 
 .pagination-range {
   color: var(--text-muted);
-  font-size: 0.9rem;
+  font-size: var(--fs-1);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1655,7 +2377,8 @@
   background: var(--surface);
   color: var(--text);
   border-radius: var(--radius-3);
-  min-height: 2.65rem;
+  min-height: 2.75rem;
+  min-width: 2.75rem;
   padding: 0.45rem 0.95rem;
   box-shadow: var(--shadow-sm);
 }
@@ -1773,7 +2496,12 @@
   align-items: start;
 }
 
-.detail-split > :last-child {
+/* The shared panel surface every entity sheet's history/aside box uses. Most
+   of them get it for free by being the last child of .detail-split; Artifact
+   (article.artifact-detail, no .detail-split wrapper) opts in explicitly via
+   the class instead of keeping its own copy of these five properties. */
+.detail-split > :last-child,
+.detail-panel-surface {
   padding: var(--space-5);
   border: 1px solid var(--border);
   border-radius: var(--radius-4);
@@ -1867,6 +2595,56 @@
   cursor: zoom-in;
 }
 
+/*
+ * A picture that opens full screen when clicked.
+ *
+ * Deliberately a button with none of a button's clothes: the picture is the
+ * control, and a frame, a background or a shadow around it would say otherwise.
+ * The cursor is the whole affordance, as it is everywhere else in the app that
+ * a picture enlarges.
+ */
+.zoomable-image {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  box-shadow: none;
+  cursor: zoom-in;
+}
+
+.zoomable-image:hover {
+  border: 0;
+  background: none;
+  box-shadow: none;
+  transform: none;
+}
+
+.zoomable-image:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.zoomable-image img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: inherit;
+}
+
+.ai-badge {
+  position: absolute;
+  right: 0.25rem;
+  bottom: 0.25rem;
+  padding: 0 0.3rem;
+  border-radius: var(--radius-4);
+  background: color-mix(in srgb, var(--bg) 80%, transparent);
+  color: var(--text);
+  font-size: 0.7rem;
+  pointer-events: none;
+}
+
 .entity-media__zoom {
   display: block;
   width: 100%;
@@ -1886,7 +2664,7 @@
   align-items: center;
   justify-content: center;
   padding: var(--space-4);
-  background: rgb(0 0 0 / 0.82);
+  background: color-mix(in srgb, var(--shadow-ink) 82%, transparent);
   cursor: zoom-out;
 }
 
@@ -1987,13 +2765,22 @@
 
 .entity-profile__form {
   display: grid;
-  gap: var(--space-3);
+  gap: var(--space-5);
 }
 
-.entity-profile__form textarea {
-  min-height: 4.5rem;
-  resize: vertical;
-  font: inherit;
+.entity-profile__group {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.entity-profile__group legend {
+  margin-bottom: var(--space-3);
+  padding: 0;
+  font-family: var(--font-display);
+  font-size: var(--fs-3);
+  font-weight: 600;
 }
 
 .entity-profile__actions {
@@ -2023,16 +2810,33 @@
   font-style: italic;
 }
 
-/* The dossier form: two columns where there is room, one where there is not. */
+/* Every field owns its column, including its label, control and provenance. */
 .entity-profile__fields {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
-  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  align-items: start;
+  gap: var(--space-4) var(--space-5);
 }
 
-.entity-profile__fields label small {
-  display: block;
+.entity-profile__field {
+  gap: var(--space-2);
+}
+
+.entity-profile__field input,
+.entity-profile__field textarea {
+  min-height: 2.75rem;
+}
+
+.entity-profile__field textarea {
+  min-height: 4.5rem;
+}
+
+.entity-profile__field small {
+  display: grid;
+  gap: var(--space-1);
   color: var(--text-muted);
+  font-size: var(--fs-0);
+  line-height: 1.5;
 }
 
 /* The gallery of an entity's pictures. */
@@ -2082,9 +2886,9 @@
  * made this ugly — a scope name like "Direzione artistica" then wrapped one
  * word per line beside a squeezed thumbnail.
  *
- * Ticking a card promotes it to a full row, because what it opens (tags,
- * instruction, priority) needs a width a thumbnail-sized tile cannot give,
- * and a tall card in a wrapped row leaves holes around it.
+ * Selection stays compact. The contract below edits one selected reference at
+ * a time, so choosing several pictures never turns the picker into a stack of
+ * repeated forms.
  */
 .entity-image-generator__reference-list {
   display: grid;
@@ -2096,6 +2900,7 @@
 }
 
 .entity-image-generator__reference-list > li {
+  position: relative;
   display: grid;
   align-content: start;
   overflow: hidden;
@@ -2106,7 +2911,6 @@
 }
 
 .entity-image-generator__reference-list > li.is-selected {
-  grid-column: 1 / -1;
   border-color: color-mix(in srgb, var(--spell) 52%, var(--border));
   box-shadow:
     0 0 0 1px color-mix(in srgb, var(--spell) 30%, transparent),
@@ -2164,20 +2968,51 @@
   line-height: 1.35;
 }
 
-/* Selected: the thumbnail keeps its frame on the left, the name gets the rest. */
-.entity-image-generator__reference-list > li.is-selected .entity-image-generator__reference-summary {
-  grid-template-columns: 5.5rem minmax(0, 1fr);
+/*
+ * Looking at a reference, as opposed to choosing it.
+ *
+ * The card is the control that ticks a picture, so the picture cannot also be
+ * the control that enlarges it — a button inside a button is invalid markup and
+ * the click already means «send this one with the request». A small control in
+ * the corner, over the picture, keeps both meanings available.
+ */
+.entity-image-generator__reference-list .entity-image-generator__reference-zoom {
+  position: absolute;
+  top: var(--space-1);
+  left: var(--space-1);
+  z-index: 1;
+  display: inline-flex;
   align-items: center;
-  padding-right: 2.75rem;
-  text-align: left;
+  justify-content: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: var(--radius-2);
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
+  color: var(--text);
+  box-shadow: none;
+  backdrop-filter: blur(2px);
+  cursor: zoom-in;
+}
+
+.entity-image-generator__reference-list .entity-image-generator__reference-zoom:hover {
+  border-color: var(--spell);
+  background: var(--surface);
+  transform: none;
+}
+
+.entity-image-generator__reference-list .entity-image-generator__reference-zoom .icon {
+  width: 0.9rem;
+  height: 0.9rem;
+}
+
+.entity-image-generator__reference-list > li.is-selected .entity-image-generator__reference-summary {
   background: color-mix(in srgb, var(--spell-soft) 42%, transparent);
 }
 
 .entity-image-generator__reference-list > li.is-selected .card-meta {
-  -webkit-line-clamp: 3;
-  min-height: 0;
-  padding: var(--space-2) var(--space-3);
-  font-size: var(--fs-1);
+  color: var(--spell);
 }
 
 .entity-image-generator__reference-selected {
@@ -2195,22 +3030,11 @@
   box-shadow: var(--shadow-sm);
 }
 
-.entity-image-generator__reference-list > li.is-selected .entity-image-generator__reference-selected {
-  top: 50%;
-  transform: translateY(-50%);
-}
-
 .entity-image-generator__reference-selected .icon {
   width: 0.8rem;
   height: 0.8rem;
 }
 
-.entity-image-generator__reference-contract {
-  padding: var(--space-3);
-  border-top: 1px solid var(--border);
-}
-
-.entity-image-generator__reference-contract,
 .reference-metadata,
 .reference-images__editor,
 .entity-media-manager__reference-editor {
@@ -2333,7 +3157,7 @@
 .reference-metadata__add-tag select {
   width: auto;
   min-width: 9.5rem;
-  min-height: 2rem;
+  min-height: 2.75rem;
   padding-block: 0.25rem;
   color: var(--spell);
   font-size: var(--fs-0);
@@ -2395,27 +3219,19 @@
   transform: translateX(1rem);
 }
 
-.entity-image-generator__priority {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.entity-image-generator__manifest ol {
-  display: grid;
-  gap: var(--space-2);
-}
-
-.entity-image-generator__manifest li {
-  display: grid;
-  gap: 2px;
-}
-
-/* Stepping through an entity's pictures, full screen. */
+/*
+ * Stepping through an entity's pictures, full screen.
+ *
+ * Centred with the standalone `translate` property, not with `transform`.
+ * `.icon-button:hover` lifts every icon button by a pixel with a `transform`,
+ * and a transform replaces a transform: half the button's own height of centring
+ * went with it, so hovering an arrow dropped it twenty pixels down the picture.
+ * The two properties compose instead of overwriting one another.
+ */
 .image-lightbox__step {
   position: absolute;
   top: 50%;
-  transform: translateY(-50%);
+  translate: 0 -50%;
   z-index: 1;
 }
 
@@ -2447,12 +3263,33 @@
 
 /* Reads as the "and one more" slot at the end of the picker, so it wants the
    same card language as the tiles above it — dashed, because nothing is held. */
+/*
+ * A `<label>` is inline until something says otherwise, and nothing did.
+ *
+ * So this box was shrink-to-fit around a native file input, which has an
+ * intrinsic width of its own and refuses to shrink: inside the look editor's
+ * dialog at phone width it measured 346px in a 324px column — the one thing on
+ * the page able to scroll the document sideways — and its caption sat on top of
+ * its own dashed border. Both are the same missing line.
+ */
 .entity-image-generator__one-time {
+  display: grid;
+  gap: var(--space-2);
   margin-top: var(--space-3);
   padding: var(--space-3);
   border: 1px dashed var(--border);
   border-radius: var(--radius-3);
   background: color-mix(in srgb, var(--surface-2) 40%, transparent);
+}
+
+/*
+ * The native control still brings its own intrinsic width into that grid, and a
+ * grid item's automatic minimum is its min-content size — which outranks
+ * `max-width` and is why the cap alone left it 333px wide in a 300px column.
+ */
+.entity-image-generator__one-time input[type="file"] {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .entity-image-generator__one-time > span {
@@ -2522,11 +3359,10 @@
   margin-top: var(--space-4);
 }
 
-.reference-images__choose {
-  display: grid;
-  justify-items: start;
-  gap: var(--space-1);
-  font-weight: 600;
+
+/* A grid item stretches: the pill chooser keeps its own width. */
+.reference-images__add > .reference-images__choose {
+  justify-self: start;
 }
 
 .reference-images__draft {
@@ -2626,14 +3462,55 @@
   border-top: 1px solid var(--border);
 }
 
+.entity-media-manager__tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.entity-media-manager .entity-media-manager__tool {
+  min-height: 2.75rem;
+  padding: var(--space-2) var(--space-3);
+  border-color: transparent;
+  border-radius: var(--radius-2) var(--radius-2) 0 0;
+  background: transparent;
+  color: var(--text-muted);
+  box-shadow: none;
+}
+
+.entity-media-manager .entity-media-manager__tool:hover:not(:disabled) {
+  color: var(--text);
+  border-color: transparent;
+  background: color-mix(in srgb, var(--spell-soft) 34%, transparent);
+}
+
+.entity-media-manager .entity-media-manager__tool[aria-pressed='true'] {
+  color: var(--spell);
+  border-color: transparent transparent var(--spell);
+  background: color-mix(in srgb, var(--spell-soft) 48%, transparent);
+}
+
+.entity-media-manager__panel {
+  display: grid;
+  gap: var(--space-5);
+  min-width: 0;
+  padding-top: var(--space-2);
+}
+
+.entity-media-manager__panel > .entity-looks {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
 /* --- Generating an entity's picture with the AI --- */
 
 .entity-image-generator {
   display: grid;
-  gap: var(--space-2);
+  gap: var(--space-3);
   min-width: 0;
-  padding-top: var(--space-3);
-  border-top: 1px dashed var(--border);
 }
 
 .entity-image-generator h3 {
@@ -2650,6 +3527,105 @@
   margin: 0;
   padding: 0;
   border: 0;
+}
+
+.entity-image-generator__modes > legend {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: var(--space-1);
+  margin-bottom: var(--space-1);
+  color: var(--text);
+  font-weight: 650;
+}
+
+.entity-image-generator__modes > legend small {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.entity-media-manager .entity-image-generator__modes > label {
+  min-height: 4.75rem;
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.entity-media-manager .entity-image-generator__modes > label:has(input:checked) {
+  border-color: color-mix(in srgb, var(--spell) 58%, var(--border));
+  background: color-mix(in srgb, var(--spell-soft) 44%, var(--surface));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--spell) 18%, transparent);
+}
+
+.entity-media-manager .entity-image-generator__modes > label:has(input:focus-visible) {
+  outline: 2px solid var(--spell);
+  outline-offset: 2px;
+}
+
+.entity-media-manager .entity-image-generator__modes > label:has(input:disabled) {
+  cursor: wait;
+}
+
+.entity-image-generator__modes input[type='radio'] {
+  appearance: none;
+  display: grid;
+  flex: none;
+  width: 1.1rem;
+  height: 1.1rem;
+  margin: 0.15rem 0 0;
+  place-content: center;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--surface);
+}
+
+.entity-image-generator__modes input[type='radio']::before {
+  width: 0.55rem;
+  height: 0.55rem;
+  content: '';
+  border-radius: 50%;
+  background: var(--spell);
+  box-shadow: 0 0 0.5rem var(--glow);
+  transform: scale(0);
+}
+
+.entity-image-generator__modes input[type='radio']:checked {
+  border-color: var(--spell);
+}
+
+.entity-image-generator__modes input[type='radio']:checked::before {
+  transform: scale(1);
+}
+
+.entity-image-generator__modes input[type='radio']:disabled {
+  background: var(--surface-2);
+}
+
+.entity-image-generator__advanced {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  background: color-mix(in srgb, var(--surface-2) 42%, transparent);
+  box-shadow: none;
+}
+
+.entity-media-manager .entity-image-generator__advanced > summary {
+  justify-content: space-between;
+  min-height: 2.75rem;
+  padding: var(--space-2) var(--space-3);
+  text-align: left;
+}
+
+.entity-image-generator__advanced > summary small {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.entity-image-generator__advanced-body {
+  display: grid;
+  gap: var(--space-5);
+  padding: var(--space-4);
+  border-top: 1px solid var(--border);
 }
 
 .entity-image-generator textarea {
@@ -2688,15 +3664,17 @@
   box-shadow: var(--shadow-sm);
 }
 
+/* Left, like every other row of actions in the app: this was the one place a
+   pair of buttons floated in the middle of its panel. */
 .entity-image-generator__actions {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
-  justify-content: center;
+  justify-content: flex-start;
 }
 
-.entity-media-manager__upload,
-.entity-media-manager__metadata {
+.entity-media-manager__upload {
   display: grid;
   gap: var(--space-2);
   min-width: 0;
@@ -2706,6 +3684,10 @@
   display: grid;
   gap: var(--space-1);
   min-width: 0;
+}
+
+.entity-media-manager .settings-form__check {
+  display: flex;
 }
 
 .entity-media-manager__dropzone input[type='file'] {
@@ -2739,11 +3721,6 @@
   color: var(--text);
 }
 
-.entity-media-manager input[type='range'] {
-  width: 100%;
-  accent-color: var(--spell);
-}
-
 .entity-media-manager button {
   display: inline-flex;
   min-height: 2.5rem;
@@ -2767,6 +3744,56 @@
   opacity: 0.55;
 }
 
+/* Explicit low-emphasis actions. Without this scoped variant, the manager's
+   base button rule makes every helper compete with its primary action. */
+.entity-media-manager .text-button {
+  min-height: 2.75rem;
+  padding: var(--space-2);
+  border-color: transparent;
+  background: transparent;
+  color: var(--spell);
+  box-shadow: none;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+
+.entity-media-manager .text-button:hover:not(:disabled) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--spell-soft) 36%, transparent);
+}
+
+.entity-media-manager .reference-metadata__tag {
+  min-height: 2.75rem;
+  padding-block: 0;
+  padding-inline: var(--space-3) var(--space-1);
+}
+
+.entity-media-manager .reference-metadata__tag button {
+  width: 2.75rem;
+  min-height: 2.75rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  text-decoration: none;
+}
+
+.entity-media-manager .reference-metadata__auto-select {
+  min-height: 2.75rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.entity-media-manager .entity-image-generator__preview-zoom {
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
 .entity-media-manager__remove {
   display: flex;
   flex-wrap: wrap;
@@ -2787,6 +3814,50 @@
 
 .entity-media-manager__feedback [role='alert'] {
   color: var(--danger);
+}
+
+@media (max-width: 40rem) {
+  .entity-media-manager__tools {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+
+  .entity-media-manager .entity-media-manager__tool {
+    justify-content: flex-start;
+    border-radius: var(--radius-2);
+  }
+
+  .entity-media-manager .entity-media-manager__tool[aria-pressed='true'] {
+    border-color: color-mix(in srgb, var(--spell) 36%, var(--border));
+  }
+
+  .entity-image-generator__advanced > summary {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .entity-image-generator__advanced-body {
+    padding: var(--space-3);
+  }
+
+  .entity-image-generator__modes,
+  .entity-image-generator__shot-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .entity-image-generator__shot,
+  .entity-image-generator__references,
+  .entity-image-generator__presets,
+  .entity-image-generator__presets > label,
+  .entity-image-generator__presets select {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .entity-image-generator__reference-list {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 7.5rem), 1fr));
+  }
 }
 
 .entity-detail-header {
@@ -2891,7 +3962,8 @@
 
 .inventory-category-editor select,
 .inventory-category-editor button {
-  min-height: 2.65rem;
+  min-height: 2.75rem;
+  min-width: 2.75rem;
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border);
   border-radius: var(--radius-2);
@@ -2959,6 +4031,17 @@
   display: none;
 }
 
+/* The party's own present, told apart from what has already happened. */
+.world-timeline__event--now .world-timeline__marker {
+  border-color: var(--spell);
+  background: var(--spell);
+  color: var(--on-accent);
+}
+
+.world-timeline__event--now .world-timeline__card {
+  border-color: color-mix(in srgb, var(--spell) 55%, var(--border));
+}
+
 .world-timeline__marker {
   display: grid;
   width: 2.4rem;
@@ -3011,7 +4094,7 @@
 .world-timeline__year {
   color: var(--gold);
   font-family: var(--font-display);
-  font-size: 1.15rem;
+  font-size: var(--fs-3);
   font-weight: 700;
 }
 
@@ -3033,7 +4116,7 @@
 .world-timeline__description {
   margin: var(--space-3) 0;
   font-family: var(--font-display);
-  font-size: clamp(1.05rem, 2vw, 1.25rem);
+  font-size: clamp(var(--fs-2), 2vw, var(--fs-3));
   line-height: 1.55;
 }
 
@@ -3049,10 +4132,78 @@
   font-size: var(--fs-0);
 }
 
-.world-timeline__meta span {
+.world-timeline__meta span,
+.world-timeline__meta .session-link {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
+}
+
+/* What the machine can do, one line each. Read before a session by someone
+   who wants to know whether the thing they are about to use is among them —
+   which one on/off badge could never answer. */
+.remote-pc__capabilities {
+  display: grid;
+  gap: 0.3rem;
+  margin: 0.6rem 0 0;
+  padding: 0;
+  font-size: var(--fs-0);
+  list-style: none;
+}
+
+.remote-pc__capabilities li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.45rem;
+}
+
+.remote-pc__capabilities .is-ok {
+  color: var(--success-text);
+}
+
+.remote-pc__capabilities .is-missing {
+  color: var(--text-muted);
+}
+
+.remote-pc__capabilities small {
+  flex-basis: 100%;
+  padding-left: 1.2rem;
+  opacity: 0.8;
+}
+
+.remote-pc__capabilities-detail {
+  color: var(--danger);
+}
+
+/* "A token is saved", said beside the field's name rather than under it: it
+   answers a question asked while reading the title, and a whole line below the
+   input made the answer look like a fourth thing to read. */
+.field-saved {
+  margin-left: 0.5rem;
+  color: var(--success-text);
+  font-size: var(--fs-0);
+  font-style: normal;
+  font-weight: 600;
+}
+
+.field-saved::before {
+  margin-right: 0.25rem;
+  content: '✓';
+}
+
+/* The reference to the session an event came from. It sits among metadata, so
+   it stays the size and colour of its neighbours until it is hovered — a link
+   that shouts would make the date and the type look broken. */
+.session-link {
+  color: inherit;
+  text-decoration-color: var(--gold);
+  text-underline-offset: 0.2em;
+}
+
+.session-link:hover,
+.session-link:focus-visible {
+  color: var(--text);
 }
 
 /* Artifact detail gives prose the reading measure and keeps metadata secondary. */
@@ -3089,14 +4240,12 @@
   animation: sigil-drift 22s linear infinite reverse;
 }
 
-.artifact-hero__copy,
 .artifact-hero .entity-detail-header__copy {
   min-width: 0;
 }
 
-.artifact-hero__copy h1,
 .artifact-hero .entity-detail-header__copy h1 {
-  font-size: clamp(2rem, 5vw, 3.8rem);
+  font-size: var(--fs-5);
 }
 
 /* The artifact sheet keeps its own flex hero; the actions still belong in the
@@ -3115,11 +4264,13 @@
   min-width: 0;
 }
 
+/* Full width, like the cards above and below it. A 76ch measure is the better
+   default for a wall of prose; here it made the description the one block on
+   the sheet that stopped short of the column. */
 .artifact-prose {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: var(--space-4);
-  max-width: 76ch;
   margin-bottom: var(--space-6);
 }
 
@@ -3144,9 +4295,13 @@
   color: var(--gold);
 }
 
+/* `auto-fit` and not a fixed pair: the two columns were for effects plus a
+   curse, and an artifact with no curse left the second one empty — a lone card
+   at half the width of everything above it. */
 .artifact-aspects {
   display: grid;
   gap: var(--space-4);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
   margin-bottom: var(--space-6);
 }
 
@@ -3195,11 +4350,6 @@
 
 .artifact-history {
   min-width: 0;
-  padding: var(--space-5);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-4);
-  background: color-mix(in srgb, var(--surface) 88%, transparent);
-  box-shadow: var(--shadow-sm);
 }
 
 .artifact-history > h2 {
@@ -3213,12 +4363,6 @@
   width: 1.2rem;
   height: 1.2rem;
   color: var(--spell);
-}
-
-@media (min-width: 760px) {
-  .artifact-aspects {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 @media (max-width: 559px) {
@@ -3238,10 +4382,6 @@
 
   .artifact-hero .entity-media {
     width: 4.75rem;
-  }
-
-  .artifact-hero__copy {
-    flex: 1 1 12rem;
   }
 
   .artifact-prose {
@@ -3312,24 +4452,29 @@
 
 /* --- Report button + modal (pulsante Segnala) --------------------------- */
 
-.icon-button--danger {
+/* Doubled class: `.app-header-actions button` outranked a single one, and the
+   report flag rendered neutral. */
+.icon-button.icon-button--danger {
   color: var(--danger);
   border-color: color-mix(in srgb, var(--danger) 38%, var(--border));
 }
 
-.icon-button--danger:hover {
+.icon-button.icon-button--danger:hover {
   color: var(--danger);
   border-color: color-mix(in srgb, var(--danger) 60%, var(--border));
-  box-shadow: 0 0 22px color-mix(in srgb, var(--danger) 35%, transparent);
 }
 
 /*
- * The overlay — not `.modal` — is the scroll container: it covers the whole
- * viewport, so the wheel/trackpad scrolls the dialog into view no matter
- * where the pointer is, and `align-items: safe center` keeps a dialog taller
- * than the viewport reachable (centering it when it fits, pinning it to the
- * top and letting it scroll when it doesn't) instead of getting clipped with
- * no way to reach the rest of it.
+ * The dialog fits the window, and its body is what scrolls.
+ *
+ * The overlay stays a scroll container as well — `align-items: safe center`
+ * centres a dialog that fits and pins one that does not, instead of clipping
+ * it — but nothing depends on that any more. A dialog capped to the window can
+ * always show all of itself: content added while it is open (the screenshot a
+ * report grows underneath it, a list that fills up) is reachable by scrolling
+ * with the pointer anywhere over the dialog, and the close button does not ride
+ * away with the content, because it is pinned to the frame rather than living
+ * inside the part that moves.
  */
 .modal-overlay {
   position: fixed;
@@ -3340,13 +4485,16 @@
   justify-content: center;
   align-items: safe center;
   padding: var(--space-4) 1rem;
-  background: rgb(0 0 0 / 0.45);
+  background: color-mix(in srgb, var(--shadow-ink) 45%, transparent);
 }
 
 .modal {
   position: relative;
+  display: flex;
+  flex-direction: column;
   flex: none;
   width: min(540px, calc(100vw - 2rem));
+  max-height: calc(100svh - 2 * var(--space-4));
   padding: var(--space-4);
   border: 1px solid var(--border);
   border-radius: var(--radius-4);
@@ -3354,15 +4502,24 @@
   box-shadow: var(--shadow-lg, var(--shadow-sm));
 }
 
+/* `min-height: 0` is what lets it shrink below its content and scroll: a flex
+   item's floor is its content, not zero, and without this the body would push
+   the dialog past the cap instead of scrolling inside it. */
+.modal__body {
+  min-height: 0;
+  overflow-y: auto;
+}
+
 .modal h2 {
   margin: 0 0 var(--space-1);
-  font-size: 1.15rem;
+  padding-right: var(--space-6);
+  font-size: var(--fs-3);
 }
 
 .modal p.modal__subtitle {
   margin: 0 0 var(--space-3);
   color: var(--text-muted);
-  font-size: 0.92rem;
+  font-size: var(--fs-2);
 }
 
 .modal--wide {
@@ -3376,8 +4533,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2rem;
-  height: 2rem;
+  width: 2.75rem;
+  height: 2.75rem;
   padding: 0;
   border: 1px solid transparent;
   border-radius: var(--radius-2);
@@ -3406,33 +4563,9 @@
   gap: var(--space-3);
 }
 
-.report-form label {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  font-size: 0.92rem;
-}
-
-.report-form select,
-.report-form input[type='text'],
-.report-form textarea {
-  width: 100%;
-  padding: 0.55rem 0.7rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-3);
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
-}
-
-.report-form textarea {
-  min-height: 6rem;
-  resize: vertical;
-}
-
 .report-form .report-form__row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-3);
 }
 
@@ -3477,12 +4610,11 @@
 }
 
 .report-success__number {
-  font-size: 1.6rem;
+  font-size: var(--fs-4);
   font-weight: 600;
   color: var(--success, var(--text));
 }
 
-/* Segmented control to switch the screenshot source (Upload | Capture). */
 .report-capturing-pill {
   position: fixed;
   z-index: 30;
@@ -3494,11 +4626,13 @@
   border-radius: var(--radius-3);
   background: var(--surface);
   color: var(--text-muted);
-  font-size: 0.9rem;
+  font-size: var(--fs-1);
   box-shadow: var(--shadow-sm);
 }
 
-.report-source-toggle {
+/* Segmented control: one of a few, the pressed one is in use (screenshot source, Gemini mode). */
+.pill-toggle {
+  align-self: flex-start;
   display: inline-flex;
   gap: 0;
   margin-bottom: var(--space-2);
@@ -3507,25 +4641,26 @@
   overflow: hidden;
 }
 
-.report-source-toggle__btn {
-  padding: 0.4rem 0.9rem;
+.pill-toggle__btn {
+  min-height: 2.75rem;
+  padding: var(--space-2) var(--space-3);
   border: none;
   border-radius: 0;
   background: transparent;
   color: var(--text-muted);
-  font-size: 0.9rem;
+  font-size: var(--fs-1);
   transition:
     background var(--motion-fast) ease,
     color var(--motion-fast) ease;
 }
 
-.report-source-toggle__btn[aria-pressed='true'] {
+.pill-toggle__btn[aria-pressed='true'] {
   background: var(--spell-soft);
   color: var(--text);
   font-weight: 600;
 }
 
-.report-source-toggle__btn:hover:not([aria-pressed='true']) {
+.pill-toggle__btn:hover:not([aria-pressed='true']) {
   color: var(--text);
   background: color-mix(in srgb, var(--spell-soft) 50%, transparent);
 }
@@ -3584,7 +4719,7 @@
   border-radius: var(--radius-2);
   background: color-mix(in srgb, var(--surface) 85%, transparent);
   color: var(--danger);
-  font-size: 0.82rem;
+  font-size: var(--fs-1);
   backdrop-filter: blur(2px);
 }
 
@@ -3673,12 +4808,12 @@
 button.primary {
   border-color: var(--spell);
   background: var(--spell);
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 600;
 }
 
 button.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--spell) 85%, #000);
+  background: color-mix(in srgb, var(--spell) 85%, var(--shadow-ink));
   box-shadow: 0 0 20px var(--glow);
 }
 
@@ -3700,7 +4835,7 @@ button.primary:hover:not(:disabled) {
 .merge-modal__header h2 {
   margin: 0;
   font-family: var(--font-display);
-  font-size: clamp(1.25rem, 2.4vw, 1.65rem);
+  font-size: clamp(var(--fs-3), 2.4vw, var(--fs-4));
 }
 
 .merge-modal__eyebrow {
@@ -3744,7 +4879,7 @@ button.primary:hover:not(:disabled) {
   place-items: center;
   border: 1px solid currentColor;
   border-radius: 50%;
-  font-size: 0.68rem;
+  font-size: var(--fs-0);
   font-weight: 750;
 }
 
@@ -3783,14 +4918,6 @@ button.primary:hover:not(:disabled) {
   margin: 0;
   color: var(--danger);
   font-size: var(--fs-1);
-}
-
-.merge-modal__empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-5) 0;
 }
 
 .merge-modal__semantic {
@@ -3885,15 +5012,6 @@ button.primary:hover:not(:disabled) {
   background: color-mix(in srgb, var(--surface-2) 60%, transparent);
 }
 
-.merge-cluster__chevron {
-  color: var(--text-muted);
-  transition: transform var(--motion-base) var(--ease-out);
-  display: inline-block;
-}
-.merge-cluster__header[aria-expanded='true'] .merge-cluster__chevron {
-  transform: rotate(0deg);
-}
-
 .merge-cluster__title {
   font-weight: 600;
   font-family: var(--font-display);
@@ -3906,14 +5024,6 @@ button.primary:hover:not(:disabled) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.merge-cluster__body {
-  padding: var(--space-3);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  border-top: 1px solid var(--border);
 }
 
 .merge-cluster__legend {
@@ -3942,10 +5052,6 @@ button.primary:hover:not(:disabled) {
   color: var(--danger);
   border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
   background: color-mix(in srgb, var(--danger) 8%, transparent);
-}
-.merge-legend--keep {
-  color: var(--text-muted);
-  background: color-mix(in srgb, var(--surface-2) 50%, transparent);
 }
 
 /* --- Member cards --- */
@@ -3980,18 +5086,7 @@ button.primary:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--danger) 50%, var(--border));
   background: color-mix(in srgb, var(--danger) 6%, var(--surface-raised));
 }
-.merge-card--keep {
-  opacity: 0.7;
-}
-
-.merge-card__controls {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-.merge-card__radio,
-.merge-card__check {
+.merge-card__radio {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
@@ -3999,19 +5094,11 @@ button.primary:hover:not(:disabled) {
   font-weight: 600;
   cursor: pointer;
 }
-.merge-card__check.is-disabled {
-  cursor: not-allowed;
-  opacity: 0.4;
-}
-.merge-card__radio input,
-.merge-card__check input {
+.merge-card__radio input {
   accent-color: var(--spell);
 }
 .merge-card--survivor .merge-card__radio input {
   accent-color: var(--success);
-}
-.merge-card--drop .merge-card__check input {
-  accent-color: var(--danger);
 }
 
 .merge-card__state-label {
@@ -4019,9 +5106,6 @@ button.primary:hover:not(:disabled) {
 }
 .merge-card--survivor .merge-card__radio .merge-card__state-label {
   color: var(--success-text);
-}
-.merge-card--drop .merge-card__check .merge-card__state-label {
-  color: var(--danger);
 }
 
 .merge-card__name {
@@ -4108,20 +5192,20 @@ button.primary:hover:not(:disabled) {
 .merge-btn--primary {
   border-color: var(--spell);
   background: var(--spell);
-  color: #fff;
+  color: var(--on-accent);
 }
 .merge-btn--primary:not(:disabled):hover {
-  background: color-mix(in srgb, var(--spell) 85%, #000);
+  background: color-mix(in srgb, var(--spell) 85%, var(--shadow-ink));
   box-shadow: 0 0 20px var(--glow);
 }
 
 .merge-btn--danger {
   border-color: var(--danger);
   background: var(--danger);
-  color: #fff;
+  color: var(--on-accent);
 }
 .merge-btn--danger:not(:disabled):hover {
-  background: color-mix(in srgb, var(--danger) 85%, #000);
+  background: color-mix(in srgb, var(--danger) 85%, var(--shadow-ink));
   box-shadow: 0 0 18px color-mix(in srgb, var(--danger) 30%, transparent);
 }
 
@@ -4178,8 +5262,7 @@ button.primary:hover:not(:disabled) {
 .merge-summary__survivor strong {
   font-family: var(--font-display);
 }
-.merge-summary__drops,
-.merge-summary__keep {
+.merge-summary__drops {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -4203,10 +5286,6 @@ button.primary:hover:not(:disabled) {
   color: var(--danger);
   border-color: color-mix(in srgb, var(--danger) 40%, var(--border));
   background: color-mix(in srgb, var(--danger) 8%, transparent);
-}
-.merge-summary__label--keep {
-  color: var(--text-muted);
-  background: color-mix(in srgb, var(--surface-2) 50%, transparent);
 }
 .merge-summary__override {
   margin: 0;
@@ -4240,7 +5319,7 @@ button.primary:hover:not(:disabled) {
 
 .merge-impact__card strong {
   font-family: var(--font-display);
-  font-size: 1.45rem;
+  font-size: var(--fs-4);
   line-height: 1;
 }
 
@@ -4344,7 +5423,7 @@ button.primary:hover:not(:disabled) {
 
 .merge-diff__field-value small {
   color: var(--text-muted);
-  font-size: 0.68rem;
+  font-size: var(--fs-0);
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -4458,11 +5537,6 @@ button.primary:hover:not(:disabled) {
   color: var(--success);
 }
 
-.entity-page-header__merge-btn {
-  margin-left: auto;
-  align-self: center;
-}
-
 .merge-selection-bar {
   position: sticky;
   top: var(--space-2);
@@ -4522,7 +5596,7 @@ button.primary:hover:not(:disabled) {
     font-size: 0;
   }
   .merge-steps__item > span {
-    font-size: 0.68rem;
+    font-size: var(--fs-0);
   }
   .merge-impact {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -4551,21 +5625,21 @@ button.primary:hover:not(:disabled) {
   border: 1px solid var(--spell);
   border-radius: var(--radius-2);
   background: var(--spell);
-  color: #fff;
+  color: var(--on-accent);
   font: inherit;
   font-weight: 700;
 }
 
 .entity-editor,
-.quest-delete-confirm,
 .confirm-modal {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
 }
 
-.entity-editor > label,
-.entity-editor__row label {
+.entity-editor > label:not(.settings-form__check),
+.entity-editor__row label,
+.entity-editor .form-field {
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -4615,25 +5689,11 @@ button.primary:hover:not(:disabled) {
   justify-content: flex-end;
 }
 
-.modal-actions button,
-.quest-editor__actions button,
-.entity-admin-bar button,
-.quest-delete-confirm button {
-  min-height: 2.5rem;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-2);
-  background: var(--surface-raised);
-  color: var(--text);
-  font: inherit;
-  font-weight: 700;
-}
-
-.modal-actions button[type='submit'],
-.quest-suggestion .quest-editor__actions button:last-child {
+:where(.modal-actions) button:where([type='submit']),
+:where(.quest-suggestion .quest-editor__actions) button:where(:last-child) {
   border-color: var(--spell);
   background: var(--spell);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 .modal-actions button:disabled,
@@ -4681,6 +5741,12 @@ button.primary:hover:not(:disabled) {
   background: color-mix(in srgb, var(--surface-raised) 94%, var(--spell) 6%);
 }
 
+.quest-suggestions--action-only {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
 .quest-suggestions__header,
 .quest-suggestion__title {
   display: flex;
@@ -4691,6 +5757,10 @@ button.primary:hover:not(:disabled) {
 .quest-suggestions__header {
   justify-content: space-between;
   margin-bottom: var(--space-3);
+}
+
+.quest-suggestions--action-only .quest-suggestions__header {
+  margin-bottom: 0;
 }
 
 .quest-suggestions__tools {
@@ -4719,6 +5789,11 @@ button.primary:hover:not(:disabled) {
 .ai-cost-indicator {
   position: relative;
   display: inline-flex;
+  /* A flex row stretches its items by default, and this one is a circle: beside
+     a two-line button it came out an oval. Both the wrapper and the button say
+     so, because either one stretching is enough to lose the shape. */
+  align-self: center;
+  flex: none;
 }
 
 .quest-suggestions__tools .ai-cost-indicator__button,
@@ -4726,13 +5801,14 @@ button.primary:hover:not(:disabled) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2rem;
-  min-height: 2rem;
+  flex: none;
+  width: 2.75rem;
+  height: 2.75rem;
   padding: 0;
-  border: 1px solid color-mix(in srgb, #d69a28 55%, var(--border));
+  border: 1px solid color-mix(in srgb, var(--ai-cost) 55%, var(--border));
   border-radius: 50%;
-  background: color-mix(in srgb, #d69a28 12%, var(--surface));
-  color: color-mix(in srgb, #d69a28 82%, var(--text));
+  background: color-mix(in srgb, var(--ai-cost) 12%, var(--surface));
+  color: color-mix(in srgb, var(--ai-cost) 82%, var(--text));
   box-shadow: none;
 }
 
@@ -4744,8 +5820,8 @@ button.primary:hover:not(:disabled) {
 .ai-cost-indicator__button:hover,
 .ai-cost-indicator__button:focus-visible,
 .ai-cost-indicator__button[aria-expanded='true'] {
-  border-color: #d69a28;
-  box-shadow: 0 0 16px color-mix(in srgb, #d69a28 28%, transparent);
+  border-color: var(--ai-cost);
+  box-shadow: 0 0 16px color-mix(in srgb, var(--ai-cost) 28%, transparent);
 }
 
 .ai-cost-indicator__tooltip {
@@ -4755,7 +5831,7 @@ button.primary:hover:not(:disabled) {
   right: 0;
   width: min(19rem, calc(100vw - 2rem));
   padding: var(--space-2) var(--space-3);
-  border: 1px solid color-mix(in srgb, #d69a28 45%, var(--border));
+  border: 1px solid color-mix(in srgb, var(--ai-cost) 45%, var(--border));
   border-radius: var(--radius-3);
   background: var(--surface-raised);
   color: var(--text);
@@ -4780,10 +5856,72 @@ button.primary:hover:not(:disabled) {
 }
 
 .ai-cost-confirm header p,
-.ai-cost-confirm__disclaimer,
-.ai-cost-confirm__exchange {
+.ai-cost-confirm__disclaimer {
   margin: 0;
   color: var(--text-muted);
+}
+
+.ai-cost-confirm__context {
+  padding: var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--gold) 42%, var(--border));
+  border-radius: var(--radius-3);
+  background: color-mix(in srgb, var(--gold) 7%, var(--surface));
+}
+
+.scene-contract {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.scene-contract__prompt {
+  margin: 0;
+  max-width: 65ch;
+  color: var(--text);
+  font-family: var(--font-display);
+  font-size: var(--fs-2);
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.scene-contract dl {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.scene-contract dl > div {
+  min-width: 0;
+}
+
+.scene-contract dt {
+  color: var(--text-muted);
+  font-size: var(--fs-0);
+  font-weight: 700;
+}
+
+.scene-contract dd {
+  margin: var(--space-1) 0 0;
+  overflow-wrap: anywhere;
+  font-weight: 700;
+}
+
+.scene-contract__evidence {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--aether) 40%, var(--border));
+  border-radius: var(--radius-2);
+  background: color-mix(in srgb, var(--aether) 8%, var(--surface));
+}
+
+.scene-contract__evidence--missing {
+  border-color: color-mix(in srgb, var(--gold) 52%, var(--border));
+  background: color-mix(in srgb, var(--gold) 9%, var(--surface));
+}
+
+.scene-contract .entity-image-generator__cast {
+  margin-top: 0;
+  background: var(--surface);
 }
 
 .ai-cost-confirm__notice {
@@ -4791,9 +5929,9 @@ button.primary:hover:not(:disabled) {
   flex-direction: column;
   gap: var(--space-1);
   padding: var(--space-3);
-  border: 1px solid color-mix(in srgb, #d69a28 42%, var(--border));
+  border: 1px solid color-mix(in srgb, var(--ai-cost) 42%, var(--border));
   border-radius: var(--radius-3);
-  background: color-mix(in srgb, #d69a28 9%, var(--surface));
+  background: color-mix(in srgb, var(--ai-cost) 9%, var(--surface));
 }
 
 .ai-cost-confirm__notice span {
@@ -4829,11 +5967,11 @@ button.primary:hover:not(:disabled) {
 }
 
 .ai-cost-confirm__details .ai-cost-confirm__cost {
-  border-color: color-mix(in srgb, #d69a28 55%, var(--border));
+  border-color: color-mix(in srgb, var(--ai-cost) 55%, var(--border));
 }
 
 .ai-cost-confirm__cost dd {
-  color: color-mix(in srgb, #d69a28 86%, var(--text));
+  color: color-mix(in srgb, var(--ai-cost) 86%, var(--text));
   font-size: var(--fs-2);
 }
 
@@ -4880,7 +6018,15 @@ button.primary:hover:not(:disabled) {
     margin-left: auto;
   }
 
+  .quest-suggestions--action-only .ai-cost-action {
+    margin-left: 0;
+  }
+
   .ai-cost-confirm__details {
+    grid-template-columns: 1fr;
+  }
+
+  .scene-contract dl {
     grid-template-columns: 1fr;
   }
 
@@ -4891,11 +6037,6 @@ button.primary:hover:not(:disabled) {
   .entity-page-header__action {
     width: 100%;
     margin-left: 0;
-  }
-
-  .quest-detail__actions,
-  .quest-editor__row {
-    width: 100%;
   }
 }
 
@@ -4926,10 +6067,14 @@ button.primary:hover:not(:disabled) {
   height: 1rem;
 }
 
+/* A checkbox is a row, and it is a `<label>`: without this it also matched
+   `.entity-editor > label`, inherited `flex-direction: column` from it and stacked its own
+   box above its own text, centred — a control that read as a caption. */
 .entity-editor__checkbox {
+  flex-direction: row;
   align-items: center;
   gap: var(--space-2);
-  color: var(--text-muted);
+  color: var(--text);
   font-size: var(--fs-0);
   font-weight: 650;
 }
@@ -4937,6 +6082,123 @@ button.primary:hover:not(:disabled) {
 .entity-editor__checkbox input {
   width: auto;
   min-height: auto;
+  accent-color: var(--spell);
+}
+
+/* Two short answers — a status and a type, a quantity and a category — on one line instead of
+   two full-width rows each the size of a name. Collapses before the modal gets narrow enough
+   to squeeze a select. */
+.entity-editor__pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+@media (max-width: 30rem) {
+  .entity-editor__pair {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* The description and the decision about it are one object, so they share one frame: the
+   textarea loses its own lower edge and the ownership strip closes the box. */
+.entity-editor__prose {
+  display: flex;
+  flex-direction: column;
+}
+
+.entity-editor__prose textarea {
+  border-bottom-right-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.entity-editor__prose textarea:focus + .ownership,
+.entity-editor__prose:focus-within .ownership {
+  border-color: var(--spell);
+}
+
+.ownership {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-3);
+  margin-top: -1px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: 0 0 var(--radius-2) var(--radius-2);
+  background: var(--surface-raised);
+}
+
+.ownership-context {
+  max-width: 66ch;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-top: 0;
+  border-radius: 0 0 var(--radius-2) var(--radius-2);
+  background: var(--surface);
+  font-size: var(--fs-1);
+}
+
+.ownership:has(+ .ownership-context) {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+/* Gold is the seal: it marks what belongs to the table. The strip carries it only when the
+   words are the DM's — a state worth recognising at a glance, and the one that stops a model. */
+.ownership[data-mine='true'] {
+  border-color: color-mix(in srgb, var(--gold) 45%, var(--border));
+  background: color-mix(in srgb, var(--gold) 7%, var(--surface-raised));
+}
+
+.ownership__choice {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text);
+  font-size: var(--fs-1);
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.ownership__choice input {
+  width: auto;
+  min-height: auto;
+  accent-color: var(--gold);
+}
+
+.ownership__state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--fs-1);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.ownership[data-mine='true'] .ownership__state {
+  color: color-mix(in srgb, var(--gold) 72%, var(--text));
+}
+
+/* Narrow: the sentence keeps the line and its answer moves under it, rather than both being
+   squeezed until the label wraps mid-phrase. And seven rows of textarea, at the type size a
+   phone uses, is most of the viewport — the field keeps its generosity and gives back the
+   part that was only pushing the buttons off the screen. */
+@media (max-width: 30rem) {
+  .ownership {
+    justify-content: flex-start;
+  }
+
+  .ownership__choice {
+    flex-basis: 100%;
+  }
+
+  .entity-editor textarea {
+    max-height: 40vh;
+  }
 }
 
 .field-hint {
@@ -4975,13 +6237,21 @@ button.primary:hover:not(:disabled) {
   grid-template-columns: auto minmax(0, 1fr) auto;
 }
 
-.event-list__actions {
+.event-list__actions,
+/* Edit and delete on the row itself: the list is where you notice a wrong
+   entry, and opening the sheet just to fix it was a detour. */
+.row-actions {
   display: flex;
+  flex-wrap: wrap;
   align-self: start;
   gap: var(--space-1);
 }
 
-/* Il delta è il ponte fra la barra di allineamento e gli eventi che la
+.entity-table .row-actions {
+  justify-content: flex-end;
+}
+
+/* Il delta è il ponte fra gli indicatori della scheda e gli eventi che li
    producono: va letto come un dato, non come una decorazione. */
 .alignment-delta {
   display: inline-flex;
@@ -5002,9 +6272,9 @@ button.primary:hover:not(:disabled) {
 }
 
 .alignment-delta__axis--up {
-  border-color: color-mix(in srgb, var(--success, #3f9e6a) 40%, var(--border));
-  background: color-mix(in srgb, var(--success, #3f9e6a) 12%, transparent);
-  color: var(--success, #3f9e6a);
+  border-color: color-mix(in srgb, var(--success) 40%, var(--border));
+  background: color-mix(in srgb, var(--success) 12%, transparent);
+  color: var(--success);
 }
 
 .alignment-delta__axis--down {
@@ -5100,6 +6370,16 @@ button.primary:hover:not(:disabled) {
   gap: var(--space-6);
 }
 
+.settings-page__head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.settings-page__head > :is(h1, p, .back-link) {
+  margin: 0;
+}
+
 .settings-form {
   display: flex;
   flex-direction: column;
@@ -5111,15 +6391,45 @@ button.primary:hover:not(:disabled) {
    in the pages built around a form, `.settings-section` in the panels that are a
    section with fields directly inside it. The rule used to name only the first,
    so the same markup was laid out or not depending on which page it sat in. */
+/* `.ai-tier` joins them for the same reason: it is a `<fieldset>` used as the
+   parent of a field, and a label inside one was nobody's direct child of the
+   two containers above — so it laid out inline, label and input on one line,
+   while the identical markup one level up stacked. */
 .settings-form > label,
-.settings-section > label {
+.settings-section > label,
+.ai-tier > label,
+.settings-form .entity-editor__pair > label,
+.settings-form .entity-editor__prose > label,
+:where(.form-field) {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
 }
 
+/* Explicit fields also work inside grids and fieldsets; surface styles can
+   override these defaults without depending on the field's parent. */
+:where(.form-field) {
+  min-width: 0;
+}
+
+:where(.form-field) > :is(input, textarea, select) {
+  width: 100%;
+  min-width: 0;
+}
+
+/* A fragment link scrolls its target to y=0, which on this app is behind the
+   sticky header: the heading someone was sent to read is the one part of the
+   section they cannot see. Any element that can be a link target keeps the
+   bar's height clear above it. */
+[id] {
+  scroll-margin-top: calc(var(--app-header-h) + var(--space-4));
+}
+
 .settings-form > label > span,
-.settings-section > label > span {
+.settings-section > label > span,
+.settings-form .entity-editor__pair > label > span,
+.settings-form .entity-editor__prose > label > span,
+:where(.form-field) > :is(span, label) {
   font-weight: 600;
 }
 
@@ -5135,6 +6445,12 @@ button.primary:hover:not(:disabled) {
   flex-direction: row !important;
   align-items: flex-start;
   gap: var(--space-3) !important;
+}
+
+.settings-form__check input:is([type='checkbox'], [type='radio']) {
+  flex: none;
+  accent-color: var(--spell);
+  margin-top: 0.25em;
 }
 
 .settings-form__check > span {
@@ -5193,17 +6509,123 @@ button.primary:hover:not(:disabled) {
   margin-top: var(--space-7);
   padding-top: var(--space-5);
   border-top: 1px solid var(--border);
+  /* The panel is a stack of blocks, not prose: without this its heading, its
+     hint, the role toggle and the form sat flush against one another, because
+     `.settings-hint` zeroes its own margins and the rows carry none. Same
+     rhythm as `.settings-section`, which is the same shape of thing. */
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
 }
 
-.my-character__regen {
-  display: inline-flex;
+/* The two links a master hands to somebody joining a table under way. */
+.invite-links {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.invite-link {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+/* This player's earlier characters: readable, and clearly not the form above. */
+.my-character__past {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.my-character__past-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.my-character__past-list > li {
+  display: flex;
   align-items: center;
   gap: var(--space-2);
 }
 
-.my-character__hint {
-  display: block;
-  color: var(--text-muted);
+/* Saying who you are at this table: one hint and one button, kept together so
+   the button does not move when the hint above it changes. */
+.my-character__role {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.membership-form {
+  gap: var(--space-2);
+}
+
+.membership-form button {
+  align-self: flex-start;
+}
+
+.party-dm,
+.dm-setup,
+.character-collection__group {
+  padding-block: var(--space-4);
+  border-block-start: 1px solid var(--border);
+}
+
+.party-dm h2,
+.dm-setup h3,
+.character-collection__group h3 {
+  margin-top: 0;
+}
+
+.character-current-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+.character-create-tile {
+  min-height: 6rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  border: 1px dashed color-mix(in srgb, var(--spell) 55%, var(--border));
+  border-radius: var(--radius-4);
+  color: var(--spell);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.character-create-tile:hover {
+  border-style: solid;
+  background: color-mix(in srgb, var(--spell-soft) 35%, transparent);
+}
+
+.character-create-tile svg {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.entity-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-block: var(--space-3);
+}
+
+@media (min-width: 640px) {
+  .character-current-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 /* --- Impostazioni IA del tavolo (BYOK) --- */
@@ -5232,8 +6654,60 @@ button.primary:hover:not(:disabled) {
   align-self: flex-start;
 }
 
-.guild-ai-link {
-  margin: 0 0 var(--space-4);
+.settings-link-list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-link-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+  transition: border-color var(--motion-fast) ease, background var(--motion-fast) ease;
+}
+
+.settings-link-row:hover {
+  border-color: var(--border-strong);
+  background: color-mix(in srgb, var(--spell-soft) 45%, var(--surface));
+}
+
+.settings-link-row span {
+  flex: 1;
+}
+
+.settings-link-row__chevron {
+  width: 1rem;
+  height: 1rem;
+  color: var(--text-muted);
+  transform: rotate(-90deg);
+}
+
+/* What a brand-new campaign on this server inherits, stated in plain language
+   next to the selects that decide it — the selects alone need the reader to
+   already know what "Quality" and "Fast" resolve to. */
+.ai-defaults-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  background: var(--surface);
+}
+
+.ai-defaults-summary ul {
+  margin: 0;
+  padding-left: var(--space-4);
 }
 
 /* Cosa manca ancora a questo tavolo, prima di tutto il resto: le quattro
@@ -5272,10 +6746,6 @@ button.primary:hover:not(:disabled) {
 .setup-checklist__icon {
   align-self: center;
   color: var(--text-muted);
-}
-
-.setup-checklist__row.is-done .setup-checklist__icon {
-  color: var(--success-text);
 }
 
 .setup-checklist__row.is-missing .setup-checklist__icon {
@@ -5359,6 +6829,17 @@ button.primary:hover:not(:disabled) {
   flex-wrap: wrap;
 }
 
+/* A real heading now (screen-reader navigation), styled back to the plain
+   bold inline label it was as a <strong> — this operational surface doesn't
+   want the serif display treatment every other h2 in the app gets. */
+.setup-step__title {
+  margin: 0;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 700;
+  line-height: inherit;
+}
+
 /* La chiave è larga: su schermo stretto va a capo invece di comprimere i bottoni. */
 .ai-credential__row {
   display: flex;
@@ -5371,6 +6852,11 @@ button.primary:hover:not(:disabled) {
   min-width: 0;
 }
 
+.storage-previous__details {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .ai-tier {
   display: flex;
   flex-direction: column;
@@ -5381,8 +6867,82 @@ button.primary:hover:not(:disabled) {
 }
 
 .ai-tier > legend {
+  /* Smaller and quieter than the options it labels. At body size and 600 it was
+     the same type as `.settings-form__check > span`, so a group's name and the
+     choices inside it read as one flat list of six bold lines. */
+  font-size: var(--fs-1);
   font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
   padding: 0 var(--space-2);
+}
+
+/* The note that explains a group lives inside it now. Set apart from the last
+   option so it reads as the group's footnote and not as a seventh choice. */
+.ai-tier > .settings-hint {
+  margin-top: var(--space-1);
+  font-size: var(--fs-1);
+}
+
+.ai-tier__legend,
+.ai-field-label,
+.settings-heading-with-help {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.settings-heading-with-help h2 {
+  margin: 0;
+}
+
+/* Explanations for the model choices. The question mark is a button rather
+   than a title attribute, so it also works by touch, keyboard and screen reader. */
+.info-tooltip {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.info-tooltip__trigger {
+  display: inline-grid;
+  width: 2.75rem;
+  min-height: 2.75rem;
+  padding: 0;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--text-muted);
+  box-shadow: none;
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.info-tooltip__trigger:hover,
+.info-tooltip__trigger:focus-visible,
+.info-tooltip__trigger[aria-expanded='true'] {
+  border-color: var(--spell);
+  color: var(--spell);
+  box-shadow: 0 0 0 3px var(--glow);
+}
+
+.info-tooltip__content {
+  position: fixed;
+  z-index: 80;
+  width: min(23rem, calc(100vw - 2rem));
+  padding: var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--spell) 38%, var(--border));
+  border-radius: var(--radius-3);
+  background: var(--surface-raised);
+  color: var(--text);
+  box-shadow: var(--shadow-md);
+  font-size: var(--fs-0);
+  font-weight: 500;
+  line-height: 1.5;
 }
 
 .ai-tier label {
@@ -5420,6 +6980,20 @@ details.settings-section {
   border-bottom: 1px solid var(--border);
 }
 
+/* The rows are one table, so they sit flush against each other and their
+   dividers line up. As direct children of `.settings-section` — a flex column
+   with its own gap — every row was spaced twice and no two borders touched. */
+.ai-phase-overrides {
+  display: block;
+}
+
+/* Spans the row. As a plain grid child this fell into the first column of the
+   next implicit row: an 8rem column holding a two-line sentence. */
+.ai-phase-override__note {
+  grid-column: 1 / -1;
+  margin-top: var(--space-1);
+}
+
 /* Cosa usa davvero questa fase adesso, quando non c'è un override. */
 .ai-phase-override__inherited {
   color: var(--text-muted);
@@ -5438,12 +7012,85 @@ details.settings-section {
   font-weight: 600;
 }
 
+.ai-phase-override__model {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* Local inference has three coupled levers. A quiet recessed fieldset keeps
+   them attached to the selected model without turning every phase row into a
+   second card. */
+.ai-local-tuning {
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  background: color-mix(in srgb, var(--surface-2) 72%, transparent);
+}
+
+.ai-local-tuning legend {
+  padding: 0 var(--space-1);
+  color: var(--text);
+  font-size: var(--fs-0);
+  font-weight: 700;
+}
+
+.ai-local-tuning__hint {
+  margin: 0 0 var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--fs-0);
+}
+
+.ai-local-tuning__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+  gap: var(--space-2);
+  align-items: end;
+}
+
+.ai-local-tuning__fields label {
+  color: var(--text-muted);
+  font-size: var(--fs-0);
+  font-weight: 600;
+}
+
 @media (max-width: 40rem) {
   .ai-phase-override {
     grid-template-columns: 1fr;
     gap: var(--space-1);
   }
+}
 
+/* Manual pricing overrides: same "one flush table" shape as the phase-override
+   rows above, but never share their class — five fields (model id, three
+   rates, remove), not three, wrapped into a second visual row under
+   .ai-phase-override's narrower three-column track on anything wider than a
+   phone. Its own columns, sized for what it actually holds. */
+.pricing-overrides {
+  display: block;
+}
+
+.pricing-override-row {
+  display: grid;
+  grid-template-columns: minmax(10rem, 1.4fr) minmax(6rem, 1fr) minmax(6rem, 1fr) minmax(6rem, 1fr) auto;
+  align-items: end;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.pricing-override-row:last-of-type {
+  border-bottom: none;
+}
+
+@media (max-width: 40rem) {
+  .pricing-override-row {
+    grid-template-columns: 1fr;
+    gap: var(--space-1);
+  }
 }
 
 /* --- Scelta di un modello ---
@@ -5568,16 +7215,15 @@ details.settings-section > summary > h2 {
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--border);
-  border-left: 3px solid var(--border);
   border-radius: var(--radius-3);
   background: var(--surface-raised);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--shadow-ink) 18%, transparent);
   pointer-events: auto;
 }
 
-.ai-job-card--working { border-left-color: var(--spell); }
-.ai-job-card--ready { border-left-color: var(--success, #3f9d5a); }
-.ai-job-card--failed { border-left-color: var(--danger); }
+.ai-job-card--working .ai-job-card__icon { color: var(--spell); }
+.ai-job-card--ready .ai-job-card__icon { color: var(--success); }
+.ai-job-card--failed .ai-job-card__icon { color: var(--danger); }
 
 .ai-job-card__body {
   display: flex;
@@ -5602,7 +7248,7 @@ details.settings-section > summary > h2 {
 }
 
 .ai-job-card__text { display: grid; min-width: 0; }
-.ai-job-card__text strong { font-size: 0.9rem; }
+.ai-job-card__text strong { font-size: var(--fs-1); }
 .ai-job-card__text small { color: var(--text-muted); }
 
 .ai-job-card__subject {
@@ -5624,9 +7270,10 @@ details.settings-section > summary > h2 {
   min-width: 1.1rem;
   padding: 0 0.2rem;
   border-radius: 999px;
-  background: var(--danger);
-  color: #fff;
-  font-size: 0.7rem;
+  /* Violet, not danger: it counts finished work, most of which succeeded. */
+  background: var(--spell);
+  color: var(--on-accent);
+  font-size: var(--fs-0);
   line-height: 1.1rem;
   text-align: center;
 }
@@ -5682,7 +7329,8 @@ details.settings-section > summary > h2 {
  * than the column it sits in, and says nothing this label does not.
  * Clipped rather than `display: none`, so it can still be reached by keyboard.
  */
-.campaign-card-panel__choose {
+.campaign-card-panel__choose,
+.reference-images__choose {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
@@ -5699,23 +7347,27 @@ details.settings-section > summary > h2 {
     transform var(--motion-fast) ease;
 }
 
-.campaign-card-panel__choose:hover {
+.campaign-card-panel__choose:hover,
+.reference-images__choose:hover {
   border-color: var(--gold);
   transform: translateY(-1px);
 }
 
-.campaign-card-panel__choose:has(input:focus-visible) {
+.campaign-card-panel__choose:has(input:focus-visible),
+.reference-images__choose:has(input:focus-visible) {
   outline: 2px solid var(--spell);
   outline-offset: 2px;
 }
 
-.campaign-card-panel__choose:has(input:disabled) {
+.campaign-card-panel__choose:has(input:disabled),
+.reference-images__choose:has(input:disabled) {
   cursor: default;
   opacity: 0.55;
   transform: none;
 }
 
-.campaign-card-panel__choose input {
+.campaign-card-panel__choose input,
+.reference-images__choose input {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -5735,9 +7387,13 @@ details.settings-section > summary > h2 {
 
 /* The preview card. A miniature of the shelf's, not a second design. */
 .tarot-chip {
-  --chip-edge: #cba45d;
-  --chip-cover: #352146;
-  --chip-cover-deep: #1b1128;
+  /* The defaults only: the printing of a real card arrives as custom
+     properties from `tarotBacks.tsx`, which is where the palettes live now.
+     Five classes repeating the same six colourways is how one of them ended up
+     missing. */
+  --chip-edge: var(--tarot-edge, #cba45d);
+  --chip-cover: var(--tarot-cover, #352146);
+  --chip-cover-deep: var(--tarot-cover-deep, #1b1128);
   display: grid;
   justify-items: center;
   gap: var(--space-1);
@@ -5747,18 +7403,13 @@ details.settings-section > summary > h2 {
   border: 1px solid color-mix(in srgb, var(--chip-edge) 60%, var(--border));
   border-radius: var(--radius-3);
   background:
-    radial-gradient(circle at 24% 14%, rgb(255 232 172 / 0.12), transparent 28%),
+    radial-gradient(circle at 24% 14%, color-mix(in srgb, var(--chip-edge) 12%, transparent), transparent 28%),
     linear-gradient(160deg, var(--chip-cover), var(--chip-cover-deep));
-  box-shadow: inset 0 0 1.6rem rgb(0 0 0 / 0.4), var(--shadow-sm);
+  box-shadow: inset 0 0 1.6rem color-mix(in srgb, var(--shadow-ink) 40%, transparent), var(--shadow-sm);
   color: #f8ecd0;
   text-align: center;
 }
 
-.tarot-chip--1 { --chip-edge: #83c6bd; --chip-cover: #163c48; --chip-cover-deep: #09242e; }
-.tarot-chip--2 { --chip-edge: #dfaa70; --chip-cover: #58302c; --chip-cover-deep: #2d1717; }
-.tarot-chip--3 { --chip-edge: #9fc47c; --chip-cover: #263f2d; --chip-cover-deep: #122218; }
-.tarot-chip--4 { --chip-edge: #92aee8; --chip-cover: #26345b; --chip-cover-deep: #121a35; }
-.tarot-chip--5 { --chip-edge: #d2a3be; --chip-cover: #493543; --chip-cover-deep: #271824; }
 
 .tarot-chip__numeral {
   color: var(--chip-edge);
@@ -5777,7 +7428,7 @@ details.settings-section > summary > h2 {
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--chip-edge) 70%, transparent);
   border-radius: 50%;
-  background: radial-gradient(circle at 50% 30%, rgb(255 232 172 / 0.14), transparent 68%);
+  background: radial-gradient(circle at 50% 30%, color-mix(in srgb, var(--chip-edge) 14%, transparent), transparent 68%);
   box-shadow:
     0 0 0 0.26rem color-mix(in srgb, var(--chip-cover-deep) 76%, transparent),
     0 0 0 0.3rem color-mix(in srgb, var(--chip-edge) 34%, transparent);
@@ -5873,7 +7524,7 @@ details.settings-section > summary > h2 {
 
 .tarot-option__numeral {
   font-family: var(--font-display);
-  font-size: 0.6rem;
+  font-size: var(--fs-0);
   font-weight: 700;
   letter-spacing: 0.18em;
   color: var(--gold);
@@ -5895,7 +7546,7 @@ details.settings-section > summary > h2 {
 }
 
 .tarot-option__name {
-  font-size: 0.7rem;
+  font-size: var(--fs-0);
   line-height: 1.2;
 }
 
@@ -5911,4 +7562,865 @@ details.settings-section > summary > h2 {
   .tarot-option:hover {
     transform: none;
   }
+}
+
+/* --- Menzioni nel prompt ------------------------------------------------- */
+
+/*
+ * A textarea cannot colour a word inside itself, so the coloured text is a
+ * mirror underneath it: same box, same font, same wrapping, painted with the
+ * names marked, while the textarea above keeps only its caret and its
+ * selection. The two must agree on every metric that affects line breaking —
+ * font, size, spacing, padding, width — or the highlight drifts off the words
+ * it is meant to be under.
+ */
+.mention-field__box {
+  position: relative;
+}
+
+/* Scoped under .mention-field on purpose: forms style their own fields with
+   `.some-form textarea { font: inherit; padding: … }`, which outranks a lone
+   class and silently gave the textarea another font size, line height and
+   padding than its mirror — the caret drifted even over plain text. Two
+   classes outrank any `.form textarea`. */
+.mention-field .mention-field__mirror,
+.mention-field .mention-field__input {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+  font: inherit;
+  font-size: var(--fs-2);
+  line-height: 1.5;
+  letter-spacing: normal;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  width: 100%;
+  /* The textarea narrows by its scrollbar once the text overflows, and the
+     mirror (overflow hidden) did not: the two wrapped at different words and
+     the caret drifted away from the painted text. Same gutter on both. */
+  scrollbar-gutter: stable;
+}
+
+.mention-field .mention-field__mirror {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  color: var(--text);
+  background: var(--surface);
+  pointer-events: none;
+}
+
+.mention-field .mention-field__input {
+  position: relative;
+  display: block;
+  resize: vertical;
+  color: transparent;
+  caret-color: var(--text);
+  background: transparent;
+}
+
+/*
+ * Placeholders belong to the palette, in every field, in both themes.
+ *
+ * Only the mention textarea below ever said so, and every other input in the app
+ * fell through to the browser's own `#757575` - a fixed grey chosen for neither
+ * table: measured at 3.88:1 on the night table, under the 4.5 that body text
+ * needs, and unchanged when the theme flips because a UA default does not know
+ * there is a theme.
+ */
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+.mention-field__input::placeholder {
+  color: var(--text-muted);
+}
+
+.mention-field__input:focus-visible {
+  outline: 2px solid var(--spell);
+  outline-offset: 1px;
+}
+
+/* Not a <mark>'s yellow: the colour is the species, and the shape says «this
+   word points at a record» without shouting over the sentence it sits in. */
+.mention-mark {
+  border-radius: var(--radius-1);
+  /* The tint reaches past the word, but the word must not move: the mirror has
+     to lay out exactly like the textarea's plain text, or every tag pushes what
+     follows it 0.2em ahead of the real caret — and, a few tags on, onto another
+     line. The negative margin gives back what the padding takes. */
+  padding: 0 0.1em;
+  margin: 0 -0.1em;
+  color: inherit;
+  background: var(--mention-tint, var(--surface-2));
+  box-shadow: inset 0 -0.12em 0 var(--mention-ink, var(--border-strong));
+}
+
+.mention-mark--character { --mention-ink: var(--spell); --mention-tint: rgb(118 88 216 / 0.16); }
+.mention-mark--npc { --mention-ink: var(--gold); --mention-tint: rgb(138 100 29 / 0.16); }
+.mention-mark--location { --mention-ink: var(--aether); --mention-tint: rgb(22 116 135 / 0.16); }
+.mention-mark--artifact { --mention-ink: var(--success); --mention-tint: rgb(12 163 12 / 0.14); }
+.mention-mark--faction { --mention-ink: var(--align-neg); --mention-tint: rgb(192 51 48 / 0.14); }
+.mention-mark--party { --mention-ink: var(--align-pos); --mention-tint: rgb(31 102 189 / 0.16); }
+.mention-mark--monster { --mention-ink: var(--danger); --mention-tint: rgb(179 38 30 / 0.14); }
+.mention-mark--look { --mention-ink: var(--text-muted); --mention-tint: rgb(120 120 120 / 0.16); }
+
+/* An `@word` nobody picked. Dotted rather than coloured: it is the absence of a
+   binding, and it has to read as «this did not take» while typing. */
+.mention-mark--unknown {
+  background: none;
+  box-shadow: none;
+  border-bottom: 1px dotted var(--text-muted);
+  color: var(--text-muted);
+}
+
+.mention-field__actions {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  margin-top: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.mention-field__trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-1);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.85rem;
+  min-height: 2.75rem;
+}
+
+.mention-field__trigger:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.mention-field__list {
+  position: relative;
+  z-index: 1;
+  margin: var(--space-1) 0 0;
+  padding: var(--space-1);
+  list-style: none;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-2);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-sm);
+  max-height: 15rem;
+  overflow-y: auto;
+}
+
+.mention-field__list button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-1);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  min-height: 2.75rem;
+}
+
+.mention-field__list button:hover,
+.mention-field__list button.is-active {
+  background: var(--surface-2);
+}
+
+.mention-field__name {
+  font-weight: 600;
+}
+
+.mention-field__note {
+  margin-left: auto;
+  color: var(--text-muted);
+}
+
+.mention-chip {
+  flex: none;
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-1);
+  font-size: var(--fs-0);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  /*
+   * The ink is pulled toward the theme's own text before it is painted.
+   *
+   * Each chip is an accent at full strength over a 16% tint of itself, which is
+   * a hue pair, not a contrast pair: measured on the light table all three came
+   * in at 3.68-3.92 against the 4.5 that 12px/700 needs. Mixing toward `--text`
+   * moves every ink away from its own background in both themes - darker on
+   * parchment, lighter on the night table - without giving any chip a second
+   * colour to keep in sync. Measured after: light 5.60/5.85/5.94, dark
+   * 8.01/10.91/11.71.
+   */
+  color: color-mix(in srgb, var(--mention-ink, var(--text-muted)) 62%, var(--text));
+  background: var(--mention-tint, var(--surface-2));
+}
+
+.mention-chip--character { --mention-ink: var(--spell); --mention-tint: rgb(118 88 216 / 0.16); }
+.mention-chip--npc { --mention-ink: var(--gold); --mention-tint: rgb(138 100 29 / 0.16); }
+.mention-chip--location { --mention-ink: var(--aether); --mention-tint: rgb(22 116 135 / 0.16); }
+.mention-chip--artifact { --mention-ink: var(--success-text); --mention-tint: rgb(12 163 12 / 0.14); }
+.mention-chip--faction { --mention-ink: var(--align-neg); --mention-tint: rgb(192 51 48 / 0.14); }
+.mention-chip--party { --mention-ink: var(--align-pos); --mention-tint: rgb(31 102 189 / 0.16); }
+.mention-chip--monster { --mention-ink: var(--danger); --mention-tint: rgb(179 38 30 / 0.14); }
+.mention-chip--look { --mention-ink: var(--text-muted); --mention-tint: rgb(120 120 120 / 0.16); }
+
+/* What each name will actually give the model. It sits under the field and not
+   in the confirmation modal because it is also a way of writing: seeing that a
+   place arrived as words is what makes somebody drop a name and keep a face. */
+.entity-image-generator__cast {
+  margin-top: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+  background: var(--surface-2);
+}
+
+.entity-image-generator__cast ul {
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: var(--space-1);
+}
+
+.entity-image-generator__cast li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.entity-image-generator__cast-name {
+  font-weight: 600;
+}
+
+.entity-image-generator__cast small {
+  color: var(--text-muted);
+}
+
+/* A picture that comes ticked by its own standing instruction, said where it is
+   noticed rather than only inside the panel that sets it. */
+.entity-image-generator__reference-always {
+  align-self: start;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-1);
+  font-size: var(--fs-0);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--gold);
+  background: var(--surface-2);
+}
+
+/* The token as it will be written, next to the name as it reads. Seeing
+   `@Astrid_Foe` in the list is what makes the underscores obvious rather than
+   surprising the first time somebody types one. */
+.mention-field__token {
+  color: var(--text-muted);
+  font-size: var(--fs-1);
+}
+
+/* --- Scene: le immagini della campagna ---------------------------------- */
+
+.scenes-composer {
+  margin: var(--space-4) 0 var(--space-6);
+  padding: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+  background: var(--surface);
+  display: grid;
+  gap: var(--space-3);
+  width: 100%;
+  max-width: 44rem;
+}
+
+.scenes-page > .settings-hint {
+  max-width: 65ch;
+}
+
+.scenes-composer > label,
+.scenes-composer__controls > label,
+.scenes-direction label {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.scenes-composer select {
+  min-height: 2.75rem;
+}
+
+.scenes-composer__controls {
+  display: flex;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.scenes-direction {
+  padding: var(--space-3) 0 0;
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+}
+
+.scenes-direction > summary {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.scenes-direction > summary small {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.scenes-direction[open] > summary {
+  margin-bottom: var(--space-3);
+}
+
+.scenes-inline-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border));
+  border-radius: var(--radius-2);
+  background: color-mix(in srgb, var(--danger) 7%, var(--surface));
+  color: var(--danger);
+}
+
+.scenes-inline-error button,
+.scenes-query-error > button {
+  min-height: 2.75rem;
+  flex: none;
+}
+
+/* A picture being offered, not applied — the same provisional panel the portrait
+   generator has always used for this exact moment, which this block was missing.
+   Without it the decision floated on the page background with nothing saying the
+   scene is not filed yet. */
+.scenes-preview {
+  display: grid;
+  gap: var(--space-4);
+  justify-items: start;
+  padding: var(--space-4);
+  border: 1px solid color-mix(in srgb, var(--spell) 34%, var(--border));
+  border-radius: var(--radius-4);
+  background: color-mix(in srgb, var(--surface-raised) 94%, var(--spell) 6%);
+}
+
+.scenes-preview__image,
+.scenes-grid__image {
+  position: relative;
+}
+
+.scenes-preview__image {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--gold) 32%, var(--border));
+  border-radius: var(--radius-3);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-sm);
+}
+
+.scenes-preview__image img {
+  display: block;
+  max-width: 100%;
+  max-height: 60vh;
+  object-fit: contain;
+}
+
+/* Tight inside the group, generous around it: these sentences describe one
+   picture, and the `--space-4` above and below them is what makes the buttons
+   read as the next thing rather than the fourth line of text. */
+.scenes-preview__facts {
+  display: grid;
+  gap: var(--space-2);
+  /* Two sentences of muted prose run past comfortable measure on a wide table
+     otherwise; the decision under them is what the eye should reach. */
+  max-width: 65ch;
+}
+
+/* A receipt, not a second instruction. It was `.settings-hint` like the line
+   above it — same size, same colour — so the only sentence in this block that
+   names money had no more weight than anything else. */
+.scenes-preview__receipt {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-1);
+}
+
+/* What the records were asked for and did not hold: a gap in the evidence, and
+   the one line here that changes whether the picture is worth keeping. */
+.scenes-preview__missing {
+  padding-inline-start: var(--space-3);
+  border-inline-start: 1px solid color-mix(in srgb, var(--gold) 55%, transparent);
+}
+
+.scenes-preview__missing ul {
+  display: grid;
+  gap: var(--space-1);
+  margin: var(--space-1) 0 0;
+  padding-inline-start: var(--space-4);
+}
+
+/* Two kinds of decision, and until now a flat pile of four buttons said so
+   nowhere: the rows were separated by nothing at all, and three of the four were
+   native browser chrome next to one violet primary. Keeping and discarding end
+   the job; the pair below buys another picture. */
+.scenes-preview__decisions {
+  display: grid;
+  gap: var(--space-4);
+  justify-items: start;
+  width: 100%;
+}
+
+.scenes-preview__settle,
+.scenes-preview__again-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.scenes-preview__again {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+  width: 100%;
+  padding-top: var(--space-4);
+  border-top: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+}
+
+.scenes-preview__again-label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--fs-0);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+/* The indicator is a descendant of the label, so it inherits the label's voice:
+   without this its tooltip — a full sentence — would render uppercase and
+   letterspaced. */
+.scenes-preview__again-label .ai-cost-indicator {
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+/* Nothing in this app styles a bare `button` — every area scopes its own — so
+   `Correggi` and `Ridisegna` rendered as system chrome, and `.danger-button`,
+   which only sets a colour and a border colour, rendered as system chrome with
+   red text. Three of the four decisions were the browser's.
+   `.arcane-button` is the fourth and is fully dressed already, so it is excluded
+   rather than overridden underneath: a `button:hover` here outranks any
+   `.arcane-button` rule written below it, and the primary went black on hover —
+   `--surface-2` under `--on-accent`, which is near-black ink on the night
+   table. */
+.scenes-preview__settle button:not(.arcane-button),
+.scenes-preview__again-buttons button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 2.75rem;
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+  background: var(--surface-raised);
+  color: var(--text);
+  font: inherit;
+  font-weight: 700;
+  transition:
+    border-color var(--motion-fast) ease,
+    background var(--motion-fast) ease;
+}
+
+.scenes-preview__settle button:not(.arcane-button):hover:not(:disabled),
+.scenes-preview__again-buttons button:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+
+.scenes-preview__settle button:disabled,
+.scenes-preview__again-buttons button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.scenes-preview__settle .danger-button:hover:not(:disabled) {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface-raised));
+}
+
+/* The correction dialog's field. Nothing in the app styles a bare `textarea` —
+   every form does it itself — so this one inherited the browser's: a 400px-wide
+   Monaco box that ignored the dialog it was in. */
+.scenes-correction {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-bottom: var(--space-3);
+  font-size: var(--fs-1);
+}
+
+.scenes-correction textarea {
+  width: 100%;
+  min-height: 6rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+
+.scenes-correction textarea:focus-visible {
+  border-color: var(--spell);
+  box-shadow: 0 0 0 3px var(--glow);
+  outline: none;
+}
+
+/* The cost indicator is not a third button: it belongs beside the price it
+   explains, not in the queue of things to press. */
+.modal-actions > .ai-cost-indicator {
+  margin-right: auto;
+}
+
+/* `auto-fit`, so one look fills the row instead of holding a 16rem column with
+   three empty ones beside it. A look is the thing being looked at, and there is
+   usually one. */
+.looks-list {
+  list-style: none;
+  margin: var(--space-4) 0 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+}
+
+/* `auto-fill`, and here the difference is the whole point: these are previews of
+   a gallery, and a gallery holding one picture must not answer by making that
+   picture 946px tall. `auto-fit` collapses the empty tracks and lets the single
+   item stretch across all of them — right for a look, wrong for a thumbnail.
+   `auto-fill` keeps the columns, so one scene stays the size of one scene. */
+.scenes-grid {
+  list-style: none;
+  margin: var(--space-4) 0 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr));
+}
+
+.scenes-grid li {
+  border: 1px solid color-mix(in srgb, var(--gold) 28%, var(--border));
+  border-radius: var(--radius-4);
+  background: linear-gradient(155deg, var(--surface-raised), var(--surface));
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+
+.scenes-grid__image {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.scenes-grid__image img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+}
+
+.scenes-grid__meta {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-3);
+}
+
+.scenes-grid__prompt {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--fs-1);
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.scenes-query-error {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3);
+}
+
+@media (max-width: 40rem) {
+  .scenes-inline-error,
+  .scenes-direction > summary {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .scenes-inline-error button {
+    width: 100%;
+  }
+}
+
+/* Who the picture shows, as the description named them. */
+.scenes-grid__subjects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+/* --- Varianti ------------------------------------------------------------ */
+
+.entity-looks {
+  margin-top: var(--space-5);
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-4);
+}
+
+.entity-looks__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--space-3);
+}
+
+.looks-list li {
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+  background: var(--surface);
+}
+
+.looks-list__head {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.looks-list__head strong {
+  flex: 1 1 12rem;
+  min-width: 0;
+  margin-right: auto;
+}
+
+.looks-list__head :is(strong, code) {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+/* A grid and not a flex row: three pictures share the card evenly, and one
+   picture gets the whole width for its tags instead of a 6rem sliver. */
+.looks-list__entries {
+  list-style: none;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: var(--space-3);
+}
+
+/* The picture stays a 6rem square; what it is for does not. The roles used to
+   be one `·`-joined string inside that same 6rem, which wrapped seven tags into
+   an unreadable vertical ribbon. */
+.looks-list__entries li {
+  padding: 0;
+  border: 0;
+  background: none;
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.looks-list__entries img {
+  width: 100%;
+  max-width: 6rem;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: var(--radius-1);
+}
+
+/*
+ * Applying a saved look, above the pictures it acts on.
+ *
+ * These rules went missing once already: a backgrounded shell that was meant to
+ * append them hung before it ever ran, and the class shipped naming nothing.
+ * Nothing in the toolchain catches that — `npm run lint` runs in CI and knows no
+ * CSS — so a class name is only ever written when it exists here.
+ */
+.entity-image-generator__presets {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.entity-image-generator__presets select {
+  max-width: 18rem;
+}
+
+/* The description field and its mention list are one block: the list is
+   positioned under the field, not floated over the page. */
+.mention-field {
+  display: block;
+}
+
+.scenes-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+/* The read-only banner: red, boxed and above the form it is about.
+   It used to be a line of hint text among other lines of hint text, which is
+   the same as not being there — see `ReadOnlyNotice`. */
+.readonly-notice {
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+  margin: var(--space-4) 0;
+  padding: var(--space-4);
+  border: 2px solid var(--danger);
+  border-radius: var(--radius-4);
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.readonly-notice__icon {
+  flex: none;
+  margin-top: 0.1em;
+}
+
+/* One row of tabs over a page of unrelated settings — see `Tabs`. Scrolls
+   sideways rather than wrapping: six labels on a phone are a strip to swipe,
+   not three rows of buttons pretending to be a menu. */
+.tabs {
+  display: flex;
+  gap: var(--space-1);
+  overflow-x: auto;
+  margin: var(--space-5) 0 var(--space-4);
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--border);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--spell) 55%, var(--border)) transparent;
+  scroll-snap-type: x proximity;
+  overscroll-behavior-inline: contain;
+  mask-image: linear-gradient(90deg, transparent 0, #000 0.7rem, #000 calc(100% - 0.7rem), transparent 100%);
+}
+
+.tabs__tab {
+  flex: none;
+  padding: var(--space-3) var(--space-4);
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: var(--fs-2);
+  white-space: nowrap;
+  cursor: pointer;
+  scroll-snap-align: start;
+}
+
+.tabs__tab:hover {
+  color: var(--text);
+}
+
+.tabs__tab.is-current {
+  color: var(--text);
+  border-bottom-color: var(--spell);
+  font-weight: 600;
+}
+
+/* A tab's panel keeps the rhythm its sections used to get from `.settings-page`:
+   before the tabs they were its direct children. */
+.tabs__panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+}
+
+.tabs__panel[hidden] {
+  display: none;
+}
+
+.resource-protection-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-5);
+  /* Stays under the header instead of scrolling away: a table that scrolls past
+     the one sentence explaining why nothing records is a table that never read
+     it. */
+  position: sticky;
+  top: var(--app-header-h);
+  z-index: 9;
+  border-bottom: 2px solid var(--warning);
+  background: color-mix(in srgb, var(--warning) 16%, var(--surface));
+  color: var(--text);
+}
+
+.resource-protection-banner--degraded {
+  border-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 14%, var(--surface));
+}
+
+.resource-protection-banner > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  align-items: baseline;
+}
+
+.resource-protection-banner__resources {
+  font-weight: 700;
+}
+
+@media (max-width: 48rem) {
+  .resource-protection-banner {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}
+
+/* Labels may be compact; text controls always use the body type scale. */
+:is(.form-field, .settings-form, .settings-section, .entity-editor, .report-form, .data-card-sort)
+  :is(select, textarea, input:where(:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color']))) {
+  font-size: var(--fs-2);
+  font-weight: 400;
 }

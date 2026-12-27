@@ -2,6 +2,7 @@ import type { EntityRow, EntityType } from '../api/types';
 import type { Messages } from '../i18n/messages';
 import type { Column } from '../components/DataTable';
 import { AlignmentCell } from '../components/AlignmentCell';
+import { Badge } from '../components/Badge';
 import type { EthicalAlignment, MoralAlignment } from '../components/AlignmentBar';
 import { ReputationMeter } from '../components/ReputationMeter';
 import type { ReputationLevel } from '../api/types';
@@ -16,7 +17,7 @@ interface ColumnSpec {
     key: string;
     labelKey: FieldKey;
     /** Defaults to the plain formatted value of `key`. */
-    render?: (row: EntityRow) => React.ReactNode;
+    render?: (row: EntityRow, t: Messages) => React.ReactNode;
     /** Public sort key, matching the SORTABLE whitelist in campaigns.controller.ts. */
     sortKey?: string;
 }
@@ -87,6 +88,15 @@ const SPECS: Partial<Record<EntityType, ColumnSpec[]>> = {
     quests: [
         { key: 'title', labelKey: 'title' },
         { key: 'status', labelKey: 'status' },
+        {
+            key: 'type',
+            labelKey: 'type',
+            // The same badge the detail page shows, so a list and a card do not disagree.
+            render: (row, t) => {
+                const type = row.type === 'MAJOR' || row.type === 'MINOR' ? row.type : null;
+                return type ? <Badge tone="neutral">{t.quests.types[type]}</Badge> : null;
+            },
+        },
     ],
     inventory: [
         { key: 'item_name', labelKey: 'item', render: (row) => <InventoryNameCell row={row} /> },
@@ -102,7 +112,12 @@ const SPECS: Partial<Record<EntityType, ColumnSpec[]>> = {
         { key: 'status', labelKey: 'status', sortKey: 'status' },
     ],
     bestiary: [
-        { key: 'name', labelKey: 'name', sortKey: 'name' },
+        {
+            key: 'name',
+            labelKey: 'name',
+            sortKey: 'name',
+            render: (row) => <EntityNameCell row={row} field="name" icon="bestiary" shape="portrait" />,
+        },
         { key: 'status', labelKey: 'status', sortKey: 'status' },
     ],
     sessions: [
@@ -131,16 +146,17 @@ export function columnsFor(
         key: spec.key,
         label: t.fields[spec.labelKey],
         sortKey: spec.sortKey,
-        render: spec.render ?? ((row: EntityRow) =>
-            spec.key === 'status'
+        render: spec.render
+            ? (row: EntityRow) => spec.render!(row, t)
+            : (row: EntityRow) => (spec.key === 'status'
                 ? <StatusBadge status={row[spec.key] == null ? null : String(row[spec.key])} />
                 : formatCellValue(row[spec.key], spec.key, locale)),
     }));
 }
 
-/** Which row field is the identifier to link to the detail route — short_id for most, but characters/sessions differ (see the web app's data map). */
+/** Which row field is the identifier to link to the detail route — short_id for every species now that characters have one; sessions keep their own id. */
 export const ID_FIELD: Record<EntityType, string> = {
-    characters: 'user_id',
+    characters: 'short_id',
     npcs: 'short_id',
     locations: 'short_id',
     factions: 'short_id',
@@ -167,18 +183,31 @@ export const HIDDEN_DETAIL_FIELDS = new Set([
     'manual_description',
     'first_session_id',
     'last_updated_session_id',
-    'owner_id',
     'owner_type',
     'faction_id',
     'entity_id',
+    // Shown as the portrait at the top of the page. Left in, it printed the
+    // whole media record — ids, urls, focal point — as a paragraph of JSON.
+    'image',
 ]);
 
 export function formatCellValue(value: unknown, key: string, locale?: string): string {
     if (value === null || value === undefined) return '—';
+    // A column holding a record is a column this generic dump cannot render:
+    // `String(value)` turns it into JSON in the middle of the page. Nothing
+    // beats naming the field and showing it properly, but nothing is better
+    // than that.
+    if (typeof value === 'object') return '—';
     const dateKeys = new Set(['start_time', 'timestamp', 'acquired_at', 'last_seen', 'last_updated']);
     if (dateKeys.has(key) && typeof value === 'number') {
         const milliseconds = value < 100_000_000_000 ? value * 1_000 : value;
         return new Date(milliseconds).toLocaleDateString(locale);
+    }
+    // SQLite's CURRENT_TIMESTAMP: 'YYYY-MM-DD HH:MM:SS', in UTC and without a zone.
+    // It reached the page as that raw string on every «Updated» row.
+    if (dateKeys.has(key) && typeof value === 'string' && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(value)) {
+        const date = new Date(`${value.replace(' ', 'T')}${/[zZ]|[+-]\d{2}:?\d{2}$/.test(value) ? '' : 'Z'}`);
+        if (!Number.isNaN(date.getTime())) return date.toLocaleDateString(locale);
     }
     if (typeof value === 'string' && value.startsWith('[')) {
         try {
@@ -190,4 +219,18 @@ export function formatCellValue(value: unknown, key: string, locale?: string): s
     }
     if (typeof value === 'object') return JSON.stringify(value);
     return String(value);
+}
+
+/**
+ * The name to show when a row has to be named back to the reader — the delete
+ * confirmation, in the sheet and in the list alike. Every family keeps its own
+ * idea of what its name is.
+ */
+export function entityDisplayName(row: EntityRow | null | undefined, entityType: EntityType): string {
+    if (!row) return '';
+    if (entityType === 'locations') return `${row.macro_location} — ${row.micro_location}`;
+    if (entityType === 'quests') return String(row.title ?? '');
+    if (entityType === 'inventory') return String(row.item_name ?? '');
+    if (entityType === 'timeline') return String(row.description ?? '').slice(0, 80);
+    return String(row.name ?? '');
 }

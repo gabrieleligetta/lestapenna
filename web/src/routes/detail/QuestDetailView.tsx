@@ -9,6 +9,8 @@ import { ErrorState, Loading } from '../../components/StateViews';
 import { useLocale, useT } from '../../i18n';
 import { formatCellValue } from '../entityConfig';
 import { EntityDetailHeader } from '../../components/EntityDetailHeader';
+import { SessionLink } from '../../components/SessionLink';
+import { DescriptionOwnership } from '../../components/DescriptionOwnership';
 
 /**
  * Edit and delete no longer live here: `EntityAdminBar` provides them, the same
@@ -64,12 +66,17 @@ export function QuestDetailView({
                         <section className="quest-detail__prose">
                             <h2>{t.fields.description}</h2>
                             <p>{quest.description}</p>
+                            <DescriptionOwnership isManual={quest.description_is_manual} />
                         </section>
                     )}
                     <FieldList fields={[
                         { key: 'created', label: t.quests.created, value: formatCellValue(quest.created_at, 'created_at', locale) },
                         { key: 'updated', label: t.fields.updated, value: formatCellValue(quest.last_updated, 'last_updated', locale) },
-                        { key: 'session', label: t.fields.session, value: quest.session_id },
+                        {
+                            key: 'session',
+                            label: t.fields.session,
+                            value: quest.session_id ? <SessionLink sessionId={quest.session_id} /> : null,
+                        },
                         { key: 'id', label: t.fields.id, value: quest.short_id },
                     ]} />
                 </div>

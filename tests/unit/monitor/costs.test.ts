@@ -1,4 +1,5 @@
-import { calculateCost, resolvePricing } from '../../../src/monitor/costs';
+import { resolvePricing } from '../../../src/monitor/costs';
+import { costUsdFor, resolvePricingFor } from '../../../src/services/pricingSource';
 
 describe('monitor/costs', () => {
     describe('resolvePricing', () => {
@@ -23,24 +24,58 @@ describe('monitor/costs', () => {
         });
     });
 
-    describe('calculateCost', () => {
-        it('computes cost from input/output/cached tokens using the resolved rates', () => {
+    // `calculateCost` was removed: it answered 0 — «free» — for a model it could
+    // not price, which is how real spend on a newly released model was booked as
+    // nothing. These cover the replacement, which has to keep the two apart.
+    describe('costing an unpriceable model', () => {
+        // `cached` is a SUBSET of `input`, which is how every provider reports it. This test
+        // used to assert the opposite — full rate on all 1.000.000 input tokens *plus* the
+        // discount on the 500.000 cached ones — and so locked in a double charge that made a
+        // cache hit read as more expensive than a miss.
+        it('bills the cached share once, at the cached rate, and only the rest at full price', () => {
             const pricing = resolvePricing('claude-sonnet-5')!;
-            const cost = calculateCost('claude-sonnet-5', 1_000_000, 1_000_000, 500_000);
-            const expected = pricing.input + pricing.output + 0.5 * pricing.cachedInput;
-            expect(cost).toBeCloseTo(expected, 6);
+            const cost = costUsdFor(
+                resolvePricingFor('anthropic', 'claude-sonnet-5'),
+                { input: 1_000_000, output: 1_000_000, cached: 500_000 },
+            );
+            expect(cost).toBeCloseTo(0.5 * pricing.input + pricing.output + 0.5 * pricing.cachedInput, 6);
         });
 
-        it('returns 0 and warns for an unknown model', () => {
-            const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
-            expect(calculateCost('totally-made-up-model', 1000, 1000)).toBe(0);
-            expect(warnSpy).toHaveBeenCalled();
-            warnSpy.mockRestore();
+        it('costs less as more of the same prompt comes from cache', () => {
+            const route = resolvePricingFor('anthropic', 'claude-sonnet-5');
+            const miss = costUsdFor(route, { input: 1_000_000, output: 0, cached: 0 })!;
+            const half = costUsdFor(route, { input: 1_000_000, output: 0, cached: 500_000 })!;
+            const hit = costUsdFor(route, { input: 1_000_000, output: 0, cached: 1_000_000 })!;
+            expect(half).toBeLessThan(miss);
+            expect(hit).toBeLessThan(half);
         });
 
-        it('defaults cachedInputTokens to 0 when omitted', () => {
+        it('never bills a negative amount if a provider reports more cached than prompt tokens', () => {
+            const cost = costUsdFor(
+                resolvePricingFor('anthropic', 'claude-sonnet-5'),
+                { input: 100, output: 0, cached: 5_000 },
+            )!;
+            expect(cost).toBeGreaterThan(0);
+        });
+
+        it('says null, not zero, when no rate is known', () => {
+            const resolved = resolvePricingFor('openai', 'totally-made-up-model');
+            expect(resolved.source).toBe('unknown');
+            expect(costUsdFor(resolved, { input: 1000, output: 1000 })).toBeNull();
+        });
+
+        it('keeps a genuinely free local model distinct from an unpriced one', () => {
+            const local = resolvePricingFor('ollama', 'whatever-runs-here');
+            expect(local.source).toBe('free');
+            expect(costUsdFor(local, { input: 1000, output: 1000 })).toBe(0);
+        });
+
+        it('treats omitted cached tokens as zero', () => {
             const pricing = resolvePricing('gpt-4o-mini')!;
-            const cost = calculateCost('gpt-4o-mini', 1_000_000, 1_000_000);
+            const cost = costUsdFor(
+                resolvePricingFor('openai', 'gpt-4o-mini'),
+                { input: 1_000_000, output: 1_000_000 },
+            );
             expect(cost).toBeCloseTo(pricing.input + pricing.output, 6);
         });
     });

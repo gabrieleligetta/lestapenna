@@ -120,6 +120,7 @@ async function sendIliadboxWakeRequest(
 
 export const iliadboxWakeMethod: WakeMethod = {
     id: 'iliadbox',
+    optIn: true,
     label: 'Iliadbox / Freebox router API',
     description: 'Fa emettere il magic packet al router stesso: utile quando il pacchetto non riesce ad arrivare in LAN da fuori.',
     fields: [

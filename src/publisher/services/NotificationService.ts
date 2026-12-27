@@ -48,8 +48,8 @@ export class NotificationService {
     /**
      * Sends email recap of the session
      */
-    async sendEmailRecap(sessionId: string, campaignId: number, summary: any): Promise<void> {
-        await sendSessionRecap(
+    async sendEmailRecap(sessionId: string, campaignId: number, summary: any, archiveOnly = false) {
+        return sendSessionRecap(
             sessionId,
             campaignId,
             summary.log || [],
@@ -63,7 +63,8 @@ export class NotificationService {
             summary.character_growth,
             summary.party_alignment_change,
             summary.artifacts,
-            summary.artifact_events
+            summary.artifact_events,
+            archiveOnly,
         );
     }
 

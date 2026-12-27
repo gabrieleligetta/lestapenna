@@ -9,7 +9,9 @@ import { aiConfirmSameEntity } from './semantic';
 import { createNameReconciler, createBatchDeduper } from './entityReconciler';
 
 type MonsterInput = {
+    id?: string;
     name: string;
+    previous_name?: string;
     status?: string;
     description?: string;
     abilities?: string[];
@@ -21,6 +23,7 @@ const reconcile = createNameReconciler<any>({
     label: 'Monster Reconcile',
     listEntities: listAllMonsters,
     getName: m => m.name,
+    getShortId: m => m.short_id,
     getDescription: m => m.description || '',
     // Short names (goblin, orc…) need more similarity to become candidates.
     nameThreshold: (a, b) => Math.min(a.length, b.length) < 6 ? 0.7 : 0.6,

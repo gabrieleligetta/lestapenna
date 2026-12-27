@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type MouseEvent } from 'react';
 
 const FOCUSABLE_SELECTOR =
     'button, a, input, select, textarea, [tabindex]:not([tabindex="-1"])';
@@ -57,9 +57,33 @@ export function useDialogBehaviour<T extends HTMLElement = HTMLDivElement>(
         document.addEventListener('keydown', onKeyDown);
         return () => {
             document.removeEventListener('keydown', onKeyDown);
-            previouslyFocused.current?.focus();
+            const returnTo = previouslyFocused.current;
+            // Modal registration and the shell's inert state settle after this
+            // cleanup. Focusing an inert trigger here silently loses the focus.
+            requestAnimationFrame(() => {
+                if (returnTo?.isConnected && !returnTo.closest('[inert]')) returnTo.focus();
+            });
         };
     }, [open]);
 
     return dialogRef;
+}
+
+/**
+ * Props for a scrim that closes its dialog when clicked — but only when the
+ * press started on the scrim too. A `click` goes to the nearest common ancestor
+ * of mousedown and mouseup, so selecting text inside a dialog and letting go
+ * past its edge "clicked" the scrim and threw the whole form away.
+ */
+export function useBackdropDismiss(onClose: () => void) {
+    const pressedOnBackdrop = useRef(false);
+    return {
+        onMouseDown: (event: MouseEvent) => {
+            pressedOnBackdrop.current = event.target === event.currentTarget;
+        },
+        onClick: (event: MouseEvent) => {
+            if (pressedOnBackdrop.current && event.target === event.currentTarget) onClose();
+            pressedOnBackdrop.current = false;
+        },
+    };
 }

@@ -26,7 +26,6 @@ function costMetrics(): NonNullable<SessionMetrics['costMetrics']> {
             openai: 0.011,
             gemini: 0,
             ollama: 0,
-            'ollama-cloud': 0,
             anthropic: 0,
         },
     };

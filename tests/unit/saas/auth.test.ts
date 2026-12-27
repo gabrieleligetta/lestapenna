@@ -26,6 +26,8 @@ import { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { FastifyInstance } from 'fastify';
 import { DiscordOAuthService } from '../../../src/api/auth/discordOAuth.service';
 import * as discordClientModule from '../../../src/discordClient';
+import { db, campaignRepository } from '../../../src/db';
+import { config } from '../../../src/config';
 
 const mockedAxios = axios as jest.Mocked<typeof axios>;
 const mockedGetDiscordClient = discordClientModule.getDiscordClient as jest.Mock;
@@ -93,6 +95,38 @@ describe('Discord OAuth2 login (Fase 2.2)', () => {
         // Bot is only actually installed in one of the two guilds the user belongs to.
         mockedGetDiscordClient.mockReturnValue({
             guilds: { cache: new Map([[MEMBER_GUILD_WITH_BOT.id, {}]]) },
+        });
+    });
+
+    describe('GET /api/v1/me/guilds', () => {
+        it('leaves out a server the bot is told to ignore', async () => {
+            // The bot is a member of it — it is in the cache above — and that is
+            // exactly why it used to show up: the ignore list only ever gated
+            // the Discord dispatcher, so the site offered a table that would
+            // never answer a command.
+            const ignored = config.discord.ignoreGuildIds;
+            config.discord.ignoreGuildIds = [MEMBER_GUILD_WITH_BOT.id];
+            try {
+                const start = await fastify.inject({ method: 'GET', url: '/api/v1/auth/discord' });
+                const state = new URL(start.headers.location as string).searchParams.get('state')!;
+                const oauthStateCookie = extractCookie(start.headers['set-cookie'], 'lp_oauth_state')!;
+                const callback = await fastify.inject({
+                    method: 'GET',
+                    url: `/api/v1/auth/discord/callback?code=fake-code&state=${state}`,
+                    headers: { cookie: `lp_oauth_state=${oauthStateCookie}` },
+                });
+                const sessionCookie = extractCookie(callback.headers['set-cookie'], 'lp_session');
+
+                const guilds = await fastify.inject({
+                    method: 'GET',
+                    url: '/api/v1/me/guilds',
+                    headers: { cookie: `lp_session=${sessionCookie}` },
+                });
+
+                expect(JSON.parse(guilds.payload)).toEqual([]);
+            } finally {
+                config.discord.ignoreGuildIds = ignored;
+            }
         });
     });
 
@@ -169,6 +203,15 @@ describe('Discord OAuth2 login (Fase 2.2)', () => {
                 name: MEMBER_GUILD_WITH_BOT.name,
                 icon: null,
                 canManage: true,
+                campaignCount: 0,
+                resourceState: 'healthy',
+                // A server that has just installed the bot owes both halves, and
+                // the site uses these to open the guided setup instead of a
+                // shelf of decks nobody can record into yet.
+                needsKeys: true,
+                needsStorage: true,
+                needsSetup: true,
+                deck: { motif: null, ground: null, metal: null },
             });
 
             // 5. Logout destroys the session
@@ -250,20 +293,21 @@ describe('Discord OAuth2 login (Fase 2.2)', () => {
      * closed until the documents are accepted, identity stays open so the
      * acceptance screen can work at all.
      */
-    describe('legal gate', () => {
-        async function loggedInCookie(): Promise<string> {
-            const start = await fastify.inject({ method: 'GET', url: '/api/v1/auth/discord' });
-            const location = new URL(start.headers.location as string);
-            const state = location.searchParams.get('state')!;
-            const oauthStateCookie = extractCookie(start.headers['set-cookie'], 'lp_oauth_state')!;
-            const callback = await fastify.inject({
-                method: 'GET',
-                url: `/api/v1/auth/discord/callback?code=fake-code&state=${state}`,
-                headers: { cookie: `lp_oauth_state=${oauthStateCookie}` },
-            });
-            return extractCookie(callback.headers['set-cookie'], 'lp_session')!;
-        }
+    /** Walks the whole OAuth dance and hands back the session cookie it ends with. */
+    async function loggedInCookie(): Promise<string> {
+        const start = await fastify.inject({ method: 'GET', url: '/api/v1/auth/discord' });
+        const location = new URL(start.headers.location as string);
+        const state = location.searchParams.get('state')!;
+        const oauthStateCookie = extractCookie(start.headers['set-cookie'], 'lp_oauth_state')!;
+        const callback = await fastify.inject({
+            method: 'GET',
+            url: `/api/v1/auth/discord/callback?code=fake-code&state=${state}`,
+            headers: { cookie: `lp_oauth_state=${oauthStateCookie}` },
+        });
+        return extractCookie(callback.headers['set-cookie'], 'lp_session')!;
+    }
 
+    describe('legal gate', () => {
         it('refuses campaign data until the documents are accepted', async () => {
             const sessionCookie = await loggedInCookie();
 
@@ -285,6 +329,43 @@ describe('Discord OAuth2 login (Fase 2.2)', () => {
             expect((await fastify.inject({ method: 'GET', url: '/api/v1/me', headers: header })).statusCode).toBe(200);
             expect((await fastify.inject({ method: 'GET', url: '/api/v1/me/legal', headers: header })).statusCode).toBe(200);
             expect((await fastify.inject({ method: 'POST', url: '/api/v1/auth/logout', headers: header })).statusCode).toBe(200);
+        });
+    });
+
+    /**
+     * How many campaigns a server holds, answered by the list of servers.
+     *
+     * The site draws a server as a deck and deals one card per campaign the
+     * moment the deck is chosen — before the campaigns themselves have been
+     * asked for. Getting the number from this endpoint is what lets the deal
+     * start on the click rather than on a round trip.
+     */
+    describe('campaign count', () => {
+        const created: number[] = [];
+
+        afterAll(() => {
+            for (const id of created) db.prepare('DELETE FROM campaigns WHERE id = ?').run(id);
+        });
+
+        it('counts the campaigns of each server it returns', async () => {
+            created.push(campaignRepository.createCampaign(MEMBER_GUILD_WITH_BOT.id, 'Deck Test One'));
+            created.push(campaignRepository.createCampaign(MEMBER_GUILD_WITH_BOT.id, 'Deck Test Two'));
+            // A campaign in a server the caller cannot see must not be counted
+            // into one they can.
+            created.push(campaignRepository.createCampaign(MEMBER_GUILD_WITHOUT_BOT.id, 'Somebody Else’s Table'));
+
+            const sessionCookie = await loggedInCookie();
+            const response = await fastify.inject({
+                method: 'GET',
+                url: '/api/v1/me/guilds',
+                headers: { cookie: `lp_session=${sessionCookie}` },
+            });
+
+            expect(response.statusCode).toBe(200);
+            const body = JSON.parse(response.payload);
+            expect(body).toHaveLength(1);
+            expect(body[0].id).toBe(MEMBER_GUILD_WITH_BOT.id);
+            expect(body[0].campaignCount).toBe(2);
         });
     });
 });

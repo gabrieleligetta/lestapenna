@@ -1,13 +1,9 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { config } from '../../config';
+import { toolOfferFor } from './toolBudget';
+import { addAgentUsage, attachAgentCheckpoint, attachAgentUsage, inlineCachedPrefix, newAgentUsage, toolResultEnvelope, validateAgentOutputContent, withoutAction } from './runtime';
 import { safeJsonParse } from '../helpers';
-import { isRetryableAnthropicError } from '../anthropicNativeGenerate';
+import { anthropicClient, isRetryableAnthropicError, supportsTemperature } from '../anthropicNativeGenerate';
 import { toFullyRequiredJsonSchema } from './outputSchemas';
-
-/** The Claude 5 models (Sonnet, Fable) use adaptive thinking and do not support `temperature`. */
-function supportsTemperature(model: string): boolean {
-    return !model.startsWith('claude-sonnet-5') && !model.startsWith('claude-fable-5');
-}
 
 /**
  * Claude Sonnet 5/Fable 5 have adaptive thinking ON BY DEFAULT (no `thinking`
@@ -21,21 +17,30 @@ function supportsTemperature(model: string): boolean {
 function usesAdaptiveThinkingByDefault(model: string): boolean {
     return model.startsWith('claude-sonnet-5') || model.startsWith('claude-fable-5');
 }
-import type { AgentRunOptions, AgentRunResult, AgentTool } from './runtime';
-import { getPooled, poolCacheKey } from '../ai/clientPool';
-import { fingerprintOf } from '../ai/providerFactory';
+import type { AgentRunOptions, AgentRunResult, AgentTool, AnthropicAgentCheckpoint } from './runtime';
 import type { ResolvedCredentials } from '../ai/types';
+import {
+    ENOUGH_TOOLS,
+    JSON_ONLY,
+    TOOL_BUDGET_SPENT,
+    TOOL_REQUIRED_FIRST,
+    incompleteAnswer,
+    missingRequiredTools,
+    unknownTool,
+} from './steering';
 
-const DEFAULT_MAX_TOKENS = 16384;
+/**
+ * How many tokens one agentic answer may be.
+ *
+ * 16384 for everything was a single constant shared by the Analyst's whole-session extraction and
+ * the Writer's narration, against a provider ceiling of 128.000 (`resolver.ts` PROVIDER_CONTEXT_LIMITS).
+ * The largest legitimate extraction measured on production material is 22.944 tokens — above the
+ * old cap — so an answer could be cut off and look merely short.
+ */
+const DEFAULT_MAX_TOKENS = parseInt(process.env.ANTHROPIC_AGENT_MAX_TOKENS || '', 10) || 64_000;
 
 /** The table's Anthropic client, from the pool: never an environment singleton. */
-function getAnthropicAi(creds: ResolvedCredentials): Anthropic {
-    const cacheKey = poolCacheKey(['anthropic-agent', fingerprintOf(creds)]);
-    return getPooled(cacheKey, creds.scope.guildId, () => new Anthropic({
-        apiKey: creds.apiKey?.reveal() ?? '',
-        baseURL: 'https://api.anthropic.com',
-    }));
-}
+const getAnthropicAi = (creds: ResolvedCredentials) => anthropicClient(creds, 'agent');
 
 function buildAnthropicTools(tools: AgentTool[]): Anthropic.Tool[] {
     return tools.map(tool => ({
@@ -66,34 +71,83 @@ function buildAnthropicTools(tools: AgentTool[]): Anthropic.Tool[] {
 export async function runAnthropicNativeAgent(options: AgentRunOptions): Promise<AgentRunResult> {
     const toolsByName = new Map(options.tools.map(tool => [tool.name, tool]));
     const anthropicTools = buildAnthropicTools(options.tools);
-    const usage = {
-        input: 0,
-        output: 0,
-        inputChars: options.systemPrompt.length + options.userPrompt.length,
-        outputChars: 0,
-        cached: 0
-    };
+    const userPrompt = inlineCachedPrefix(options);
+    const resumed = options.checkpoint?.provider === 'anthropic'
+        && options.checkpoint.format === 'anthropic-messages'
+        && options.checkpoint.model === options.model
+        && options.checkpoint.version === 1
+        ? options.checkpoint
+        : null;
+    if (resumed?.state === 'complete') {
+        return {
+            output: resumed.output ?? null,
+            transcript: resumed.transcript,
+            turns: resumed.turns,
+            usage: resumed.usageAccounted ? newAgentUsage(0) : { ...resumed.usage },
+            checkpoint: resumed,
+        };
+    }
+    const usage = resumed
+        ? (resumed.usageAccounted ? newAgentUsage(0) : { ...resumed.usage })
+        : newAgentUsage(options.systemPrompt.length + userPrompt.length);
 
-    const messages: Anthropic.MessageParam[] = [
-        { role: 'user', content: options.userPrompt }
+    const messages: Anthropic.MessageParam[] = resumed?.messages as Anthropic.MessageParam[] ?? [
+        { role: 'user', content: userPrompt }
     ];
     // A "flat" transcript for logging/debug only, in the same shape used by the other providers.
-    const transcript: any[] = [
+    const transcript: any[] = resumed?.transcript ?? [
         { role: 'system', content: options.systemPrompt },
-        { role: 'user', content: options.userPrompt }
+        { role: 'user', content: userPrompt }
     ];
 
     const ai = getAnthropicAi(options.creds);
-    let usedTool = false;
-    const usedTools = new Set<string>();
-    let toolCallCount = 0;
-    const maxToolCalls = parseInt(process.env.AGENTIC_ANTHROPIC_MAX_TOOL_CALLS || String(options.maxToolCalls || 3), 10);
-    const maxToolResultChars = parseInt(process.env.AGENTIC_ANTHROPIC_TOOL_RESULT_CHARS || process.env.AGENTIC_TOOL_RESULT_CHARS || '2500', 10);
+    let usedTool = Boolean(resumed?.usedTools.length);
+    const usedTools = new Set<string>(resumed?.usedTools ?? []);
+    let toolCallCount = resumed?.toolCallCount ?? 0;
+    /** Set when the tool budget runs out; from then on tool_choice is `none`. */
+    let finalWithoutTools = resumed?.finalWithoutTools ?? false;
+    const maxToolCalls = parseInt(process.env.AGENTIC_ANTHROPIC_MAX_TOOL_CALLS || String(options.maxToolCalls ?? 3), 10);
+    let completedTurns = resumed?.turns ?? 0;
+    let lastCheckpoint: AnthropicAgentCheckpoint | undefined = resumed ?? undefined;
+    const checkpointEnabled = Boolean(options.onCheckpoint || resumed);
+
+    const checkpoint = async (state: 'continue' | 'complete', output?: any): Promise<AnthropicAgentCheckpoint | undefined> => {
+        if (!checkpointEnabled) return undefined;
+        const durable: AnthropicAgentCheckpoint = {
+            version: 1,
+            format: 'anthropic-messages',
+            provider: 'anthropic',
+            model: options.model,
+            state,
+            messages: structuredClone(messages),
+            ...(state === 'complete' ? { output } : {}),
+            usedTools: [...usedTools],
+            toolCallCount,
+            finalWithoutTools,
+            turns: completedTurns,
+            transcript: structuredClone(transcript),
+            usage: { ...usage },
+            usageAccounted: false,
+        };
+        lastCheckpoint = durable;
+        try {
+            await options.onCheckpoint?.(durable);
+        } catch (error) {
+            throw attachAgentUsage(attachAgentCheckpoint(error, durable), usage);
+        }
+        return durable;
+    };
 
     for (let turn = 0; turn < options.maxTurns; turn++) {
-        const toolChoice: Anthropic.ToolChoice = (!usedTool && options.requireToolUse)
-            ? { type: 'any' }
-            : { type: 'auto' };
+        // Once the budget is spent the tools stop being offered at all: leaving them
+        // on the table with a "you have used enough" note is advice, and a model
+        // that keeps calling them collects an error per call and loses a turn per
+        // round — which is how a thorough model reached maxTurns with no final
+        // answer. Mirrors `finalWithoutTools` in the OpenAI-compat loop.
+        const offer = toolOfferFor({ budgetSpent: finalWithoutTools, usedTool, requireToolUse: options.requireToolUse });
+        const toolChoice: Anthropic.ToolChoice = offer === 'forbidden'
+            ? { type: 'none' }
+            : offer === 'forced' ? { type: 'any' } : { type: 'auto' };
 
         let response: Anthropic.Message | undefined;
         let lastError: any;
@@ -114,9 +168,12 @@ export async function runAnthropicNativeAgent(options: AgentRunOptions): Promise
                     tool_choice: toolChoice
                 };
                 if (supportsTemperature(options.model)) {
-                    createParams.temperature = 0;
+                    createParams.temperature = options.temperature ?? 0;
                 }
-                if (toolChoice.type !== 'auto' && usesAdaptiveThinkingByDefault(options.model)) {
+                // Only when tool use is FORCED: `none` also differs from `auto`, but it
+                // marks the turn that writes the final answer — the one turn where
+                // thinking earns its keep, so it must not be switched off here.
+                if (toolChoice.type === 'any' && usesAdaptiveThinkingByDefault(options.model)) {
                     createParams.thinking = { type: 'disabled' };
                 }
                 const outputConfig: Record<string, any> = {};
@@ -138,8 +195,10 @@ export async function runAnthropicNativeAgent(options: AgentRunOptions): Promise
                 // Cost/quality lever: not set by default (undefined = today's
                 // behaviour, "high"). It should be applied by call sites only for simple
                 // classification/extraction tasks, never for Analyst/Writer (see runtime.ts).
+                // `max` is Ollama's own top tier with no verified Anthropic equivalent, so it
+                // clamps to the highest level this provider is known to accept.
                 if (options.reasoningEffort) {
-                    outputConfig.effort = options.reasoningEffort;
+                    outputConfig.effort = options.reasoningEffort === 'max' ? 'high' : options.reasoningEffort;
                 }
                 if (Object.keys(outputConfig).length > 0) {
                     createParams.output_config = outputConfig;
@@ -149,25 +208,28 @@ export async function runAnthropicNativeAgent(options: AgentRunOptions): Promise
                 break;
             } catch (error: any) {
                 lastError = error;
-                if (!isRetryableAnthropicError(error)) throw error;
+                if (!isRetryableAnthropicError(error)) {
+                    throw attachAgentUsage(attachAgentCheckpoint(error, lastCheckpoint), usage);
+                }
                 const waitMs = attempt * 3000;
                 console.warn(`[Agent:${options.name}] ⚠️ chiamata Claude fallita (${error?.status || error?.code || 'unknown'}); retry ${attempt}/2 tra ${waitMs}ms`);
                 await new Promise(resolve => setTimeout(resolve, waitMs));
             }
         }
-        if (lastError) throw lastError;
+        if (lastError) throw attachAgentUsage(attachAgentCheckpoint(lastError, lastCheckpoint), usage);
         if (!response) {
-            throw new Error(`[Agent:${options.name}] Nessuna risposta da Claude (${options.model})`);
+            throw new Error(`[Agent:${options.name}] No response from Claude (${options.model})`);
         }
-
-        usage.input += response.usage?.input_tokens || 0;
-        usage.output += response.usage?.output_tokens || 0;
-        usage.cached += (response.usage as any)?.cache_read_input_tokens || 0;
 
         const textBlocks = response.content.filter((b): b is Anthropic.TextBlock => b.type === 'text');
         const toolUseBlocks = response.content.filter((b): b is Anthropic.ToolUseBlock => b.type === 'tool_use');
         const content = textBlocks.map(b => b.text).join('');
-        usage.outputChars += content.length;
+
+        addAgentUsage(usage, {
+            input: response.usage?.input_tokens || 0,
+            output: response.usage?.output_tokens || 0,
+            cached: (response.usage as any)?.cache_read_input_tokens || 0,
+        }, content.length);
 
         // The whole content array (text + tool_use) has to be echoed back as it is in
         // the history, not just the text: Claude needs it for the following turn.
@@ -184,6 +246,7 @@ export async function runAnthropicNativeAgent(options: AgentRunOptions): Promise
                 }))
             } : {})
         });
+        completedTurns++;
 
         if (response.stop_reason === 'tool_use' && toolUseBlocks.length > 0) {
             const resultBlocks: Anthropic.ToolResultBlockParam[] = [];
@@ -194,7 +257,7 @@ export async function runAnthropicNativeAgent(options: AgentRunOptions): Promise
 
                 if (toolCallCount >= maxToolCalls) {
                     // Every tool_use MUST have a matching tool_result, even when it was not executed.
-                    resultBlocks.push({ type: 'tool_result', tool_use_id: block.id, content: 'Budget di tool esaurito per questo turno.', is_error: true });
+                    resultBlocks.push({ type: 'tool_result', tool_use_id: block.id, content: TOOL_BUDGET_SPENT, is_error: true });
                     continue;
                 }
 
@@ -202,7 +265,7 @@ export async function runAnthropicNativeAgent(options: AgentRunOptions): Promise
                 console.log(`[Agent:${options.name}] 🔧 anthropic_tool_call ${name} ${JSON.stringify(args).substring(0, 500)}`);
 
                 if (!tool) {
-                    resultBlocks.push({ type: 'tool_result', tool_use_id: block.id, content: `Tool non consentito o inesistente: ${name}`, is_error: true });
+                    resultBlocks.push({ type: 'tool_result', tool_use_id: block.id, content: unknownTool(name), is_error: true });
                     continue;
                 }
 
@@ -211,10 +274,11 @@ export async function runAnthropicNativeAgent(options: AgentRunOptions): Promise
                     usedTool = true;
                     usedTools.add(name);
                     toolCallCount++;
-                    const fullResultText = JSON.stringify(result);
-                    const truncated = fullResultText.length > maxToolResultChars;
-                    const resultText = truncated ? fullResultText.substring(0, maxToolResultChars) : fullResultText;
-                    console.log(`[Agent:${options.name}] ✅ anthropic_tool_result ${name} ${fullResultText.length} chars`);
+                    // Whole, and in the shape every other provider uses: this cut at 2500
+                    // characters, straight through the JSON, so the model was handed a document
+                    // that ended mid-word and could not tell a short answer from a truncated one.
+                    const { content: resultText, count } = toolResultEnvelope(result);
+                    console.log(`[Agent:${options.name}] ✅ anthropic_tool_result ${name} ${count} risultati, ${resultText.length} chars`);
                     resultBlocks.push({ type: 'tool_result', tool_use_id: block.id, content: resultText });
                     transcript.push({ role: 'tool', tool_name: name, content: resultText });
                 } catch (error: any) {
@@ -225,39 +289,84 @@ export async function runAnthropicNativeAgent(options: AgentRunOptions): Promise
 
             const userContent: Anthropic.ContentBlockParam[] = [...resultBlocks];
             if (toolCallCount >= maxToolCalls) {
-                userContent.push({ type: 'text', text: 'Hai gia usato abbastanza tool. Ora restituisci solo il JSON finale valido usando le evidenze raccolte.' });
+                userContent.push({ type: 'text', text: ENOUGH_TOOLS });
+                finalWithoutTools = true;
             }
             messages.push({ role: 'user', content: userContent });
+            await checkpoint('continue');
             continue;
         }
 
         const parsed = safeJsonParse(content);
         if (!parsed || typeof parsed !== 'object') {
-            messages.push({ role: 'user', content: 'La risposta finale deve essere JSON strettamente valido: niente markdown. Riprova restituendo solo JSON.' });
+            messages.push({ role: 'user', content: JSON_ONLY });
+            await checkpoint('continue');
             continue;
         }
 
         if (parsed.action === 'final') {
             if (options.requireToolUse && !usedTool) {
-                messages.push({ role: 'user', content: 'Prima del JSON finale devi usare almeno un tool nativo per raccogliere evidenze.' });
+                messages.push({ role: 'user', content: TOOL_REQUIRED_FIRST });
+                await checkpoint('continue');
                 continue;
             }
             const missingTools = (options.requiredTools || []).filter(toolName => !usedTools.has(toolName));
             if (missingTools.length > 0) {
-                messages.push({ role: 'user', content: `Prima del JSON finale devi usare questi tool nativi mancanti: ${missingTools.join(', ')}.` });
+                messages.push({ role: 'user', content: missingRequiredTools(missingTools) });
+                await checkpoint('continue');
                 continue;
             }
-            return { output: parsed.output || {}, transcript, turns: turn + 1, usage };
+            const finalOutput = parsed.output ?? withoutAction(parsed);
+            const contentIssues = validateAgentOutputContent(options, finalOutput);
+            if (contentIssues.length > 0) {
+                messages.push({
+                    role: 'user',
+                    content: incompleteAnswer(contentIssues)
+                });
+                await checkpoint('continue');
+                continue;
+            }
+            const finalCheckpoint = await checkpoint('complete', finalOutput);
+            return {
+                output: finalOutput,
+                transcript,
+                turns: completedTurns,
+                usage,
+                ...(finalCheckpoint ? { checkpoint: finalCheckpoint } : {}),
+            };
         }
 
+        if (options.requireToolUse && !usedTool) {
+            messages.push({ role: 'user', content: TOOL_REQUIRED_FIRST });
+            await checkpoint('continue');
+            continue;
+        }
         const missingTools = (options.requiredTools || []).filter(toolName => !usedTools.has(toolName));
         if (missingTools.length > 0) {
-            messages.push({ role: 'user', content: `Prima del JSON finale devi usare questi tool nativi mancanti: ${missingTools.join(', ')}.` });
+            messages.push({ role: 'user', content: missingRequiredTools(missingTools) });
+            await checkpoint('continue');
             continue;
         }
 
-        return { output: parsed, transcript, turns: turn + 1, usage };
+        const finalContentIssues = validateAgentOutputContent(options, parsed);
+        if (finalContentIssues.length > 0) {
+            messages.push({
+                role: 'user',
+                content: incompleteAnswer(finalContentIssues)
+            });
+            await checkpoint('continue');
+            continue;
+        }
+
+        const finalCheckpoint = await checkpoint('complete', parsed);
+        return {
+            output: parsed,
+            transcript,
+            turns: completedTurns,
+            usage,
+            ...(finalCheckpoint ? { checkpoint: finalCheckpoint } : {}),
+        };
     }
 
-    return { output: null, transcript, turns: options.maxTurns, usage };
+    return { output: null, transcript, turns: completedTurns, usage, checkpoint: lastCheckpoint };
 }

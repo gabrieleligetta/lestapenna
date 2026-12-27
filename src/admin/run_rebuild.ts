@@ -1,5 +1,4 @@
 
-import { campaignRepository } from '../db';
 import { rebuildAlignment } from './rebuildAlignment';
 
 const run = async () => {

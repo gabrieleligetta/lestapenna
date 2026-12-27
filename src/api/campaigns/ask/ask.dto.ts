@@ -37,28 +37,6 @@ export class AskConversationDetailDto extends AskConversationDto {
 
 export class PaginatedAskConversationDto extends Paginated(AskConversationDto) {}
 
-export class AskAnswerDto {
-    @ApiProperty({ type: AskConversationDto })
-    conversation!: AskConversationDto;
-
-    @ApiProperty({ type: AskMessageDto, description: 'The Bard answer that was just persisted.' })
-    message!: AskMessageDto;
-
-    /**
-     * Whether the Bard held the whole answer in the campaign's records.
-     *
-     * Not persisted with the message: it belongs to the moment of answering, and
-     * the substance of a refusal is in the answer text itself, which is stored.
-     * Null means the model did not declare either way — shown as nothing, never
-     * as a reassurance nobody gave.
-     */
-    @ApiProperty({ nullable: true })
-    grounded!: boolean | null;
-
-    /** What the question asked for and the records do not contain. */
-    @ApiProperty({ isArray: true, type: String })
-    missing!: string[];
-}
 
 export class AskQuestionBodyDto {
     @ApiProperty({ description: 'The question for the Bard.', maxLength: 2000 })

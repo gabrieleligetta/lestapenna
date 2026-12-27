@@ -2,6 +2,7 @@ import { CommandContext } from '../types';
 import { canWriteCampaign } from '../../services/campaignAccess';
 import { isGuildOperator } from '../../utils/permissions';
 import { t } from '../../i18n';
+import { config } from '../../config';
 
 /**
  * Removes the bot's historical ambiguity: any server member who could write in
@@ -15,7 +16,7 @@ import { t } from '../../i18n';
 export async function assertCampaignWrite(ctx: CommandContext): Promise<boolean> {
     const campaign = ctx.activeCampaign;
     if (!campaign) {
-        await ctx.message.reply(t(ctx.locale, 'dispatcher.noCampaign'));
+        await ctx.message.reply(t(ctx.locale, 'dispatcher.noCampaign', { url: config.links.appUrl }));
         return false;
     }
 

@@ -19,7 +19,7 @@ const SRC = path.join(__dirname, '..', '..', '..', 'src');
 /** Where the plaintext is unavoidable: building the SDK client and re-encrypting. */
 const ALLOWED = new Set([
     'bard/ai/providerFactory.ts',      // registry dei client + impronta per il pool
-    'bard/geminiNativeGenerate.ts',    // SDK nativo Gemini
+    'bard/ai/geminiClient.ts',         // client SDK nativo Gemini condiviso
     'bard/geminiNativeTranscribe.ts',  // SDK nativo Gemini, trascrizione
     'bard/anthropicNativeGenerate.ts', // SDK nativo Anthropic
     'bard/agent/geminiNative.ts',      // SDK nativo Gemini, percorso agentico
@@ -30,6 +30,9 @@ const ALLOWED = new Set([
     // they become strings again. They leave here already as ready-made headers, so the worker and
     // the shutdown never touch the plaintext: one place instead of three.
     'bard/ai/transcription.ts',
+    // BYOB: the table's storage secret becomes a string exactly where the S3
+    // client is constructed, in a single expression, and nowhere else.
+    'services/tenantStorage.ts',
 ]);
 
 function walk(dir: string, acc: string[] = []): string[] {

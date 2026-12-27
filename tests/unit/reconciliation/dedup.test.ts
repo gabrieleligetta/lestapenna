@@ -7,6 +7,9 @@ import { reconcileQuestTitle } from '../../../src/bard/reconciliation/quest';
 import { getMetadataClient, getReconcileClient } from '../../../src/bard/config';
 
 // 1. Mock DB
+// The resolver reads the database this file mocks away: no alias is on file here.
+jest.mock('../../../src/services/entityResolver', () => ({ resolveEntity: jest.fn(() => null), resolveEntityId: jest.fn(() => null) }));
+
 jest.mock('../../../src/db', () => ({
     listNpcs: jest.fn(),
     getAllNpcs: jest.fn(),
@@ -15,6 +18,9 @@ jest.mock('../../../src/db', () => ({
     listAllMonsters: jest.fn(),
     listAllQuests: jest.fn(),
     getCampaignCharacters: jest.fn().mockReturnValue([]),
+    // Reconciliation now asks the register for a recorded alias before it starts measuring
+    // similarity: an alias someone wrote down is a fact, not a candidate.
+    npcRepository: { getNpcByShortId: jest.fn(), getNpcByAlias: jest.fn() },
 }));
 
 jest.mock('../../../src/bard/rag', () => ({

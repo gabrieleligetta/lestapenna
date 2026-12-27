@@ -2,6 +2,8 @@
  * Bard Helpers - Utility functions
  */
 
+import { levenshteinDistance as rawLevenshteinDistance } from '../db/utils';
+
 // ============================================
 // JSON PARSING & NORMALIZATION
 // ============================================
@@ -49,10 +51,47 @@ export function normalizeLootList(list: any[]): Array<{ name: string; quantity?:
 }
 
 /**
+ * Index of the closing bracket that balances the opening one at `start`, walking string literals
+ * and escapes so a brace inside a quoted value never miscounts. `-1` if it never balances.
+ *
+ * Replaces a plain `lastIndexOf(close)` over the whole string, which finds the *last* occurrence
+ * anywhere — including inside trailing text a model appended after a complete, valid answer. Seen
+ * live: a model told "answer ONLY with valid JSON" writes the object correctly and then keeps
+ * going, and the earlier extraction either grabbed a substring spanning into that trailing text
+ * (any stray `}`/`]` in it pushes the cut point too far) or, when the trailing text was clean of
+ * either, happened to work — non-deterministic, since it depended on what the model appended.
+ */
+function findBalancedEnd(text: string, start: number, open: string, close: string): number {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = start; i < text.length; i++) {
+        const ch = text[i];
+        if (inString) {
+            if (escaped) escaped = false;
+            else if (ch === '\\') escaped = true;
+            else if (ch === '"') inString = false;
+            continue;
+        }
+        if (ch === '"') inString = true;
+        else if (ch === open) depth++;
+        else if (ch === close) {
+            depth--;
+            if (depth === 0) return i;
+        }
+    }
+    return -1;
+}
+
+/**
  * Safe JSON parsing that does not crash
  */
-export function safeJsonParse(jsonString: string): any | null {
+export function safeJsonParse(jsonString: unknown): any | null {
     if (!jsonString) return null;
+    // Already parsed — Ollama's native API hands back objects where OpenAI hands back strings.
+    // Without this the repair path below called `.replace` on an object, threw a TypeError, and
+    // logged "critical error" for something that was never broken.
+    if (typeof jsonString !== 'string') return jsonString;
 
     try {
         // Fallback rapido per JSON pulito
@@ -63,22 +102,15 @@ export function safeJsonParse(jsonString: string): any | null {
             // 1. Rimuovi code block markdown (es. ```json ... ```)
             let cleanedStr = jsonString.replace(/```(?:json)?\s*([\s\S]*?)\s*```/g, '$1');
 
-            // 2. Find the first '{' and the last '}'
             const firstBrace = cleanedStr.indexOf('{');
-            const lastBrace = cleanedStr.lastIndexOf('}');
-
-            // Try with `[` and `]` arrays too
             const firstBracket = cleanedStr.indexOf('[');
-            const lastBracket = cleanedStr.lastIndexOf(']');
 
-            if (firstBrace !== -1 && lastBrace !== -1 && (firstBracket === -1 || firstBrace < firstBracket)) {
-                // It is probably an object
-                const jsonContent = cleanedStr.substring(firstBrace, lastBrace + 1);
-                return JSON.parse(jsonContent);
-            } else if (firstBracket !== -1 && lastBracket !== -1) {
-                // E' probabilmente un array
-                const jsonContent = cleanedStr.substring(firstBracket, lastBracket + 1);
-                return JSON.parse(jsonContent);
+            if (firstBrace !== -1 && (firstBracket === -1 || firstBrace < firstBracket)) {
+                const end = findBalancedEnd(cleanedStr, firstBrace, '{', '}');
+                if (end !== -1) return JSON.parse(cleanedStr.substring(firstBrace, end + 1));
+            } else if (firstBracket !== -1) {
+                const end = findBalancedEnd(cleanedStr, firstBracket, '[', ']');
+                if (end !== -1) return JSON.parse(cleanedStr.substring(firstBracket, end + 1));
             }
 
             return null;
@@ -193,39 +225,32 @@ export function cosineSimilarity(vecA: ArrayLike<number>, vecB: ArrayLike<number
 }
 
 /**
- * Calcola la distanza di Levenshtein tra due stringhe
+ * Dot product — the cosine of two vectors that are already unit-length.
+ *
+ * Every embedding model this project speaks to returns normalised vectors (the
+ * 450 in production measure 1,0000 to four decimals, and `decodeFragmentVector`
+ * normalises anything that does not), so recomputing both norms per comparison
+ * is three multiplications and two square roots per dimension thrown away — on
+ * 3072 dimensions, times every fragment, times the searches askBard fires in
+ * parallel.
+ *
+ * `cosineSimilarity` stays where it is: its other callers do not all guarantee
+ * a normalised input, and this function is wrong for them.
+ */
+export function dot(vecA: ArrayLike<number>, vecB: ArrayLike<number>): number {
+    let sum = 0;
+    for (let i = 0; i < vecA.length; i++) sum += vecA[i] * vecB[i];
+    return sum;
+}
+
+/**
+ * Levenshtein distance, case- and whitespace-insensitive.
+ *
+ * The matrix itself lives once, in `db/utils.ts`. This wrapper is the only thing
+ * that was ever different about this copy: the normalization of both sides.
  */
 export function levenshteinDistance(a: string, b: string): number {
-    const aLower = a.toLowerCase().trim();
-    const bLower = b.toLowerCase().trim();
-
-    if (aLower === bLower) return 0;
-    if (aLower.length === 0) return bLower.length;
-    if (bLower.length === 0) return aLower.length;
-
-    const matrix: number[][] = [];
-    for (let i = 0; i <= aLower.length; i++) {
-        matrix[i] = [i];
-    }
-    for (let j = 0; j <= bLower.length; j++) {
-        matrix[0][j] = j;
-    }
-
-    for (let i = 1; i <= aLower.length; i++) {
-        for (let j = 1; j <= bLower.length; j++) {
-            if (aLower[i - 1] === bLower[j - 1]) {
-                matrix[i][j] = matrix[i - 1][j - 1];
-            } else {
-                matrix[i][j] = Math.min(
-                    matrix[i - 1][j - 1] + 1,
-                    matrix[i][j - 1] + 1,
-                    matrix[i - 1][j] + 1
-                );
-            }
-        }
-    }
-
-    return matrix[aLower.length][bLower.length];
+    return rawLevenshteinDistance(a.toLowerCase().trim(), b.toLowerCase().trim());
 }
 
 /**
@@ -242,6 +267,17 @@ export function levenshteinSimilarity(a: string, b: string): number {
 }
 
 /**
+ * Drops a bracketed gloss and collapses the whitespace: "Pari (guardiano)" -> "Pari".
+ *
+ * Lived twice with the same regex — `utils/normalize.ts` and
+ * `agent/summaryAgents.ts` — on the two halves of the same pipeline, so a drift
+ * would have meant the analyst and the reconciler disagreeing on what a name is.
+ */
+export function cleanName(value: unknown): string {
+    return String(value || '').replace(/\(.*?\)/g, '').replace(/\s+/g, ' ').trim();
+}
+
+/**
  * Checks whether one name contains the other as a substring
  */
 export function containsSubstring(name1: string, name2: string): boolean {
@@ -255,64 +291,6 @@ export function containsSubstring(name1: string, name2: string): boolean {
  */
 export function escapeRegex(str: string): string {
     return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/**
- * Splits the text into safe chunks based on a character limit,
- * respecting paragraphs (double newlines) so sentences are not cut.
- */
-export function smartSplitTranscript(text: string, maxChars: number = 300000): string[] {
-    if (!text) return [];
-    if (text.length <= maxChars) return [text];
-
-    const chunks: string[] = [];
-    const paragraphs = text.split('\n\n');
-    let currentChunk = "";
-
-    for (const para of paragraphs) {
-        if ((currentChunk.length + para.length) > maxChars) {
-            chunks.push(currentChunk);
-            currentChunk = "";
-        }
-        currentChunk += para + '\n\n';
-    }
-    if (currentChunk.trim().length > 0) chunks.push(currentChunk);
-
-    return chunks;
-}
-
-/**
- * Finds the best candidate in a list using Exact Match, Partial Match or Levenshtein.
- */
-export function findBestMatch<T extends { name: string }>(
-    query: string,
-    candidates: T[],
-    threshold = 0.85 // Soglia alta per evitare falsi positivi
-): T | null {
-    if (!query || candidates.length === 0) return null;
-    const normalizedQuery = query.toLowerCase().trim();
-
-    // 1. Exact Match (Velocissimo)
-    const exact = candidates.find(c => c.name.toLowerCase() === normalizedQuery);
-    if (exact) return exact;
-
-    // 2. Contains Match (Simile a SQL LIKE)
-    const contains = candidates.find(c => c.name.toLowerCase().includes(normalizedQuery));
-    if (contains) return contains;
-
-    // 3. Fuzzy match (Levenshtein) - only if the previous ones fail
-    let bestMatch: T | null = null;
-    let bestScore = 0;
-
-    for (const candidate of candidates) {
-        const score = levenshteinSimilarity(normalizedQuery, candidate.name.toLowerCase());
-        if (score > bestScore && score >= threshold) {
-            bestScore = score;
-            bestMatch = candidate;
-        }
-    }
-
-    return bestMatch;
 }
 
 /**
@@ -353,4 +331,3 @@ export function cleanEntityName(rawName: string): { name: string; extra: string 
 export function stripPrefix(str: string): string {
     return str.replace(/^(il|lo|la|i|gli|le|un|uno|una|the|a|an)\s+/i, '').trim();
 }
-

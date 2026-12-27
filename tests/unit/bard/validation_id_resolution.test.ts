@@ -14,6 +14,9 @@ import {
 } from '../../../src/db';
 
 // Mock dependencies
+// The resolver reads the database this file mocks away: no entity resolves by name here.
+jest.mock('../../../src/services/entityResolver', () => ({ resolveEntity: jest.fn(() => null), resolveEntityId: jest.fn(() => null) }));
+
 jest.mock('../../../src/bard/config', () => ({
     getMetadataClient: jest.fn()
 }));
@@ -26,6 +29,8 @@ jest.mock('../../../src/db', () => ({
         getNpcByShortId: jest.fn()
     },
     characterRepository: {
+        getCharacterByShortId: jest.fn(),
+        getActiveCharacter: jest.fn(),
         getUserProfile: jest.fn()
     },
     artifactRepository: {
@@ -205,14 +210,21 @@ describe('validateBatch ID Resolution', () => {
         expect(result.loot_removed.keep[0]).toHaveProperty('id', 'lr01');
     });
 
-    it('should resolve Character canonical name using User ID and preserve ID', async () => {
+    /**
+     * The short id is what the model is handed now — by the roster, the manifesto
+     * and `find_entities` alike — so it is what comes back. Looked up as a
+     * Discord id it matches nobody, and the misspelt name goes through to open a
+     * second history beside the character's own.
+     */
+    it('should resolve Character canonical name using its short id and preserve ID', async () => {
         const input = {
             character_events: [
-                { id: 'user123', name: 'Player Name', event: 'Leveled up', type: 'ACHIEVEMENT' }
+                { id: 'thor1', name: 'Player Name', event: 'Leveled up', type: 'ACHIEVEMENT' }
             ]
         };
 
-        (characterRepository.getUserProfile as jest.Mock).mockReturnValue({ character_name: 'Thorin Oakenshield' });
+        (characterRepository.getCharacterByShortId as jest.Mock)
+            .mockReturnValue({ id: 7, short_id: 'thor1', character_name: 'Thorin Oakenshield' });
 
         mockCreate.mockResolvedValue({
             usage: {},
@@ -230,8 +242,40 @@ describe('validateBatch ID Resolution', () => {
 
         const result = await validateBatch(1, input);
 
-        expect(characterRepository.getUserProfile).toHaveBeenCalledWith('user123', 1);
-        expect(result.character_events.keep[0]).toHaveProperty('id', 'user123');
+        expect(characterRepository.getCharacterByShortId).toHaveBeenCalledWith(1, 'thor1');
+        expect(result.character_events.keep[0]).toHaveProperty('id', 'thor1');
+        expect(result.character_events.keep[0]).toHaveProperty('name', 'Thorin Oakenshield');
+    });
+
+    /** A model still answering with the Discord id keeps working. */
+    it('still resolves a Character from a User ID, the way it used to be asked', async () => {
+        const input = {
+            character_events: [
+                { id: 'user123', name: 'Player Name', event: 'Leveled up', type: 'ACHIEVEMENT' }
+            ]
+        };
+
+        (characterRepository.getCharacterByShortId as jest.Mock).mockReturnValue(null);
+        (characterRepository.getUserProfile as jest.Mock).mockReturnValue({ character_name: 'Thorin Oakenshield' });
+        (characterRepository.getActiveCharacter as jest.Mock)
+            .mockReturnValue({ id: 7, short_id: 'thor1', character_name: 'Thorin Oakenshield' });
+
+        mockCreate.mockResolvedValue({
+            usage: {},
+            choices: [{
+                message: {
+                    content: JSON.stringify({
+                        character_events: {
+                            keep: [{ name: 'Thorin Oakenshield', event: 'Leveled up', type: 'ACHIEVEMENT' }],
+                            skip: []
+                        }
+                    })
+                }
+            }]
+        });
+
+        const result = await validateBatch(1, input);
+
         expect(result.character_events.keep[0]).toHaveProperty('name', 'Thorin Oakenshield');
     });
 

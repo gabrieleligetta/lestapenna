@@ -1,5 +1,6 @@
 import { db } from '../../db/client';
 import { runWithAiScope } from './ambientScope';
+import { runWithGpuLease } from './gpuLease';
 import type { AiScope } from './types';
 
 /**
@@ -70,7 +71,7 @@ export function campaignIdForSession(sessionId: string): number | undefined {
 export function scopeForCampaign(campaignId: number): AiScope {
     const guildId = guildIdForCampaign(campaignId);
     if (!guildId) {
-        throw new Error(`Nessuna gilda per la campagna ${campaignId}: non si sa chi paga.`);
+        throw new Error(`No guild for campaign ${campaignId}: there is no way to tell who pays.`);
     }
     return { guildId, campaignId };
 }
@@ -102,10 +103,18 @@ export function scopeForSession(sessionId: string): AiScope | undefined {
  *
  * If the session leads to no guild we do not enter the store: `requireAiScope()`
  * decides, and on a public instance it throws rather than charging the operator.
+ *
+ * The card lease crosses the same boundary and is lost the same way. It is the
+ * session id — `sessionProcessing.ts` takes it under that name — so re-entering
+ * it here is what makes a worker's calls carry the lease the session already
+ * holds. Without it they present nothing, each takes an implicit lease of its
+ * own, and the session queues behind itself on the machine: a deadlock, since
+ * the thing that would release the card is the work now waiting for it.
  */
 export function runWithSessionScope<T>(sessionId: string, fn: () => T): T {
     const scope = scopeForSession(sessionId);
-    return scope ? runWithAiScope(scope, fn) : fn();
+    const withLease = () => runWithGpuLease(sessionId, fn);
+    return scope ? runWithAiScope(scope, withLease) : withLease();
 }
 
 /**

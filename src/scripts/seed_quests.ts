@@ -1,8 +1,6 @@
 
 import { db } from '../db/client';
-import { addQuest, addQuestEvent } from '../db';
-import { QuestStatus } from '../db/types';
-import { randomUUID as uuidv4 } from 'crypto';
+import { addQuest } from '../db';
 
 const run = async () => {
     console.log("🌱 Seeding Test Quests...");

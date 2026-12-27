@@ -82,6 +82,48 @@ describe('EntityDetailPage', () => {
         expect(container.querySelector('.entity-media-stack .entity-media')).toBeInTheDocument();
     });
 
+    /**
+     * A creature's page, which has no typed view of its own yet.
+     *
+     * It opened on a bare thumbnail floating above a list of labels, with the
+     * creature's name buried in that list — and the whole media record printed
+     * as a paragraph of JSON, because a column holding an object went through
+     * `String(value)` (segnalazione #000050).
+     */
+    it('heads a generic entity page with its name and keeps the media record out of the fields', async () => {
+        server.use(
+            jsonGet('/me', { id: 'u1', username: 'reader', globalName: null, avatar: null }),
+            jsonGet('/guilds/g1', { id: 'g1', name: 'Guild', icon: null, canManage: false }),
+            campaignOverview(2),
+            jsonGet('/campaigns/2/bestiary/scuur', {
+                short_id: 'scuur',
+                name: 'Infetto Fungino',
+                status: 'DEFEATED',
+                description: 'Umanoidi orribilmente mutati.',
+                image: {
+                    id: '4e51443e-11a5-4a4a-a8e9-49c5e708e81d',
+                    thumbnailUrl: '/api/v1/campaigns/2/media/4e51443e/thumbnail',
+                    displayUrl: '/api/v1/campaigns/2/media/4e51443e/display',
+                    isPrimary: true,
+                    width: 900,
+                    height: 1600,
+                },
+            }),
+            jsonGet('/campaigns/2/bestiary/scuur/events', pageOf([])),
+        );
+        renderWithProviders(<EntityDetailPage />, {
+            route: '/guilds/g1/campaigns/2/bestiary/scuur',
+            path: PATH,
+        });
+
+        expect(await screen.findByRole('heading', { name: 'Infetto Fungino', level: 1 })).toBeInTheDocument();
+        // The record itself never reaches the page as text.
+        expect(screen.queryByText(/thumbnailUrl/)).toBeNull();
+        expect(screen.queryByText(/4e51443e/)).toBeNull();
+        // And what the header shows is not repeated underneath.
+        expect(screen.getAllByText('Infetto Fungino')).toHaveLength(1);
+    });
+
     it('renders a dedicated inventory detail and lets managers persist its category', async () => {
         const user = userEvent.setup();
         let category = 'OTHER';

@@ -33,6 +33,7 @@ import type {
     TraitEvidence,
     TraitSource,
 } from '../../db/types';
+import { aiOutputDirective, getCampaignLocale } from '../../i18n';
 import { APPEARANCE_OUTPUT_SCHEMA } from './outputSchemas';
 import { AgentTool, runAgent } from './runtime';
 import { createAppearanceTools, createBardoTools } from './tools';
@@ -50,11 +51,12 @@ export const APPEARANCE_MAX_TOOL_CALLS = 8;
  */
 export const APPEARANCE_FIELDS: Record<SubjectKind, readonly string[]> = {
     person: [
+        'sex', 'race', 'class',
         'age_band', 'build', 'height', 'skin',
         'hair.colour', 'hair.length', 'hair.style',
         'eyes', 'face_marks', 'garments',
         'armour.type', 'armour.material', 'armour.finish',
-        'insignia', 'weapons', 'bearing',
+        'insignia', 'weapons', 'bearing', 'habits',
     ],
     place: [
         'setting', 'architecture', 'materials', 'scale',
@@ -77,7 +79,7 @@ export const PERSONALITY_FIELDS = [
 ] as const;
 
 /** Fields that hold several values rather than one. */
-export const LIST_FIELDS = new Set(['face_marks', 'garments', 'weapons', 'notable_features']);
+export const LIST_FIELDS = new Set(['face_marks', 'garments', 'weapons', 'notable_features', 'habits']);
 
 const CONFIDENCE_ORDER: Record<TraitConfidence, number> = { HIGH: 3, MEDIUM: 2, LOW: 1 };
 
@@ -160,9 +162,11 @@ ${LIST_FIELDS.size > 0 ? `Repeatable fields (emit one entry per value): ${[...LI
 1. Every trait needs "evidence": the words from the material that say it, quoted as closely as you can.
 2. If the material does not say something, leave that field out and name it in "not_recorded". Never guess a value because it is likely, typical of the species, or common for the role.
 3. Only describe what can be seen. Reputation, morality, plot and game statistics are not appearance.
+3b. "habits" is for what this person is repeatedly seen doing or holding when no other field holds it — a cigar between the teeth, dice turning in one hand, a root being chewed. It is the one open field, so it is the one most easily abused: it takes a recurring VISIBLE act, never a motive, an allegiance or a piece of history. If it cannot be drawn, it does not belong here either.
 4. A hand-written description on the sheet outranks anything inferred from play; the most recent and most specific wins over the general.
+4b. "sex", "race" and "class" are on the sheet when there is one, and the sheet below is the evidence for them — quote it. Do not leave them out for want of a transcript line: nobody at a table says out loud what species they are, and a picture of a person starts from what kind of person they are. Where there is no sheet, take them from the records like any other trait, or leave them out.
 5. Membership of a faction lets you take that faction's livery, uniform or armour as this subject's, but only when the faction's own record describes it. Call get_faction_profile for each faction listed below.
-6. Call search_transcripts for the subject's name: the exact words spoken at the table are the only place a physical detail is usually recorded, and they are not in the RAG.
+6. Call search_transcripts for the subject's name — then again for the THINGS a body wears and carries, by the words the table would have used for them: a weapon, a piece of armour, a cloak, a mount. A name search returns the passages where somebody was talked about, which is rarely where they were described; «Piero fa lo swing con l'ascia bipenne» is found by the axe, not by the man. Search one thing at a time, and prefer a word that cannot hide inside a longer one.
 7. "confidence" is HIGH only for an explicit statement about this subject, MEDIUM for something inherited (a faction's livery) or implied, LOW for a single vague mention.
 8. ${wantsPersonality ? 'Fill "personality" the same way, with evidence, for temperament, manner and voice.' : 'Return an empty "personality" array: this subject is not a person.'}
 9. Return only JSON matching the schema. No commentary.
@@ -179,7 +183,12 @@ An empty result is a valid and useful answer. A campaign that never described th
         subject,
         tools: [...createBardoTools(input.campaignId), ...createAppearanceTools(input.campaignId)],
         systemPrompt: APPEARANCE_SYSTEM_PROMPT,
-        userPrompt,
+        // The traits are read by people, under the localized labels of
+        // `EntityProfilePanel`, so they belong in the campaign's language like every
+        // other extracted text. Without this the language was simply undeclared — the
+        // model picked one from the material it happened to read, and the same subject
+        // could come back in two languages on two runs.
+        userPrompt: userPrompt + aiOutputDirective(getCampaignLocale(input.campaignId)),
     };
 }
 
@@ -293,7 +302,10 @@ export async function runEntityAppearanceAgent(
     input: AppearanceAnalysisInput,
 ): Promise<AppearanceAnalysisResult> {
     const prepared = prepareAppearanceAnalysis(input);
-    const { client, model, provider, creds } = await getAnalystClient(scopeForCampaign(input.campaignId));
+    const {
+        client, model, provider, creds, scope,
+        reasoningEffort: chosenEffort, temperature, contextTokens,
+    } = await getAnalystClient(scopeForCampaign(input.campaignId));
 
     const result = await runAgent({
         name: 'Analista:appearance',
@@ -301,11 +313,13 @@ export async function runEntityAppearanceAgent(
         model,
         provider,
         creds,
+        scope,
+        temperature,
+        contextTokens,
         maxTurns: APPEARANCE_MAX_TURNS,
         jsonMode: true,
         outputSchema: APPEARANCE_OUTPUT_SCHEMA,
-        reasoningEffort: 'medium',
-        numCtx: 32768,
+        reasoningEffort: chosenEffort ?? 'medium',
         tools: prepared.tools,
         requireToolUse: true,
         requiredTools: ['search_transcripts'],

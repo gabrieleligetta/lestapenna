@@ -16,6 +16,8 @@ jest.mock('ioredis', () => {
 // Object storage is mocked: this is about which rows the endpoints reach.
 jest.mock('../../../src/services/backup', () => ({
     deleteByPrefix: jest.fn(async () => 0),
+    rewriteTranscripts: jest.fn(async () => undefined),
+    sessionMasterNames: jest.fn(() => []),
 }));
 
 import { createNestApp } from '../../../src/api/main';

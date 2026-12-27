@@ -32,7 +32,7 @@ const PLATFORM_LABEL: Record<DonationPlatform, string> = {
  * already knows: a bar that pops into existence a moment after the page would
  * shift everything above it.
  */
-export function SupportBar() {
+export function SupportBar({ inert = false }: { inert?: boolean }) {
     const t = useT();
     const { data } = useAppInfo();
 
@@ -40,7 +40,7 @@ export function SupportBar() {
     const repoUrl = data?.repo_url ?? '';
 
     return (
-        <footer className="support-bar" aria-label={t.support.label}>
+        <footer className="support-bar" aria-label={t.support.label} inert={inert || undefined}>
             <span className="support-bar__tagline">
                 <Icon name="heart" />
                 <span className="support-bar__tagline-text">{t.support.tagline}</span>

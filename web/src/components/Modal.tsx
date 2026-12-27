@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useT } from '../i18n';
 import { useRegisterModal } from './modalStack';
-import { useDialogBehaviour } from './useDialogBehaviour';
+import { useBackdropDismiss, useDialogBehaviour } from './useDialogBehaviour';
 
 interface ModalProps {
     open: boolean;
@@ -25,16 +25,24 @@ interface ModalProps {
  * dialogs left the entire app reachable by Tab and by a screen reader behind the
  * scrim. Being outside the shell in the DOM is what makes the shell safe to
  * blank out: a dialog rendered inside it would go inert along with it.
+ *
+ * **A dialog is never taller than the window.** Its body is the scroll
+ * container, so anything a form grows — a screenshot preview appended under a
+ * capture, a list that fills up — can always be reached, and reached by
+ * scrolling with the pointer anywhere over the dialog. It used to be the scrim
+ * that scrolled, which works only as long as the dialog is the tallest thing in
+ * it, and left the close button riding away with the content.
  */
 export function Modal({ open, onClose, title, children, wide }: ModalProps) {
     const t = useT();
     const dialogRef = useDialogBehaviour(open, onClose);
+    const backdrop = useBackdropDismiss(onClose);
     useRegisterModal(open);
 
     if (!open) return null;
 
     return createPortal(
-        <div className="modal-overlay" onClick={onClose}>
+        <div className="modal-overlay" {...backdrop}>
             <div
                 ref={dialogRef}
                 className={wide ? 'modal modal--wide' : 'modal'}
@@ -53,7 +61,7 @@ export function Modal({ open, onClose, title, children, wide }: ModalProps) {
                         <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
                     </svg>
                 </button>
-                {children}
+                <div className="modal__body">{children}</div>
             </div>
         </div>,
         document.body,

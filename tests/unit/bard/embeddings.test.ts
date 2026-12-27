@@ -51,7 +51,23 @@ describe('choosing the model', () => {
     it('prefers the Ollama on the table\'s own PC, which is its own hardware', () => {
         withOwnPc();
         // Same host as the transcription server, Ollama's standard port.
-        expect(tenantOllamaUrl({ guildId: GUILD })).toBe('http://100.64.0.1:11434/v1');
+        expect(tenantOllamaUrl({ guildId: GUILD })).toBe('http://100.64.0.1:3001/ollama/v1');
+    });
+
+    /**
+     * The machine does not stop existing because it stopped transcribing.
+     *
+     * A table that moves transcription to a batch or to the cloud keeps its PC
+     * — and usually keeps Ollama on it. Requiring `engine: 'remote'` here made
+     * the address vanish in exactly that state, so the settings page never even
+     * asked the node which models it had and silently offered the curated list:
+     * the models looked hardcoded because they were.
+     */
+    it.each(['batch', 'cloud'])('still finds the node when transcription moved to %s', (engine) => {
+        tenantAiSettingsRepository.put('guild', GUILD, {
+            transcription: { engine, remote: { url: 'http://100.64.0.1:3001' } },
+        } as never);
+        expect(tenantOllamaUrl({ guildId: GUILD })).toBe('http://100.64.0.1:3001/ollama/v1');
     });
 
     it('with no table PC there is no Ollama to use', () => {
@@ -68,6 +84,23 @@ describe('choosing the model', () => {
         expect(resolved.model).toBe('text-embedding-3-small');
         expect(resolved.provider).toBe('openai');
         expect(resolved.pinned).toBe(false);
+    });
+
+    it('uses the server embedding preference for an unpinned campaign', async () => {
+        putKey('gemini.apiKey');
+        tenantAiSettingsRepository.put('guild', GUILD, {
+            embedding: { provider: 'gemini', model: 'gemini-embedding-001' },
+        });
+        const resolved = await resolveEmbedding(scopeForCampaign(campaignId));
+        expect(resolved.model).toBe('gemini-embedding-001');
+        expect(resolved.pinned).toBe(false);
+    });
+
+    it('keeps a configured table PC as the default even while it is asleep', async () => {
+        withOwnPc();
+        const resolved = await resolveEmbedding(scopeForCampaign(campaignId));
+        expect(resolved.model).toBe('qwen3-embedding:0.6b');
+        expect(resolved.provider).toBe('ollama');
     });
 
     it('uses Gemini when it is the only key the table has', async () => {
@@ -138,13 +171,16 @@ describe('costo', () => {
     });
 });
 
+/** A vector as it is stored: raw Float32, the only copy there is. */
+const vectorBlob = (values: number[]) => Buffer.from(Float32Array.from(values).buffer);
+
 describe('reindicizzazione', () => {
     it('does not touch the fragments until it has recomputed everything', () => {
         pinEmbeddingModel(campaignId, 'nomic-embed-text', 768);
         db.prepare(`
-            INSERT INTO knowledge_fragments (campaign_id, content, embedding_json, embedding_model, vector_dimension)
+            INSERT INTO knowledge_fragments (campaign_id, content, embedding, embedding_model, vector_dimension)
             VALUES (?, ?, ?, ?, ?)
-        `).run(campaignId, 'Helena entra nella taverna', '[0.1,0.2]', 'nomic-embed-text', 768);
+        `).run(campaignId, 'Helena entra nella taverna', vectorBlob([0.1, 0.2]), 'nomic-embed-text', 768);
 
         // eslint-disable-next-line @typescript-eslint/no-var-requires
         const { estimateReindex } = require('../../../src/bard/rag/reindex');
@@ -167,9 +203,9 @@ describe('reindicizzazione', () => {
     describe('resuming a pass that stopped halfway', () => {
         function insertFragment(content: string, model: string): number {
             return Number(db.prepare(`
-                INSERT INTO knowledge_fragments (campaign_id, content, embedding_json, embedding_model, vector_dimension)
+                INSERT INTO knowledge_fragments (campaign_id, content, embedding, embedding_model, vector_dimension)
                 VALUES (?, ?, ?, ?, ?)
-            `).run(campaignId, content, '[0.1,0.2]', model, model === 'nomic-embed-text' ? 768 : 1536).lastInsertRowid);
+            `).run(campaignId, content, vectorBlob([0.1, 0.2]), model, model === 'nomic-embed-text' ? 768 : 1536).lastInsertRowid);
         }
 
         it('counts the ones left behind, not the ones already converted', () => {

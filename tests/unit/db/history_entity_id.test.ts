@@ -1,12 +1,11 @@
 /**
- * History phase 2: id-first reads with a name fallback.
+ * History by key.
  *
  * Invariants:
- *  - rows linked via entity_id follow the entity after a rename/merge;
- *  - legacy rows (entity_id NULL) stay readable by name;
- *  - NULL rows with ANOTHER name are not included;
- *  - merges leave no rows pointing at deleted ids;
- *  - updateFactionAlignmentScore writes entity_id (it used to stay NULL).
+ *  - an entity's history is the rows keyed to it, and follows it through a rename;
+ *  - a rename onto a name another entity already has is refused, never merged;
+ *  - a merge is explicit, and leaves no row pointing at the deleted id;
+ *  - a member's action counts for the faction from the member's own history.
  */
 
 import { wipeDatabase } from '../../../src/db/maintenance';
@@ -14,7 +13,10 @@ import { campaignRepository } from '../../../src/db/repositories/CampaignReposit
 import { npcRepository } from '../../../src/db/repositories/NpcRepository';
 import { factionRepository } from '../../../src/db/repositories/FactionRepository';
 import { inventoryRepository } from '../../../src/db/repositories/InventoryRepository';
+import { EntityNameConflictError } from '../../../src/db/repositories/shared';
+import { mergeNpcs } from '../../../src/bard/reconciliation/merge';
 import { db } from '../../../src/db';
+import { seedNpc, npcId, factionId } from '../../fixtures/entities';
 
 const GUILD = 'test_history_entity_id';
 let campaignId: number;
@@ -25,79 +27,54 @@ beforeAll(() => {
     campaignId = campaignRepository.createCampaign('History EntityId Campaign', GUILD);
 });
 
-describe('getNpcHistory id-first + fallback', () => {
-    test('reads id-linked rows and legacy NULL rows by name; excludes NULLs under other names', () => {
-        npcRepository.updateNpcEntry(campaignId, 'Gandalf', 'Mago', undefined, undefined, SESSION);
-        npcRepository.addNpcEvent(campaignId, 'Gandalf', SESSION, 'Evento con id', 'EVENT');
+describe('an NPC history, by key', () => {
+    test('is the rows keyed to the NPC, and only those', () => {
+        seedNpc(campaignId, 'Gandalf', 'Mago', undefined, undefined, SESSION);
+        seedNpc(campaignId, 'Saruman', 'Mago bianco', undefined, undefined, SESSION);
+        npcRepository.addNpcEvent(npcId(campaignId, 'Gandalf'), SESSION, 'Evento con id', 'EVENT');
+        npcRepository.addNpcEvent(npcId(campaignId, 'Saruman'), SESSION, 'Evento di altro NPC', 'EVENT');
 
-        // Legacy row: same entity but without entity_id
-        db.prepare(`
-            INSERT INTO npc_history (campaign_id, npc_name, session_id, description, event_type, timestamp)
-            VALUES (?, ?, ?, ?, ?, ?)
-        `).run(campaignId, 'gandalf', SESSION, 'Evento legacy senza id', 'EVENT', Date.now());
-
-        // A NULL row of ANOTHER npc: it must not appear
-        db.prepare(`
-            INSERT INTO npc_history (campaign_id, npc_name, session_id, description, event_type, timestamp)
-            VALUES (?, ?, ?, ?, ?, ?)
-        `).run(campaignId, 'Saruman', SESSION, 'Evento di altro NPC', 'EVENT', Date.now());
-
-        const history = npcRepository.getNpcHistory(campaignId, 'Gandalf');
-        const descriptions = history.map((h: any) => h.description);
-        expect(descriptions).toContain('Evento con id');
-        expect(descriptions).toContain('Evento legacy senza id');
-        expect(descriptions).not.toContain('Evento di altro NPC');
+        const descriptions = npcRepository.getNpcHistory(npcId(campaignId, 'GANDALF')).map((h: any) => h.description);
+        expect(descriptions).toEqual(['Evento con id']);
     });
 
-    test('case-insensitive read (getNpcHistory used to be case-sensitive)', () => {
-        const history = npcRepository.getNpcHistory(campaignId, 'GANDALF');
-        expect(history.length).toBeGreaterThanOrEqual(2);
+    test('follows a rename, name copy included', () => {
+        const id = npcId(campaignId, 'Gandalf');
+        expect(npcRepository.renameNpc(id, 'Mithrandir')).toBe(true);
+        expect(npcRepository.getNpcHistory(id).map((h: any) => h.npc_name)).toEqual(['Mithrandir']);
     });
 
-    test('plain rename: the history follows the new name, legacy rows included', () => {
-        npcRepository.renameNpcEntry(campaignId, 'Gandalf', 'Mithrandir');
-        const history = npcRepository.getNpcHistory(campaignId, 'Mithrandir');
-        const descriptions = history.map((h: any) => h.description);
-        expect(descriptions).toContain('Evento con id');
-        expect(descriptions).toContain('Evento legacy senza id');
-
-        // No row with a NULL entity_id is left for this npc
-        const npc = npcRepository.getNpcEntry(campaignId, 'Mithrandir')!;
-        const nulls = db.prepare(
-            `SELECT COUNT(*) c FROM npc_history WHERE campaign_id = ? AND lower(npc_name) = lower(?) AND entity_id IS NULL`
-        ).get(campaignId, 'Mithrandir') as { c: number };
-        expect(nulls.c).toBe(0);
-        expect(npc.id).toBeDefined();
+    test('refuses a rename onto a name another NPC has, and changes nothing', () => {
+        const id = npcId(campaignId, 'Saruman');
+        expect(() => npcRepository.renameNpc(id, 'mithrandir')).toThrow(EntityNameConflictError);
+        expect(npcRepository.getNpc(id)?.name).toBe('Saruman');
+        expect(npcRepository.getNpcHistory(id)).toHaveLength(1);
     });
 
-    test('merge: the source\'s history follows the target, no dangling ids', () => {
-        npcRepository.updateNpcEntry(campaignId, 'Grigio', 'Duplicato del mago', undefined, undefined, SESSION);
-        const sourceId = npcRepository.getNpcEntry(campaignId, 'Grigio')!.id;
-        npcRepository.addNpcEvent(campaignId, 'Grigio', SESSION, 'Evento della source', 'EVENT');
+    test('merge: the source\'s history follows the target, no dangling ids', async () => {
+        seedNpc(campaignId, 'Grigio', 'Duplicato del mago', undefined, undefined, SESSION);
+        const sourceId = npcId(campaignId, 'Grigio');
+        npcRepository.addNpcEvent(sourceId, SESSION, 'Evento della source', 'EVENT');
 
-        // Merge: "Grigio" → "Mithrandir" (esiste già → ramo merge)
-        npcRepository.renameNpcEntry(campaignId, 'Grigio', 'Mithrandir');
+        await mergeNpcs(sourceId, npcId(campaignId, 'Mithrandir'));
 
-        const history = npcRepository.getNpcHistory(campaignId, 'Mithrandir');
+        const history = npcRepository.getNpcHistory(npcId(campaignId, 'Mithrandir'));
         expect(history.map((h: any) => h.description)).toContain('Evento della source');
-
-        // No row points at the deleted dossier's id
-        const dangling = db.prepare(
-            `SELECT COUNT(*) c FROM npc_history WHERE campaign_id = ? AND entity_id = ?`
-        ).get(campaignId, sourceId) as { c: number };
+        expect(npcRepository.getNpc(sourceId)).toBeNull();
+        const dangling = db.prepare('SELECT COUNT(*) c FROM npc_history WHERE entity_id = ?').get(sourceId) as { c: number };
         expect(dangling.c).toBe(0);
     });
 });
 
 describe('an inventory merge moves the history (it used to be orphaned)', () => {
-    test('item merge: the events are reachable from the target name', () => {
-        inventoryRepository.addLoot(campaignId, 'Pozione Rossa', 1, SESSION);
-        inventoryRepository.addInventoryEvent(campaignId, 'Pozione Rossa', SESSION, 'Trovata nel dungeon', 'FOUND');
-        inventoryRepository.addLoot(campaignId, 'Pozione di Cura', 1, SESSION);
+    test('item merge: the events are reachable from the target', () => {
+        const red = inventoryRepository.addLoot(campaignId, 'Pozione Rossa', 1, SESSION);
+        inventoryRepository.addInventoryEvent(campaignId, red, SESSION, 'Trovata nel dungeon', 'FOUND');
+        const cure = inventoryRepository.addLoot(campaignId, 'Pozione di Cura', 1, SESSION);
 
-        inventoryRepository.mergeInventoryItems(campaignId, 'Pozione Rossa', 'Pozione di Cura');
+        inventoryRepository.mergeInventoryItems(red, cure);
 
-        const history = inventoryRepository.getInventoryHistory(campaignId, 'Pozione di Cura');
+        const history = inventoryRepository.getInventoryHistory(cure);
         expect(history.map((h: any) => h.description)).toContain('Trovata nel dungeon');
 
         // The history of the old "Pozione Rossa" no longer exists under that name
@@ -108,21 +85,24 @@ describe('an inventory merge moves the history (it used to be orphaned)', () => 
     });
 });
 
-describe('faction: updateFactionAlignmentScore writes entity_id', () => {
-    test('the member\'s contribution is id-linked and still counts after a rename', () => {
-        factionRepository.createFaction(campaignId, 'Compagnia', { description: 'Fazione di test' });
-        const faction = factionRepository.getFaction(campaignId, 'Compagnia')!;
+describe('faction: a member\'s action counts from the member\'s own history', () => {
+    test('it moves the faction without a copy, and survives a rename of the faction', () => {
+        factionRepository.createFaction(campaignId, 'Compagnia', { description: 'Test faction' });
+        const faction = factionRepository.findFactionByName(campaignId, 'Compagnia')!;
+        seedNpc(campaignId, 'Boromir', 'A soldier');
+        const npc = npcRepository.findNpcByName(campaignId, 'Boromir')!;
+        factionRepository.addAffiliation(faction.id, 'npc', npc.id, { role: 'MEMBER' });
 
-        factionRepository.updateFactionAlignmentScore(campaignId, faction.id, 5, 0);
+        npcRepository.addNpcEvent(npcId(campaignId, 'Boromir'), 'session-1', 'Defends the hobbits', 'ALLIANCE', false, undefined, 5, 0, faction.id);
 
-        const row = db.prepare(
-            `SELECT entity_id FROM faction_history WHERE campaign_id = ? AND description = 'Contributo membro'`
-        ).get(campaignId) as { entity_id: number | null };
-        expect(row.entity_id).toBe(faction.id);
+        const copies = db.prepare(
+            `SELECT COUNT(*) c FROM faction_history WHERE campaign_id = ? AND description = 'Contributo membro'`
+        ).get(campaignId) as { c: number };
+        expect(copies.c).toBe(0);
+        expect(factionRepository.findFactionByName(campaignId, 'Compagnia')!.moral_score).toBe(50);
 
-        // After the rename the history stays linked and readable under the new name
-        factionRepository.renameFaction(campaignId, 'Compagnia', 'Compagnia dell Anello');
-        const history = factionRepository.getFactionHistory(campaignId, 'Compagnia dell Anello');
-        expect(history.map((h: any) => h.description)).toContain('Contributo membro');
+        factionRepository.renameFaction(factionId(campaignId, 'Compagnia'), 'Compagnia dell Anello');
+        factionRepository.recomputeAlignments(campaignId);
+        expect(factionRepository.findFactionByName(campaignId, 'Compagnia dell Anello')!.moral_score).toBe(50);
     });
 });

@@ -27,6 +27,8 @@ import { campaignRepository } from '../../../src/db/repositories/CampaignReposit
 import { artifactRepository } from '../../../src/db/repositories/ArtifactRepository';
 import { factionRepository } from '../../../src/db/repositories/FactionRepository';
 import { db, insertKnowledgeFragment } from '../../../src/db';
+import { entityMediaRepository } from '../../../src/db/repositories/EntityMediaRepository';
+import { factionId, artifactId } from '../../fixtures/entities';
 
 const GUILD_ID = 'merge-api-guild';
 const MANAGER_ID = 'merge-api-manager';
@@ -68,12 +70,12 @@ describe('Merge duplicates API', () => {
         artifactRepository.upsertArtifact(campaignId, `La Spada ${u}`, 'FUNCTIONAL', 's1', { description: 'Bio Spada A' });
         artifactRepository.upsertArtifact(campaignId, `Spada ${u}`, 'FUNCTIONAL', 's2', { description: 'Bio Spada B' });
 
-        const a = artifactRepository.getArtifactByName(campaignId, `La Spada ${u}`)!;
-        const b = artifactRepository.getArtifactByName(campaignId, `Spada ${u}`)!;
+        const a = artifactRepository.findArtifactByName(campaignId, `La Spada ${u}`)!;
+        const b = artifactRepository.findArtifactByName(campaignId, `Spada ${u}`)!;
         // give the drop a history event so it has history_count > 0
-        artifactRepository.addArtifactEvent(campaignId, `Spada ${u}`, 'sess-1', 'Forgiata anticamente', 'DISCOVERY');
+        artifactRepository.addArtifactEvent(artifactId(campaignId, `Spada ${u}`), 'sess-1', 'Forgiata anticamente', 'DISCOVERY');
         // the survivor's RAG card (visible in the preview as 'kept')
-        insertKnowledgeFragment(campaignId, 'ARTIFACT_UPDATE', `[[SCHEDA ARTEFATTO UFFICIALE: La Spada ${u}]]\nDESCRIZIONE: Bio Spada A`, [0.1, 0.2], 'test-merge-api-model');
+        insertKnowledgeFragment(campaignId, 'ARTIFACT_UPDATE', `[[OFFICIAL ARTIFACT RECORD: La Spada ${u}]]\nDESCRIZIONE: Bio Spada A`, [0.1, 0.2], 'test-merge-api-model');
         keepShortId = a.short_id!;
         dropShortId = b.short_id!;
 
@@ -218,8 +220,8 @@ describe('Merge duplicates API', () => {
         const u2 = `${process.pid}-${Date.now()}-fn`;
         artifactRepository.upsertArtifact(campaignId, `Amuleto Sole ${u2}`, 'FUNCTIONAL', 's1', { description: 'Bio Sole A' });
         artifactRepository.upsertArtifact(campaignId, `Amuleto del Sole ${u2}`, 'FUNCTIONAL', 's2', { description: 'Bio Sole B' });
-        const keep = artifactRepository.getArtifactByName(campaignId, `Amuleto Sole ${u2}`)!;
-        const drop = artifactRepository.getArtifactByName(campaignId, `Amuleto del Sole ${u2}`)!;
+        const keep = artifactRepository.findArtifactByName(campaignId, `Amuleto Sole ${u2}`)!;
+        const drop = artifactRepository.findArtifactByName(campaignId, `Amuleto del Sole ${u2}`)!;
         const finalName = `Amuleto del Sole (${u2})`;
 
         const res = await fastify.inject({
@@ -243,8 +245,8 @@ describe('Merge duplicates API', () => {
         const suffix = `${process.pid}-${Date.now()}-override`;
         artifactRepository.upsertArtifact(campaignId, `Reliquia A ${suffix}`, 'FUNCTIONAL', 's1', { description: 'Bio A' });
         artifactRepository.upsertArtifact(campaignId, `Reliquia B ${suffix}`, 'FUNCTIONAL', 's2', { description: 'Bio B' });
-        const keep = artifactRepository.getArtifactByName(campaignId, `Reliquia A ${suffix}`)!;
-        const drop = artifactRepository.getArtifactByName(campaignId, `Reliquia B ${suffix}`)!;
+        const keep = artifactRepository.findArtifactByName(campaignId, `Reliquia A ${suffix}`)!;
+        const drop = artifactRepository.findArtifactByName(campaignId, `Reliquia B ${suffix}`)!;
 
         const res = await fastify.inject({
             method: 'POST',
@@ -271,8 +273,8 @@ describe('Merge duplicates API', () => {
         artifactRepository.upsertArtifact(campaignId, keepName, 'FUNCTIONAL', 's1');
         artifactRepository.upsertArtifact(campaignId, dropName, 'FUNCTIONAL', 's2');
         artifactRepository.upsertArtifact(campaignId, occupiedName, 'FUNCTIONAL', 's3');
-        const keep = artifactRepository.getArtifactByName(campaignId, keepName)!;
-        const drop = artifactRepository.getArtifactByName(campaignId, dropName)!;
+        const keep = artifactRepository.findArtifactByName(campaignId, keepName)!;
+        const drop = artifactRepository.findArtifactByName(campaignId, dropName)!;
 
         const res = await fastify.inject({
             method: 'POST',
@@ -289,9 +291,9 @@ describe('Merge duplicates API', () => {
             }),
         });
         expect(res.statusCode).toBe(409);
-        expect(artifactRepository.getArtifactByName(campaignId, keepName)).toBeTruthy();
-        expect(artifactRepository.getArtifactByName(campaignId, dropName)).toBeTruthy();
-        expect(artifactRepository.getArtifactByName(campaignId, occupiedName)).toBeTruthy();
+        expect(artifactRepository.findArtifactByName(campaignId, keepName)).toBeTruthy();
+        expect(artifactRepository.findArtifactByName(campaignId, dropName)).toBeTruthy();
+        expect(artifactRepository.findArtifactByName(campaignId, occupiedName)).toBeTruthy();
     });
 
     it('consolidates the stale RAG snapshots and keeps a single one on the survivor', async () => {
@@ -300,10 +302,10 @@ describe('Merge duplicates API', () => {
         const dropName = `Sigillo B ${suffix}`;
         artifactRepository.upsertArtifact(campaignId, keepName, 'FUNCTIONAL', 's1');
         artifactRepository.upsertArtifact(campaignId, dropName, 'FUNCTIONAL', 's2');
-        const keep = artifactRepository.getArtifactByName(campaignId, keepName)!;
-        const drop = artifactRepository.getArtifactByName(campaignId, dropName)!;
-        const keepHeader = `[[SCHEDA ARTEFATTO UFFICIALE: ${keepName}]]`;
-        const header = `[[SCHEDA ARTEFATTO UFFICIALE: ${dropName}]]`;
+        const keep = artifactRepository.findArtifactByName(campaignId, keepName)!;
+        const drop = artifactRepository.findArtifactByName(campaignId, dropName)!;
+        const keepHeader = `[[OFFICIAL ARTIFACT RECORD: ${keepName}]]`;
+        const header = `[[OFFICIAL ARTIFACT RECORD: ${dropName}]]`;
         insertKnowledgeFragment(campaignId, 'ARTIFACT_UPDATE', `${keepHeader}\nVersione survivor uno`, [0.1], 'test-count-model');
         insertKnowledgeFragment(campaignId, 'ARTIFACT_UPDATE', `${keepHeader}\nVersione survivor due`, [0.2], 'test-count-model');
         insertKnowledgeFragment(campaignId, 'ARTIFACT_UPDATE', `${header}\nVersione uno`, [0.1], 'test-count-model');
@@ -323,7 +325,7 @@ describe('Merge duplicates API', () => {
         expect(JSON.parse(res.body).report.rag_fragments_deleted).toBe(3);
         const survivorCards = db.prepare(`
             SELECT id FROM knowledge_fragments
-            WHERE campaign_id = ? AND session_id = 'ARTIFACT_UPDATE' AND INSTR(content, ?) > 0
+            WHERE campaign_id = ? AND card_kind = 'ARTIFACT_UPDATE' AND INSTR(content, ?) > 0
         `).all(campaignId, keepHeader);
         expect(survivorCards).toHaveLength(1);
     });
@@ -340,12 +342,10 @@ describe('Merge duplicates API', () => {
             description: 'Ordine delle guerriere',
             type: 'ORGANIZATION',
         });
-        const drop = factionRepository.getFaction(campaignId, dropName)!;
-        const keep = factionRepository.getFaction(campaignId, keepName)!;
+        const drop = factionRepository.findFactionByName(campaignId, dropName)!;
+        const keep = factionRepository.findFactionByName(campaignId, keepName)!;
         factionRepository.addAffiliation(drop.id, 'npc', 999_001, { role: 'MEMBER' });
-        factionRepository.addFactionEvent(
-            campaignId,
-            dropName,
+        factionRepository.addFactionEvent(factionId(campaignId, dropName),
             'sess-factions',
             'Ha difeso Caelum',
             'ALLIANCE',
@@ -353,7 +353,7 @@ describe('Merge duplicates API', () => {
         insertKnowledgeFragment(
             campaignId,
             'FACTION_UPDATE',
-            `[[SCHEDA FAZIONE UFFICIALE: ${dropName}]]\nGuardia imperiale`,
+            `[[OFFICIAL FACTION RECORD: ${dropName}]]\nGuardia imperiale`,
             [0.1],
             'test-merge-api-model',
             0,
@@ -395,8 +395,8 @@ describe('Merge duplicates API', () => {
         const mergedBody = JSON.parse(merged.body);
         expect(mergedBody.survivor_short_id).toBe(keep.short_id);
         expect(mergedBody.report.relations_repointed).toBe(1);
-        expect(factionRepository.getFaction(campaignId, dropName)).toBeNull();
-        expect(factionRepository.getFaction(campaignId, keepName)).toBeTruthy();
+        expect(factionRepository.findFactionByName(campaignId, dropName)).toBeNull();
+        expect(factionRepository.findFactionByName(campaignId, keepName)).toBeTruthy();
     });
 
     it('rolls the whole N→1 batch back if one of the losers fails', async () => {
@@ -407,9 +407,9 @@ describe('Merge duplicates API', () => {
         artifactRepository.upsertArtifact(campaignId, keepName, 'FUNCTIONAL', 's1');
         artifactRepository.upsertArtifact(campaignId, firstDropName, 'FUNCTIONAL', 's2');
         artifactRepository.upsertArtifact(campaignId, secondDropName, 'FUNCTIONAL', 's3');
-        const keep = artifactRepository.getArtifactByName(campaignId, keepName)!;
-        const firstDrop = artifactRepository.getArtifactByName(campaignId, firstDropName)!;
-        const secondDrop = artifactRepository.getArtifactByName(campaignId, secondDropName)!;
+        const keep = artifactRepository.findArtifactByName(campaignId, keepName)!;
+        const firstDrop = artifactRepository.findArtifactByName(campaignId, firstDropName)!;
+        const secondDrop = artifactRepository.findArtifactByName(campaignId, secondDropName)!;
         const triggerName = 'test_merge_atomicity_abort';
 
         db.exec(`
@@ -440,8 +440,68 @@ describe('Merge duplicates API', () => {
             db.exec(`DROP TRIGGER IF EXISTS ${triggerName}`);
         }
 
-        expect(artifactRepository.getArtifactByName(campaignId, keepName)).toBeTruthy();
-        expect(artifactRepository.getArtifactByName(campaignId, firstDropName)).toBeTruthy();
-        expect(artifactRepository.getArtifactByName(campaignId, secondDropName)).toBeTruthy();
+        expect(artifactRepository.findArtifactByName(campaignId, keepName)).toBeTruthy();
+        expect(artifactRepository.findArtifactByName(campaignId, firstDropName)).toBeTruthy();
+        expect(artifactRepository.findArtifactByName(campaignId, secondDropName)).toBeTruthy();
+    });
+
+    // entity_media points at an entity by id and nothing enforces that the id is
+    // still there, so a picture left behind by a merge does not fail — it vanishes
+    // from the app while its objects stay in the bucket.
+    it('carries the absorbed picture onto the survivor instead of orphaning it', async () => {
+        const u = `media-${process.pid}-${Date.now()}`;
+        artifactRepository.upsertArtifact(campaignId, `Corona ${u}`, 'FUNCTIONAL', 'k1', { description: 'Survivor' });
+        artifactRepository.upsertArtifact(campaignId, `La Corona ${u}`, 'FUNCTIONAL', 'k2', { description: 'Drop' });
+        const keep = artifactRepository.findArtifactByName(campaignId, `Corona ${u}`)!;
+        const drop = artifactRepository.findArtifactByName(campaignId, `La Corona ${u}`)!;
+
+        const picture = (id: string, entityKey: string) => ({
+            id,
+            campaign_id: campaignId,
+            entity_type: 'artifact' as const,
+            entity_key: entityKey,
+            display_object_key: `media/${id}/display.webp`,
+            thumbnail_object_key: `media/${id}/thumbnail.webp`,
+            width: 800,
+            height: 800,
+            size_bytes: 100,
+            focal_x: 50,
+            focal_y: 50,
+            alt_text: null,
+            source: 'upload' as const,
+            generation_mode: null,
+            generation_prompt: null,
+            generation_user_prompt: null,
+            uploaded_by: MANAGER_ID,
+        });
+        entityMediaRepository.add(picture(`${u}-keep`, String(keep.id)));
+        entityMediaRepository.add(picture(`${u}-drop`, String(drop.id)));
+
+        const preview = await fastify.inject({
+            method: 'POST',
+            url: `/api/v1/campaigns/${campaignId}/merge/artifacts/preview`,
+            headers: { ...cookie(managerCookie), 'content-type': 'application/json', origin: 'https://app.example.test' },
+            payload: JSON.stringify({ keep_short_id: keep.short_id, drop_short_ids: [drop.short_id] }),
+        });
+        expect(preview.statusCode).toBe(200);
+        // Said before the confirmation, not only in the report after it.
+        expect(JSON.parse(preview.body).relations).toContainEqual(
+            expect.objectContaining({ relation_type: 'media', action: 'repointed', drop_short_id: drop.short_id }),
+        );
+
+        const res = await fastify.inject({
+            method: 'POST',
+            url: `/api/v1/campaigns/${campaignId}/merge/artifacts`,
+            headers: { ...cookie(managerCookie), 'content-type': 'application/json', origin: 'https://app.example.test' },
+            payload: JSON.stringify({ keep_short_id: keep.short_id, drop_short_ids: [drop.short_id] }),
+        });
+        expect(res.statusCode).toBe(200);
+        expect(JSON.parse(res.body).report.media_moved).toBe(1);
+
+        const survivorPictures = entityMediaRepository.listForEntity(campaignId, 'artifact', String(keep.id));
+        expect(survivorPictures.map(row => row.id).sort()).toEqual([`${u}-drop`, `${u}-keep`].sort());
+        // The survivor's own picture stays the one its sheet shows.
+        expect(survivorPictures.filter(row => row.is_primary === 1).map(row => row.id)).toEqual([`${u}-keep`]);
+        expect(entityMediaRepository.listForEntity(campaignId, 'artifact', String(drop.id))).toEqual([]);
     });
 });

@@ -66,6 +66,52 @@ export const ON_DEMAND_AI_PHASES: readonly AiPhase[] = ['image'];
  */
 export type AiTier = 'quality' | 'fast';
 
+/**
+ * How an agentic run reaches its tools.
+ *
+ * `json`: the model emits a tool call object, the runtime executes it and feeds the result back —
+ * one inference turn per link of the chain. `code`: the tools are compiled into typed stubs and
+ * the model answers with a single script that orchestrates them, executed in a sandbox
+ * (`bard/agent/codeMode.ts`). Two flows, both supported; `json` is the default.
+ */
+export type ToolCallingMode = 'json' | 'code';
+
+/**
+ * Which Gemini API a run speaks.
+ *
+ * `chats`: `models.generateContent` and `chats.create`, the interface everything here
+ * was built on. `interactions`: `interactions.create`, where Google now puts new
+ * capability. They are not equivalent: `service_tier` is a 400 on the first, and the
+ * explicit cache exists only there (models before Gemini 4). So the choice is the
+ * table's; the stock configuration starts on `interactions`.
+ */
+export type GeminiTransport = 'chats' | 'interactions';
+
+/**
+ * What a request is willing to pay for capacity.
+ *
+ * Reachable only through the Interactions transport. `standard` is what every call has
+ * always used implicitly. `flex` is half price for latency measured in minutes and
+ * best-effort availability — Google states requests there may be preempted when standard
+ * traffic spikes. `priority` is 1.8x for the lowest latency. `batch` is the asynchronous
+ * tier and is named here only so the price table can answer for it; nothing sends it.
+ *
+ * The multiplier lives with the money, in `services/pricingSource.ts`.
+ */
+export type ServiceTier = 'flex' | 'standard' | 'priority' | 'batch';
+
+export const SERVICE_TIERS: readonly ServiceTier[] = ['flex', 'standard', 'priority', 'batch'];
+
+/**
+ * The tiers a table may pick.
+ *
+ * `batch` is deliberately absent: it belongs to the asynchronous Batch API, which is a
+ * different call rather than a field on this one. It stays in `SERVICE_TIERS` so the
+ * price table can answer for it, and out of here so nobody can select a tier the
+ * request path would refuse.
+ */
+export const SELECTABLE_SERVICE_TIERS: readonly ServiceTier[] = ['flex', 'standard', 'priority'];
+
 export const TIER_PHASES: Record<AiTier, AiPhase[]> = {
     // This is where the summary's narrative quality is decided.
     quality: ['analyst', 'summary'],
@@ -94,6 +140,8 @@ export interface ResolvedCredentials {
     source: 'tenant' | 'none';
     /** Identifies the credential so it can be flagged if the provider rejects it. */
     secretKey: string | null;
+    /** Vault revision captured at resolution; an old call cannot reject a new key. */
+    credentialVersion?: number;
     scope: AiScope;
 }
 
@@ -114,8 +162,8 @@ export class AiNotConfiguredError extends Error {
         readonly scope: AiScope,
     ) {
         super(
-            `Nessuna credenziale ${provider} configurata per la gilda ${scope.guildId} ` +
-            `(fase ${phase}, manca ${missing}).`,
+            `No ${provider} credential configured for guild ${scope.guildId} ` +
+            `(phase ${phase}, missing ${missing}).`,
         );
         this.name = 'AiNotConfiguredError';
     }

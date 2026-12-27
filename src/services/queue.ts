@@ -44,13 +44,18 @@ export const sessionFinalizationQueue = process.env.DISABLE_REDIS === 'true'
     ? createDisabledQueue('session-finalization')
     : new Queue('session-finalization', { connection: queueConnection });
 
+/** Wake-up queue for the SQLite-backed archive outbox. */
+export const archiveUploadQueue = process.env.DISABLE_REDIS === 'true'
+    ? createDisabledQueue('archive-upload')
+    : new Queue('archive-upload', { connection: queueConnection });
+
 /**
  * Removes ALL the jobs (active ones included) belonging to a given session from both queues.
  */
 export async function removeSessionJobs(sessionId: string) {
     let removedCount = 0;
 
-    const queues = [audioQueue, correctionQueue, sessionProcessingQueue, sessionFinalizationQueue];
+    const queues = [audioQueue, correctionQueue, sessionProcessingQueue, sessionFinalizationQueue, archiveUploadQueue];
 
     for (const queue of queues) {
         // Fetch every job in any state

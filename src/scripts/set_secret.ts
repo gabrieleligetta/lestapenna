@@ -19,6 +19,7 @@ import { secretVault } from '../services/secretVault';
 import { SECRET_KEY_BY_PROVIDER } from '../bard/ai/credentials';
 import { wakeSecretKey } from '../bard/ai/transcription';
 import { listWakeMethods } from '../services/wake';
+import { STORAGE_SECRET_KEY } from '../services/storageProviders';
 
 /**
  * The keys the system knows how to use, so a misspelled one is never stored.
@@ -33,6 +34,7 @@ const KNOWN_KEYS = [
     ...Object.values(SECRET_KEY_BY_PROVIDER).filter((k): k is string => k !== null),
     'remoteWhisper.authToken',
     'remoteWhisper.shutdownToken',
+    STORAGE_SECRET_KEY,
     ...listWakeMethods().flatMap(method =>
         method.fields.filter(f => f.secret).map(f => wakeSecretKey(method.id, f.name))),
 ];

@@ -31,6 +31,8 @@ jest.mock('../../../src/bard/config', () => ({
 const mockRunAgent: any = jest.fn();
 jest.mock('../../../src/bard/agent/runtime', () => ({
     runAgent: (...args: unknown[]) => mockRunAgent(...args),
+    agentUsageFromError: (error: any) => error?.agentUsage ?? null,
+    agentCheckpointFromError: (error: any) => error?.agentCheckpoint ?? null,
 }));
 
 jest.mock('../../../src/services/aiCostTransparency', () => {
@@ -83,7 +85,6 @@ describe('askBard cost tracking', () => {
 
     afterAll(() => {
         db.prepare('DELETE FROM ai_usage_log WHERE campaign_id = ?').run(campaignId);
-        db.prepare('DELETE FROM usage_tracking WHERE guild_id = ?').run(GUILD);
         db.prepare('DELETE FROM campaigns WHERE id = ?').run(campaignId);
     });
 
@@ -118,12 +119,6 @@ describe('askBard cost tracking', () => {
         expect(ourRows.every(r => r.exchange_rate_source === 'ECB')).toBe(true);
         expect(ourRows.reduce((sum, row) => sum + (row.cost_eur || 0), 0))
             .toBeCloseTo(0.0033 / 1.1, 6);
-        const aggregate = db.prepare(
-            `SELECT ai_cost_usd, ai_cost_eur FROM usage_tracking
-             WHERE guild_id = ? AND month = strftime('%Y-%m', 'now')`,
-        ).get(GUILD) as { ai_cost_usd: number; ai_cost_eur: number };
-        expect(aggregate.ai_cost_usd).toBeCloseTo(0.0033, 6);
-        expect(aggregate.ai_cost_eur).toBeCloseTo(0.0033 / 1.1, 6);
     });
 
     it('records no cost when the provider configured for the chat phase is local (ollama, free)', async () => {
@@ -146,9 +141,6 @@ describe('askBard cost tracking', () => {
             parsed: { queries: ['q'], wantsLastSessionRecap: false },
             input: 500, output: 50,
         }));
-        // askBard uses withRetry (3 attempts, exponential backoff) on the agentic
-        // harness of the final answer: a constant rejection takes longer than
-        // jest's default timeout.
         mockRunAgent.mockRejectedValue(new Error('provider down'));
 
         const result = await askBard(campaignId, 'Altra domanda', []);
@@ -158,5 +150,26 @@ describe('askBard cost tracking', () => {
         expect(rows).toHaveLength(1);
         expect(rows[0].phase).toBe('ask_query_generation');
         expect(result.costUsd).toBeGreaterThan(0);
-    }, 15000);
+    });
+
+    it('records a paid tool turn when a later agent turn fails, without replaying the agent', async () => {
+        mockGenerateJson.mockResolvedValue(mockQueryGenResult({
+            parsed: { queries: ['q'], wantsLastSessionRecap: false },
+            input: 500, output: 50,
+        }));
+        mockRunAgent.mockRejectedValue(Object.assign(new Error('provider down'), {
+            agentUsage: { input: 800, output: 80, cached: 0, inputChars: 0, outputChars: 0 },
+        }));
+
+        const result = await askBard(campaignId, 'Altra domanda', []);
+
+        expect(result.succeeded).toBe(false);
+        expect(result.retrySafe).toBe(false);
+        expect(mockRunAgent).toHaveBeenCalledTimes(1);
+        const rows = aiUsageRepository.getSessionEntries('ASK').filter(r => r.campaign_id === campaignId);
+        expect(rows.map(row => row.phase).sort()).toEqual([
+            'ask_answer_partial',
+            'ask_query_generation',
+        ]);
+    });
 });

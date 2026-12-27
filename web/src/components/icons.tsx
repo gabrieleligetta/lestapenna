@@ -9,9 +9,13 @@
 
 const PATHS = {
     overview: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
-    party: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M17 10.5a3 3 0 1 0 0-6M18 20h3.5a5.5 5.5 0 0 0-4-5.3',
     characters: 'M12 3l7 3v6c0 4.4-3 8-7 9-4-1-7-4.6-7-9V6z',
-    npcs: 'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 20a8 8 0 0 1 16 0',
+    /* Two of them: the sidebar wears the shield for the party, but a faction's
+       members are still drawn as people. */
+    party: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M17 10.5a3 3 0 1 0 0-6M18 20h3.5a5.5 5.5 0 0 0-4-5.3',
+    /* Someone you meet and talk to. A bust alone was the party's silhouette
+       with one person removed, which is not a difference you can see at 18px. */
+    npcs: 'M8.5 12a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6M3 20a5.5 5.5 0 0 1 11 0M13.5 3h8v6h-3.5l-2.5 2.5V9h-2z',
     locations: 'M12 21s7-6.2 7-11a7 7 0 1 0-14 0c0 4.8 7 11 7 11zM12 10.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z',
     factions: 'M5 21V4M5 4h11l-2 3.5L16 11H5',
     quests: 'M6 4h12v16H6zM9.5 9h5M9.5 13h5M9.5 17h3',
@@ -43,6 +47,7 @@ const PATHS = {
     calendar: 'M4 6h16v14H4zM8 3v6M16 3v6M4 10h16',
     owner: 'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
     edit: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4',
+    settings: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 2.5l1.4 2.4 2.8-.4 1 2.6 2.5 1.3-.7 2.7.7 2.7-2.5 1.3-1 2.6-2.8-.4L12 21.5l-1.4-2.4-2.8.4-1-2.6-2.5-1.3.7-2.7-.7-2.7 2.5-1.3 1-2.6 2.8.4z',
     war: 'M6 4l12 16M18 4 6 16M4 7h4M16 7h4M4 17h4M16 17h4',
     politics: 'M5 20V9l7-5 7 5v11M2 20h20M9 12v5M15 12v5',
     discovery: 'M12 3a7 7 0 0 0-4 12.7V19h8v-3.3A7 7 0 0 0 12 3zM9 22h6M9 12h6',
@@ -67,18 +72,30 @@ const PATHS = {
     arrowRight: 'M5 12h14M13 6l6 6-6 6',
     flag: 'M5 21V4M5 4h12l-2.5 3.5L17 11H5',
     screen: 'M4 5h16v10H4zM9 19h6M12 15v4M15 8h3v3',
+    image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.5 9h.01',
+    chevron: 'M6 9.5l6 6 6-6',
     crop: 'M6 2v16h16M2 6h16v16',
     pen: 'M12 2l4 4-9 13-4 1 1-4zM12 7l3 3',
     arrow: 'M5 19L19 5M19 5h-7M19 5v7',
     rect: 'M5 5h14v14H5z',
     highlight: 'M4 18l2-2 7-7 4 4-7 7-2 2zM14 6l4 4M17 3l4 4',
     undo: 'M9 14L4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3',
+    retry: 'M20 12a8 8 0 1 1-2.3-5.7M20 3v4h-4',
     coins: 'M20 6c0 1.7-3.6 3-8 3S4 7.7 4 6s3.6-3 8-3 8 1.3 8 3zM4 6v4c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 10v4c0 1.7 3.6 3 8 3s8-1.3 8-3v-4M4 14v4c0 1.7 3.6 3 8 3s8-1.3 8-3v-4',
     trash: 'M4 7h16M10 4h4M6 7l1 13h10l1-13M10 11v6M14 11v6',
     plus: 'M12 5v14M5 12h14',
     bell: 'M12 3a6 6 0 0 0-6 6c0 3.5-1 5-2 6h16c-1-1-2-2.5-2-6a6 6 0 0 0-6-6zM10 19a2 2 0 0 0 4 0',
     memory: 'M9 4a4 4 0 0 0-4 4 3 3 0 0 0-1 5.8A3.5 3.5 0 0 0 7.5 20 3.5 3.5 0 0 0 11 16.5V6a2 2 0 0 0-2-2zM15 4a4 4 0 0 1 4 4 3 3 0 0 1 1 5.8A3.5 3.5 0 0 1 16.5 20 3.5 3.5 0 0 1 13 16.5V6a2 2 0 0 1 2-2z',
     heart: 'M12 20.5 4.3 13a4.8 4.8 0 0 1 6.8-6.8l.9.9.9-.9A4.8 4.8 0 0 1 19.7 13z',
+    download: 'M12 3v12M7 11l5 5 5-5M5 20h14',
+    // Closed outlines, not solid wedges: everything in this map is stroke-only
+    // on currentColor, and a filled play head would be the one glyph that stops
+    // following the ink around it.
+    play: 'M8.5 5.2v13.6L19 12z',
+    pause: 'M9.5 5v14M14.5 5v14',
+    // Play, but bounded: the two marks are the ends of one line's own window
+    // inside a recording that runs for hours either side of it.
+    clip: 'M4.5 5.5v13M19.5 5.5v13M9.5 8.5v7L15.5 12z',
 } as const;
 
 export type IconName = keyof typeof PATHS;

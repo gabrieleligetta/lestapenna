@@ -29,8 +29,8 @@ ${playerCharacters.length > 0 ? `
 The following names are PLAYER CHARACTERS, NOT NPCs. Do NOT include them in "npcs":
 ${playerCharacters.map(name => `- ${name}`).join('\n')}
 ` : ''}
-TEXT (sampled from the beginning/end, so late-session revelations are not lost):
-${text.length > 80000 ? `${text.substring(0, 40000)}\n\n[...MIDDLE OMITTED...]\n\n${text.substring(text.length - 40000)}` : text}
+TEXT (the whole session):
+${text}
 
 TASK:
 Return a JSON with arrays of strings.
@@ -45,13 +45,29 @@ Return a JSON with arrays of strings.
 - "quests": Keywords or titles of missions mentioned.
 - "factions": Names of factions, guilds, kingdoms, cults, organizations mentioned in the text (e.g. "Cult of the Dragon", "Thieves' Guild", "Empire"). Also include generic references if they are clear (e.g. "the Cult", "the Guild").
 - "artifacts": Names of magic, legendary, unique or plot-critical items (e.g. "Dragon Mask", "Vorpal sword", "Skeleton key"). Ignore common items.
+- "monsters": Names of creature types the party fights or faces (e.g. "Skeleton", "Owlbear").
+- "items": Names of ordinary items the party gains, uses, gives away or loses (e.g. "Healing Potion", "Rope").
 
-Answer ONLY with valid JSON: {"npcs": [], "locations": [], "quests": [], "factions": [], "artifacts": []}
+Answer ONLY with valid JSON: {"npcs": [], "locations": [], "quests": [], "factions": [], "artifacts": [], "monsters": [], "items": []}
 `;
 
 // --- ANALYZER ---
 
-export const ANALYST_PROMPT = (castContext: string, memoryContext: string, narrativeText: string, atlasContext: string = "") => `You are an expert D&D DATA ANALYST. Your ONLY job is to EXTRACT STRUCTURED DATA from a session text.
+/**
+ * How a known entity changes name, said once for every family.
+ *
+ * The id says WHICH record; `previous_name` is the proof that the record is being renamed
+ * rather than mismatched. Ingestion renames only when that proof matches the record's current
+ * name (`publisher/services/renameOnIngest.ts`), so a wrong id cannot rename anything. Without
+ * this rule the model kept the old name (session 26: «Regina Scarlatta» turned into the
+ * «Regina d'Argento» and the sheet never followed) — or, for places, created a second one.
+ */
+export const RENAME_RULE = `- **RENAMES (every entity: NPC, location, faction, artifact, quest, monster, item)**: if a KNOWN entity is called something else from this session on — transformed, recoloured, reforged, promoted, its true name revealed — write the NEW name in its name field, keep its \`id\`, and put the name it had until now in \`previous_name\` (\`previous_title\` for quests; \`previous_macro\` + \`previous_micro\` for locations), copied VERBATIM from the CONTEXT. The record is renamed and keeps its whole history. Never use \`previous_name\` for a new entity, and never to merge two different entities: a rename is one entity, two names in time.`;
+
+// rosterContext carries the whole canonical roster. Rule 5 and the location_id field further
+// down still say "CANONICAL ATLAS": that is the roster's location section, kept under its old
+// title precisely so those two references keep resolving.
+export const ANALYST_PROMPT = (castContext: string, memoryContext: string, narrativeText: string, rosterContext: string = "") => `You are an expert D&D DATA ANALYST. Your ONLY job is to EXTRACT STRUCTURED DATA from a session text.
 Do NOT write narrative. Do NOT summarize. ONLY extract and catalog.
 
 =========================================
@@ -62,32 +78,45 @@ If an item is listed here but is not acquired AGAIN in the "Text to Analyze", do
 
 ${castContext}
 ${memoryContext}
-${atlasContext}
+${rosterContext}
 =========================================
 
 ## 2. STRICT INSTRUCTIONS
 1. Analyze ONLY the "TEXT TO ANALYZE" at the bottom.
 2. Extract ONLY what is EXPLICITLY acquired or happens in THIS part of the text.
-3. **LOOT**: If the text says "Uses the potion he had", it is NOT loot. If it says "Finds a potion", it IS loot.
+    - **TEMPORAL BOUNDARY**: A recap explicitly introduced as yesterday, the previous session, "last time", or a retelling for an absent player is historical context. Do NOT turn its events into current loot, loot_removed, quests, travel_sequence, location_updates, faction_updates, artifacts or events. Record only a new consequence that actually happens after the narration returns to the present.
+3. **LOOT**: If the text says "Uses the potion he had", it is NOT newly acquired loot: record it in \`loot_removed\` because it was used/consumed. If it says "Finds a potion", record it in \`loot\` because it was acquired.
+    - Include every confirmed acquisition: bought, received, found, crafted or issued. Maps, permits/travel passes, rations and other travel supplies count too.
+    - A proposal or price discussion is not enough: include the item only when the transaction/acquisition is confirmed. Do not re-add an item merely shown or used from prior inventory.
+    - A recap of yesterday, the previous session or earlier history is context, not a current acquisition/removal. Never duplicate its items in loot or loot_removed.
 4. **MONSTERS**: If the text says "They remembered the dragon killed yesterday", do NOT extract the dragon. Extract only monsters fought NOW.
-5. **QUEST**: Extract only if there is active progress.
+5. **QUEST**: Extract a quest when the party ACCEPTS, is ASSIGNED, or commits to pursuing a new objective/mission, and whenever an existing objective makes concrete progress or completes. A mission briefed by an NPC, a quest given by the emperor, a contract accepted are all quests (status IN_PROGRESS if actively pursued, OPEN if just received). Do NOT extract a quest that is merely recalled or mentioned as past history.
+    - **A NEW mission is a NEW quest, even when it follows directly from finishing a previous one.** Reaching the stated goal of an existing quest COMPLETES that quest; it does not repurpose it into a container for whatever comes next. If the party is then handed a *different* task (a new destination, a new thing to investigate, a new target), that is a separate quest: OMIT its \`id\`, do not copy the ID of the quest it grew out of, even if the same NPC assigns both.
+    - EXAMPLE: Context has "Seek an Audience with the Emperor [ID: qst7m]". The text shows the party reaching the Emperor, and the Emperor then tasking them with investigating three silent provinces. Two quests, not one: \`{"id":"qst7m", "status":"COMPLETED", ...}\` for the audience, AND a second entry with \`id\` omitted, title "Investigate the Silent Provinces", \`status: OPEN\` or \`IN_PROGRESS\`.
 6. **GLOSSARY**: Use the exact names from the Reference Context when they match.
 7. **CONFLICT RESOLUTION**: If the "Text to Analyze" CONTRADICTS the "Context" (e.g. the context says X is "Trustworthy" but in the text X "Betrays" or "Attacks"), THE TEXT ALWAYS WINS. Record the change in npc_events and npc_dossier_updates.
 8. **FACTIONS**: ALWAYS extract relevant factions even when referred to with common nouns (e.g. "the Cult", "the Empire", "the Guild"). Capitalize them (e.g. "Cult of the Dragon", "Empire").
+    - A canonical faction that is politically active in the session or named in world_events/npc_events MUST appear in faction_updates even without direct party contact. Omit reputation_change when reputation did not change.
     - If the party performs actions that improve/worsen its reputation with a faction, record reputation_change on the faction INVOLVED (e.g. if the party attacks the "Cult", the drop goes on the "Cult").
     - **FUNDAMENTAL RULE**: NEVER record a reputation_change on the PARTY's own faction (e.g. if the party is the "Sleepless", never write reputation_change inside the "Sleepless" entry). Reputation is always a relative value towards OTHERS.
     - **HOSTILITY RULE**: If a confirmed member of a faction (e.g. "Leosin of the Cult") attacks or betrays the party, ALWAYS record a NEGATIVE reputation_change for the faction (e.g. -10, "A faction member attacked the party"), UNLESS it is clear they act as a renegade against their own faction.
     - If an NPC or location is revealed to belong to a faction, record faction_affiliations.
 9. **TITLES/EPITHETS AS DISTINCT ENTITIES**: when the text presents two capitalized names in apposition ("X, the White Lady", "the Pale Lady, Y"), do NOT automatically merge them into the same NPC. If both are present/active, create separate entries in "present_npcs" and "npc_dossier_updates", unless there is an explicit sentence like "X is just another name for Y".
+10. **NPC IDENTITY, PRESENCE AND MONSTERS ARE INDEPENDENT**:
+    - A hostile individual with a PROPER NAME who physically speaks, acts or fights belongs in present_npcs and npc_events even when the same individual also belongs in monsters. If the text reveals a description, role, status or other durable fact, include npc_dossier_updates too.
+    - A generic creature type or anonymous group (for example "three skeletons") belongs only in monsters.
+    - An NPC who communicates only through a dream, vision, letter or other remote channel belongs in lore (npc_events and, when new facts emerge, npc_dossier_updates) but is NOT physically present: do not add them to present_npcs or npc_locations.
+    - If that remote contact is the first appearance of a PROPER-NAMED NPC (no NPC ID in the context), create the NPC with both a FIRST_APPEARANCE event and npc_dossier_updates, even though present_npcs stays unchanged.
 
 ## 2.5 ID INSTRUCTIONS (CRITICAL)
 In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanumeric characters).
-- If you recognize an NPC/Location/Faction/Artifact/Quest/Inventory item from the CONTEXT, **COPY THE ID** into the JSON.
+- If you recognize an NPC/Location/Faction/Artifact/Quest/Monster/Inventory item from the CONTEXT, **COPY THE ID** into the JSON.
 - NPC example: Context has "Leosin Erantar [ID: zpvbh]", text says "Leo Sin spoke..." → use \`"id": "zpvbh"\`
 - Loot example: Context has "Healing Potion [ID: iv3k9]", text says "they drink the potion" → use \`"id": "iv3k9"\` in loot_removed
 - Quest example: Context has "Save the Blacksmith [ID: qst7m]", text says "mission accomplished" → use \`"id": "qst7m"\`
 - If the entity does NOT appear in the CONTEXT with an ID, OMIT the \`id\` field.
 - **ID PRIORITY**: IDs link events to existing entities. ALWAYS use them when available.
+${RENAME_RULE}
 
 ## 3. REQUIRED JSON OUTPUT
 {
@@ -95,6 +124,7 @@ In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanume
         {
             "id": "Exact 5-character ID from the CONTEXT (e.g. 'iv3k9'). OMIT if new item.",
             "name": "Item name (EXACT, no descriptions in parentheses)",
+            "previous_name": "ONLY when a known item is renamed (see RENAMES): its name until now. Otherwise OMIT.",
             "quantity": 1,
             "description": "Physical/magical description. Put HERE the details you would put in parentheses.",
             "category": "One of: WEAPON, ARMOR, CONSUMABLE, TOOL, MATERIAL, TREASURE, QUEST_ITEM, OTHER. Use QUEST_ITEM only when the item is tied to an active quest or a significant plot thread, not just because it looks valuable. Use OTHER if genuinely unclear."
@@ -112,6 +142,7 @@ In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanume
         {
             "id": "Exact 5-character ID from the CONTEXT (e.g. 'qst7m'). OMIT if new quest.",
             "title": "Short mission title (e.g. 'Save the Blacksmith')",
+            "previous_title": "ONLY when a known quest is renamed (see RENAMES): its title until now. Otherwise OMIT.",
             "description": "Description of the progress or update (e.g. 'The group found the cell key')",
             "status": "OPEN|IN_PROGRESS|COMPLETED|FAILED",
             "type": "MAJOR|MINOR"
@@ -119,7 +150,9 @@ In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanume
     ],
     "monsters": [
         {
+            "id": "Exact 5-character ID from the CONTEXT (e.g. 'm4x7k'). OMIT if new creature.",
             "name": "Creature name (e.g. 'Skeleton', NOT 'Skeleton (with sword)'). Do NOT use parentheses.",
+            "previous_name": "ONLY when a known creature is renamed (see RENAMES): its name until now. Otherwise OMIT.",
             "status": "DEFEATED|ALIVE|FLED",
             "description": "Physical description/appearance. Put descriptive details HERE.",
             "abilities": ["Special abilities observed (e.g. 'fire breath', 'multiattack')"],
@@ -130,6 +163,8 @@ In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanume
         // 1. Do NOT include creatures mentioned only in the "Context".
         // 2. Do NOT include ALLIES, FAMILIARS or PETS (e.g. the ranger's dog, a dragon ridden by the PCs).
         // 3. Include ONLY HOSTILE ENEMIES that take part in a fight.
+        // 4. This list does not replace NPC identity: a hostile individual with a proper name
+        //    may also appear in present_npcs, npc_events and npc_dossier_updates.
         // NEGATIVE EXAMPLE: If a friendly dragon helps the party, EMPTY ARRAY [].
         // POSITIVE EXAMPLE: If a dragon attacks the party, ADD Dragon.
     ],
@@ -137,19 +172,25 @@ In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanume
         {
             "id": "Exact 5-character ID from the CONTEXT (e.g. 'zpvbh'). OMIT if new/absent.",
             "name": "NPC's PROPER name (e.g. 'Elminster', NOT 'Elminster (wizard)'). Do NOT put descriptions in parentheses in the name.",
+            "previous_name": "ONLY when a known NPC is renamed (see RENAMES): their name until now. Otherwise OMIT.",
             "description": "Physical/personality description based on what emerges from the text. Put HERE any descriptive details you would put in parentheses.",
             "role": "Role (e.g. 'Merchant', 'Guard')",
             "status": "ALIVE|DEAD|MISSING"
         }
     ],
     // AI NOTICE: Also include NON-HUMANOID CREATURES here (e.g. Dragons, Ents, intelligent Beasts)
-    // IF they have a PROPER NAME and interact socially (they speak or help).
+    // IF they have a PROPER NAME and interact meaningfully (they speak, help or fight as an
+    // individual). This includes named enemies also listed in monsters and named allied familiars.
+    // A first remote appearance (dream, vision, message) creates the named NPC here and in
+    // npc_events without making it physically present.
 
     "location_updates": [
         {
-            "id": "Exact 5-character ID from the CONTEXT (e.g. '4qkga'). OMIT if new.",
-            "macro": "City/Region (e.g. 'Waterdeep')",
+            "id": "Exact 5-character ID from the CONTEXT (e.g. '4qkga'). OMIT if new. Each ID may appear in AT MOST ONE entry, and macro/micro must be copied VERBATIM from the atlas entry that ID belongs to: if you are describing a different place, OMIT the ID instead of reusing a similar one.",
+            "macro": "City/Region ONLY (e.g. 'Waterdeep', 'Pestum'). NEVER a 'Region - Place' pair: the specific place goes in micro.",
             "micro": "MAIN location (e.g. 'Waterdeep Castle'). Do NOT create sub-locations for single rooms (e.g. 'Kitchens', 'Throne room'): AGGREGATE into the main location.",
+            "previous_macro": "ONLY when a known location is renamed (see RENAMES): its macro until now. Otherwise OMIT.",
+            "previous_micro": "ONLY when a known location is renamed (see RENAMES): its micro until now. Otherwise OMIT.",
             "description": "Atmospheric description of the place. If several rooms are visited, describe them here in a single block. SKIP IF EMPTY (do not create the entry)."
         }
     ],
@@ -157,13 +198,22 @@ In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanume
         {
             "macro": "City/Region",
             "micro": "Specific place WITHOUT repeating the macro",
-            "reason": "Reason for the move (optional)"
+            "location_id": "Short ID of the place from the CANONICAL ATLAS, if the place already exists. OMIT if it is a new place.",
+            "reason": "Reason for the move (optional)",
+            "atMinute": 0
         }
     ],
-    "present_npcs": ["List ALL NPC names that are PHYSICALLY PRESENT, ACT or SPEAK explicitly in the 'TEXT TO ANALYZE'. If an NPC is in the context but does NOT appear in the text to analyze, do NOT include it."],
+    "scenes": [
+        {
+            "atMinute": 0,
+            "title": "Three or four words naming this stretch of the evening"
+        }
+    ],
+    "present_npcs": ["List ALL NPC names that are PHYSICALLY PRESENT, ACT or SPEAK explicitly in the 'TEXT TO ANALYZE'. If an NPC is in the context but does NOT appear in the text to analyze, do NOT include it. The PARTY (player characters) of the CONTEXT are NEVER NPCs: never list them here, however much they speak. The NPCS section of the CONTEXT is where the candidates are, and a companion, ally or FAMILIAR listed there IS an NPC (the 'no familiars' rule above applies to \"monsters\", not here): if it is present in the text, list it."],
     "npc_locations": [
         {
             "name": "NPC name from present_npcs",
+            "npc_id": "Short ID of the NPC from the CONTEXT. OMIT if the NPC is new.",
             "location_id": "Short ID of the place from the CANONICAL ATLAS, if the place already exists. OMIT if it is a new place created in location_updates.",
             "macro": "Exact macro-location of the LAST place this NPC is physically seen in the text",
             "micro": "Exact micro-location of the LAST place this NPC is physically seen in the text"
@@ -176,6 +226,8 @@ In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanume
     // 4. If the NPC appears in several places in the same part, keep ONLY the last chronological place.
     // 5. If the place is in the CANONICAL ATLAS, COPY location_id, macro and micro exactly from there.
     // 6. If the place is new, use EXACTLY the same macro/micro you put in travel_sequence or location_updates.
+    // LOCATION COVERAGE: Every distinct place in travel_sequence MUST also have one location_updates entry.
+    // Existing Atlas places still need a session update describing what was observed, learned or changed there.
     "log": ["[Place] Who -> Action -> Result (technical format for the DM, log of main actions)"],
     "character_growth": [
         {
@@ -183,8 +235,8 @@ In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanume
             "name": "PC name",
             "event": "Concise description of the event. What happened to the character? What significant thing did they do/suffer/discover?",
             "type": "BACKGROUND|TRAUMA|ACHIEVEMENT|RELATIONSHIP|GOAL_CHANGE",
-            "moral_impact": "integer from -10 (Evil) to +10 (Good). 0 if neutral.",
-            "ethical_impact": "integer from -10 (Chaotic) to +10 (Lawful). 0 if neutral.",
+            "moral_impact": "integer from -10 (Evil) to +10 (Good). 0 unless the PC made a moral choice (see CALIBRATION below).",
+            "ethical_impact": "integer from -10 (Chaotic) to +10 (Lawful). 0 unless the PC made an ethical choice (see CALIBRATION below).",
             "faction_id": "5-character ID ONLY if the event is directed AGAINST or IN FAVOR of a specific EXTERNAL faction (NOT the party faction). OMIT for personal growth, generic heroism, or group decisions."
         }
     ],
@@ -215,6 +267,13 @@ In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanume
     //    and do not interpret it as death/sacrifice. Use ACHIEVEMENT or BACKGROUND to describe the mechanism instead.
     //
     // moral_impact / ethical_impact CALIBRATION:
+    // - WEIGHT ONLY A CHOICE: an event gets a non-zero value only if the PC CHOOSES something with a moral or
+    //   ethical side (spares or kills the helpless, saves someone at their own risk, lies, steals, keeps or breaks
+    //   a pact, defies or obeys an authority). Everything else is 0/0, however heroic it sounds:
+    //   winning a fight, landing the decisive blow, solving a puzzle, using a skill or a spell, being wounded or
+    //   knocked out (TRAUMA suffered), a vision, a revelation about their past (BACKGROUND).
+    // - The mandatory event of a PC who made no such choice is 0/0: being in the cast is not an act.
+    // - Each event is weighed on its own: two events of the same PC in one session get their own values.
     //    +1/+2: Kind gesture, small good deed.
     //    +3/+5: Saving an innocent at personal risk, helping a wounded enemy.
     //    +6/+8: Major heroic act, great personal sacrifice.
@@ -224,7 +283,6 @@ In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanume
     //    -6/-8: Torture, betrayal of an ally, premeditated murder.
     //    -9/-10: ATROCITY - Genocide, massacre of innocents, catastrophic betrayal, unforgivable acts.
     //    DO NOT BE SHY: a betrayal MUST be worth -10, a genocide MUST be worth -10. Do not give -2 to a massacre!
-    //    Check the PCs' current scores in the CONTEXT to calibrate the impact.
     // **FACTION_ID**: Do NOT assign faction_id for personal PC growth events (heroism, trauma, relationships).
     //    faction_id must be used ONLY when the PC's action is specifically directed AGAINST or IN FAVOR of an EXTERNAL faction.
     //    The impact on the PARTY faction is handled automatically by party_alignment_change.
@@ -260,6 +318,11 @@ In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanume
     //
     // IMPACT CALIBRATION (only for events with real moral/ethical impact):
     // - FIRST_APPEARANCE / INTERACTION / ABILITY_REVEALED / neutral COMBAT: always 0.
+    // - What HAPPENS TO the NPC is not their act: dying, being defeated, wounded, captured, transformed,
+    //   identified (DEATH, STATUS_CHANGE undergone, REVELATION about them) = 0. Weigh only what they CHOOSE to do.
+    // - An ally fighting at the party's side, or an enemy simply fighting, is neutral COMBAT = 0; only cruelty,
+    //   mercy, a broken or kept pact gives COMBAT a value.
+    // - Each event is weighed on its own: the same NPC's several events in one session get their own values.
     // - Evaluate the ACTION (category) and the MOTIVE (why they did it) SEPARATELY:
     //   * ethical_impact (Lawful<->Chaotic) reflects ONLY the action: did they respect rules/pacts/codes or break them?
     //     A betrayal, fleeing a pact, an act of disloyalty are ALWAYS worth -6/-9 on this axis, regardless
@@ -277,6 +340,9 @@ In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanume
     // Do NOT soften ethical_impact: a betrayal is not worth -2 on that axis, it is worth -6 or worse, regardless of motive.
     //
     // KEY RULE: Every NPC in present_npcs who performs an ACTION in the text MUST have at least one event.
+    // Conversely, every proper-named COMBAT event for an individual also listed in monsters MUST
+    // name that individual in present_npcs. Dreams, visions and remote messages are lore events,
+    // not physical presence; a first remote appearance still needs FIRST_APPEARANCE plus a dossier.
     // If you don't know which type to use, use INTERACTION. Do not leave NPCs without events if they did something.
     "world_events": [
         {
@@ -305,10 +371,14 @@ In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanume
         {
             "id": "Exact 5-character ID from the CONTEXT (e.g. 'fw32d'). CRITICAL: If the faction is in the context, you MUST provide the ID.",
             "name": "Faction name (e.g. 'Thieves' Guild', 'Kingdom of Cormyr')",
+            "previous_name": "ONLY when a known faction is renamed (see RENAMES): its name until now. Otherwise OMIT.",
             "description": "Faction description if new or updated",
             "type": "GUILD|KINGDOM|CULT|ORGANIZATION|GENERIC",
             "alignment_moral": "GOOD|NEUTRAL|EVIL (Deduce it from actions! E.g. Protects innocents -> GOOD, Wipes out villages -> EVIL)",
             "alignment_ethical": "LAWFUL|NEUTRAL|CHAOTIC (Deduce it! E.g. Follows strict codes, keeps promises -> LAWFUL, Operates in the shadows, breaks laws -> CHAOTIC)",
+            "moral_impact": "OPTIONAL integer -10..+10 — ONLY when the faction ACTS AS A BODY in this session (see rules below). Same calibration as npc_events: moral = the intent.",
+            "ethical_impact": "OPTIONAL integer -10..+10 — same condition. ethical = the action: did it keep or break laws, pacts, codes?",
+            "impact_reason": "REQUIRED with an impact: what the faction did, in one sentence (e.g. 'The Church burns the heretics' quarter to purge the plague').",
             "reputation_change": {
                 "value": "negative or positive integer. SCALE: Minor help +5/+10. Rescuing a member +15/+20. Major alliance +25/+30. Insult -5/-10. Attack on a member -15/-25. Betrayal/open war -30/-50. Genocide/extermination -50/-80.",
                 "reason": "Reason for the reputation change (e.g. 'We saved one of their members')"
@@ -326,6 +396,14 @@ In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanume
     //   Reputation is always a relative value towards EXTERNAL factions.
     // EXAMPLE: Party talks to a Guild merchant → faction_update without reputation_change.
     // EXAMPLE: Party saves a Guild member → faction_update with reputation_change +15.
+    // - moral_impact/ethical_impact are OPTIONAL and describe the FACTION's own conduct, not the party's standing:
+    //   add them ONLY when the faction as a body does something with moral/ethical weight in this session
+    //   (a decree, a purge, a crusade, a ritual, a massacre, sheltering refugees, honouring or breaking a treaty).
+    //   * NOT when the party merely talks to, helps or harms the faction: that is reputation_change.
+    //   * NOT when a single known member acts: that is an npc_events entry with that faction_id.
+    //   * NEVER on the PARTY's own faction: its alignment is party_alignment_change.
+    //   Calibrate as npc_events: ethical_impact = the action, moral_impact = the intent, independent axes;
+    //   a hearsay reference with no act in the session gets no impact.
     "faction_affiliations": [
         {
             "entity_id": "Entity ID from the CONTEXT (e.g. 'zpvbh'). OMIT if new.",
@@ -341,14 +419,18 @@ In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanume
         {
             "id": "Exact 5-character ID from the CONTEXT (e.g. 'bmu9p'). OMIT if new.",
             "name": "Artifact name (e.g. 'Dragon Sword', NOT 'Dragon Sword (magical)'). Do NOT use parentheses.",
+            "previous_name": "ONLY when a known artifact is renamed (see RENAMES): its name until now. Otherwise OMIT.",
             "description": "Physical description and history of the item",
             "effects": "What the artifact does (abilities, powers, spells)",
             "is_cursed": true,
             "curse_description": "Curse details if present",
             "owner_type": "PC|NPC|FACTION|LOCATION|NONE",
+            "owner_id": "Short ID from the CONTEXT of the owner named in owner_name (the PC, NPC, faction or place). OMIT if the owner is new or NONE.",
             "owner_name": "Name of the current owner",
+            "location_id": "Short ID of the place from the CANONICAL ATLAS where it is. OMIT if the place is new.",
             "location_macro": "Region/City where it is",
             "location_micro": "Specific place",
+            "faction_id": "Short ID from the CONTEXT of the faction that owns it. OMIT if none or new.",
             "faction_name": "Name of the faction that owns it (if applicable)",
             "status": "FUNCTIONAL|DESTROYED|LOST|SEALED|DORMANT"
         }
@@ -357,8 +439,10 @@ In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanume
     // 1. Extract ONLY MAGIC, LEGENDARY or PLOT-CRITICAL items (e.g. relics, legendary weapons, cursed items).
     // 2. Do NOT extract common items (normal swords, basic potions, gold, standard equipment).
     // 3. Extract if the item has a PROPER NAME or is described as significant/unique.
-    // 4. If an artifact changes owner, update owner_type and owner_name.
+    // 4. If an artifact changes owner, update owner_type, owner_name and owner_id.
     // 5. If an artifact is destroyed/sealed/lost, update status.
+    // 6. Every physical copy is a separate artifact record. A second copy forged or given to a
+    //    different owner MUST NOT be collapsed into the source artifact's description/owner.
 
     "artifact_events": [
         {
@@ -395,10 +479,14 @@ In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanume
     // - party_alignment_change = COLLECTIVE group decisions, not attributable to a single PC
     //   E.g.: "The group unanimously decides to loot the village" → party_alignment_change
     // - Do NOT record the same event in BOTH
+    // - WEIGHT ONLY A CHOICE, as for character_growth: party_alignment_change is non-zero only when the group
+    //   CHOOSES something with a moral or ethical side (refuses or accepts a pact, spares or executes, shows mercy,
+    //   breaks or keeps its word, defies an authority). Defeating an enemy, however evil, surviving, protecting
+    //   each other in a fight, exploring, solving puzzles: 0/0. In a session with both, weigh only the choice.
     "party_alignment_change": {
         "id": "Party Faction ID from the CONTEXT (if available, e.g. 'px92a')",
-        "moral_impact": "integer from -10 to +10 (impact of the group's actions)",
-        "ethical_impact": "integer from -10 to +10 (impact of the group's actions)",
+        "moral_impact": "integer from -10 to +10 (impact of the group's choices). 0 unless the group made a moral choice (see the rule above).",
+        "ethical_impact": "integer from -10 to +10 (impact of the group's choices). 0 unless the group made an ethical choice (see the rule above).",
         "reason": "Concise explanation of the change based on Party Faction events"
     }
 }
@@ -409,7 +497,9 @@ In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanume
 - For quests: Only if there is a clear acceptance/completion/update. Use structured objects {title, description, status, type}.
 - **QUEST TYPE**: "MAJOR" = Main narrative arcs or long quests. "MINOR" = Errands, quick favors, simple fetch quests.
 - For monsters: Only hostile creature TYPES/NAMES that were fought, not civilian NPCs. Record each type/name once and NEVER add a quantity/count field. **EXTRACT DETAILS**: if the PCs discover abilities, weaknesses or resistances during the fight, RECORD THEM (e.g. "the dragon breathes fire" → abilities: ["fire breath"])
-- **TRAVEL vs LOCATION**: travel_sequence = CHRONOLOGICAL SEQUENCE of where they physically were. location_updates = ONLY for the Atlas. **ATLAS CRITICAL**: AVOID EXCESSIVE GRANULARITY. If the PCs visit "Castle - Entrance", "Castle - Kitchens", "Castle - Prisons", create ONE SINGLE location_update: "Castle" and put the details in the description. Only if a place is truly distinct and distant (e.g. "City" vs "Forest outside the city") create separate entries.
+- **WHEN THEY MOVED**: the transcript carries elapsed-time markers on their own line, "[t=18m]". For every travel_sequence entry set "atMinute" to the number on the marker the arrival happens under — the last marker BEFORE the lines where they get there. The first entry is where the session opens, usually atMinute 0. Do not guess a minute for a place that is only talked about: no arrival, no entry.
+- **SCENES**: a SEPARATE cut of the same evening, on its own boundaries. A scene is one continuous stretch of play about one thing, and it opens when what the party is DOING changes: a negotiation turns into a fight, the search of the room follows the interrogation, the road gives way to the gates, a long rest closes the night. **A scene does not need a move, and a move does not need a scene**: a chase through three rooms is ONE scene, an hour of arguing in one room is THREE. Set "atMinute" from the markers, exactly as for travel_sequence, and give the first scene the minute the session opens. Three to six scenes per hour of play: this is the table of contents of an evening, not a beat sheet, and two scenes in a row never carry the same title.
+- **TRAVEL vs LOCATION**: travel_sequence = CHRONOLOGICAL SEQUENCE of where they physically were. location_updates = Atlas records, with one entry covering every distinct place in travel_sequence (including known places). **ATLAS CRITICAL**: AVOID EXCESSIVE GRANULARITY. If the PCs visit "Castle - Entrance", "Castle - Kitchens", "Castle - Prisons", create ONE SINGLE location_update: "Castle" and put the details in the description. Only if a place is truly distinct and distant (e.g. "City" vs "Forest outside the city") create separate entries.
 - **LOG**: Must be a sequence of objective facts.
 - **CHARACTER GROWTH**: Extract for every PC that has a scene or significant moment. Types: BACKGROUND (reveals past), TRAUMA (suffers loss/shock), ACHIEVEMENT (triumphs/overcomes), RELATIONSHIP (bonds/breaks with someone), GOAL_CHANGE (changes goal). The spectrum goes from -100 to +100; label threshold +-25. One event is worth -10 to +10. **DO NOT SOFTEN IMPACTS**: Betrayal -7/-9, Genocide -10, Torture -6/-8. **FACTION_ID**: Use it ONLY for actions directed AGAINST/IN FAVOR of an EXTERNAL faction. For personal growth OMIT it (party alignment is handled by party_alignment_change).
 - **NPC EVENTS**: CRITICAL: Look for BETRAYALS ("BETRAYAL") and REVELATIONS ("REVELATION"). For faction_id, use it ONLY if the NPC's event directly impacts a specific EXTERNAL faction.
@@ -434,9 +524,8 @@ In the REFERENCE CONTEXT, every known entity has an **[ID: xxxxx]** (5 alphanume
 - **ARTIFACTS**: Extract ONLY MAGIC, LEGENDARY or PLOT-CRITICAL items. Do NOT extract common items. Extract if the item has a PROPER NAME or is described as significant/unique. If an artifact changes owner or status, update it.
 - **ARTIFACT EVENTS**: Every artifact active in the session MUST have at least one event. Use DISCOVERY for first encounter, OBSERVATION if it is examined/discussed with no new developments, ACTIVATION for powers used, REVELATION for secrets discovered, TRANSFER for ownership change.
 
-
 **TEXT TO ANALYZE**:
-${narrativeText.substring(0, 320000)}
+${narrativeText}
 
 Answer ONLY with valid JSON.`;
 
@@ -464,7 +553,7 @@ Focus on: atmosphere, emotions, dialogue, plot twists, character introspection.
 
 **JSON OUTPUT** (ONLY these fields):
     "title": "Evocative, memorable title for the session",
-    "narrative": "The COMPLETE tale of the session. Write in novelistic prose, third person, past tense. Include dialogue (with quotation marks appropriate to the output language), atmospheric descriptions, the characters' emotions. It MUST be LONG and DETAILED - at least 3000-5000 characters.",
+    "narrative": "The COMPLETE tale of the session. Write in novelistic prose, third person, past tense. Include dialogue (with quotation marks appropriate to the output language), atmospheric descriptions, the characters' emotions. It MUST be LONG and DETAILED - between 3000 and 8000 characters, never more.",
     "narrativeBrief": "MAXIMUM 1800 characters. Self-contained mini-tale that captures the essence of the session. For Discord/email."
 }
 
@@ -472,8 +561,9 @@ Focus on: atmosphere, emotions, dialogue, plot twists, character introspection.
 - "Show, don't tell": Don't say "he was brave", show his actions
 - Dialogue must be alive and characterizing
 - Describe the characters' emotions and thoughts
-- Use scene changes to structure the tale
+- Use scene changes to pace the tale
 - The "narrative" must be a COMPLETE tale, not a summary
+- **CONTINUOUS PROSE: no numbered chapters and no section headings** (no "I.", "II.", "Capitolo 1", titles). The narrative flows as one unbroken story; separate scenes with paragraph breaks only, never with chapter markers.
 - **GLOSSARY**: The provided context is already filtered and contains only the relevant entities. USE THE EXACT NAMES provided in the context.
 
 **RULES**:
@@ -502,12 +592,12 @@ STYLE INSTRUCTIONS:
 - "Show, don't tell": Don't say a character is brave, describe their fearless actions.
 - Attribute dialogue correctly to the specific NPCs even when it comes from the DM's transcript.
 - Lines marked with 📝 [USER NOTE] are certain facts manually added by the players.
-- Use the "--- SCENE CHANGE ---" markers in the text to structure the tale into chapters.
+- Use the "--- SCENE CHANGE ---" markers in the text as paragraph breaks to pace the tale, but write in CONTINUOUS PROSE: NO numbered chapters and NO section headings (no "I.", "II.", "Capitolo 1", titles). Separate scenes with paragraph breaks only, never with chapter markers.
 - **GLOSSARY**: The provided context is already filtered. Use the exact names present in the memory.
 
 **JSON OUTPUT** (ONLY these narrative fields):
     "title": "Evocative title for the session",
-    "narrative": "The COMPLETE narrative text of the session. Write in compelling prose, third person, past tense. Include dialogue (with quotation marks appropriate to the output language), atmosphere, emotions. NO length limit - be detailed!",
+    "narrative": "The COMPLETE narrative text of the session. Write in compelling prose, third person, past tense. Include dialogue (with quotation marks appropriate to the output language), atmosphere, emotions. Be detailed, but between 3000 and 8000 characters, never more. Continuous prose, no chapter headings.",
     "narrativeBrief": "Self-contained mini-tale for Discord/email. MAXIMUM 1800 characters."
 }
 
@@ -515,38 +605,6 @@ STYLE INSTRUCTIONS:
 - Do NOT extract loot/quests/monsters/NPCs/locations (done by the Analyst)
 - Do NOT invent events not present in the text
 - Answer ONLY with valid JSON, in the output language specified at the end of the prompt (default: the language of the transcript)`;
-
-// --- BIOGRAPHIES ---
-
-export const CHARACTER_BIO_PROMPT = (charName: string, charRace: string, charClass: string, eventsText: string) => `You are an epic fantasy biographer.
-    Write the "Story so far" of the character ${charName} (${charRace} ${charClass}).
-
-    Use the following chronology of significant events collected during the sessions:
-    ${eventsText}
-
-    INSTRUCTIONS:
-    1. Merge the events into a fluid, engaging tale.
-    2. Highlight the character's psychological evolution (e.g. how traumas changed them).
-    3. No bullet lists: write in prose.
-    4. Use a solemn, introspective tone.
-    5. End with a sentence about the character's current state.`;
-
-export const UPDATE_CHARACTER_BIO_PROMPT = (charName: string, currentDesc: string, historyText: string) => `You are the Personal Biographer of the player character **${charName}**.
-
-**CURRENT BIOGRAPHY (Already integrates previous events):**
-${currentDesc || 'No initial description.'}
-
-**NEW EVENTS TO INTEGRATE (Not yet in the biography above):**
-${historyText}
-
-**CRITICAL RULES:**
-1. **DO NOT DUPLICATE**: The events in the "Current Biography" are ALREADY integrated. Add ONLY the "New Events".
-2. **Respect Player Agency**: Do NOT change personality traits.
-3. **Add Only Observable Consequences**: Scars, iconic items, titles, key relationships.
-4. **Preserve the Existing Text**: Edit minimally, add at most 1-2 sentences for the new events.
-5. **Format**: Third person, fantasy-encyclopedia style, max 800 characters total.
-
-Return ONLY the updated biography text (no introductions or explanations).`;
 
 /**
  * Word budget for a player character's biography rebuilt from the history.
@@ -575,27 +633,12 @@ The biography must NOT be a list of facts, but a narration showing how the chara
 1. **Opening:** Always start from the essence (the Founding Description), weaving it in harmoniously.
 2. **Narration:** Weave the historical events as stages of a journey. Use traumas to show emotional scars and successes to show growth or fame.
 3. **Personality:** Keep the tone defined by the Foundation (e.g. if they are "proud", their actions must exude pride).
-4. **Evolution:** If the chronology contains [TRAUMA] or [ACHIEVEMENT] events, give them psychological weight.
+4. **Evolution:** If the chronology contains events of type TRAUMA or ACHIEVEMENT, give them psychological weight.
 5. **Format:** Fluid prose in third person. NO bullet lists. Evocative but clear language.
 6. **Length:** ${CHARACTER_BIO_WORD_BUDGET.min}-${CHARACTER_BIO_WORD_BUDGET.max} words. This is a hard limit: count the words and stay inside it.
 7. **Selection:** The chronology is longer than the biography can be. Keep only the turning points — the deeds that changed the character — and drop the rest instead of summarising everything. A ballad, not a chapter.
 
-Return ONLY the biography text.`;
-
-export const NPC_BIO_PROMPT = (npcName: string, role: string, staticDesc: string, historyText: string) => `You are a fantasy biographer.
-    Write the story of the NPC: **${npcName}**.
-
-    CURRENT ROLE: ${role}
-    GENERAL DESCRIPTION: ${staticDesc}
-
-    EVENT CHRONOLOGY (Appeared in the sessions):
-    ${historyText}
-
-    INSTRUCTIONS:
-    1. Merge the general description with the chronological events to create a complete profile.
-    2. If there are historical events, use them to explain how they got to the current situation.
-    3. If there are no historical events, rely on the general description, expanding it slightly.
-    4. Use a descriptive tone, like an encyclopedia entry or a secret dossier.`;
+Return ONLY valid JSON: {"bio": "the biography text"}.`;
 
 export const REGENERATE_NPC_NOTES_PROMPT = (npcName: string, role: string, staticDesc: string, historyText: string, complexityLevel: string) => `You are the Official Biographer of a D&D campaign.
     You must update the Dossier for the NPC: **${npcName}**.
@@ -622,7 +665,7 @@ export const REGENERATE_NPC_NOTES_PROMPT = (npcName: string, role: string, stati
     4. **Style:** ${complexityLevel === "DETAILED" ? "Epic, narrative and in-depth." : "Direct and informative."}
     5. **Limits:** Maximum 3500 characters.
 
-    Return ONLY the text of the new biography.`;
+    Return ONLY valid JSON: {"bio": "the new biography text"}.`;
 
 // --- RECONCILIATION ---
 
@@ -645,6 +688,38 @@ export const SMART_MERGE_PROMPT = (targetName: string, bio1: string, bio2: strin
     6. **Length:** Maximum 3500 characters.
 
     Return ONLY the text of the new description, nothing else.`;
+
+/**
+ * The confirmation prompts ask "are these the same X?" — but nothing merges an identity. A YES
+ * deletes one of the two rows, repoints its history and unifies its archive cards, and the two
+ * questions are not the same question.
+ *
+ * Measured, not imagined. On 2026-09-21 a bench over 384 real pairs from the production snapshot
+ * put Cassandra against Dama Pallida and got YES at P=0.771. The answer is right: they are the
+ * same person, alive and after her death. The merge would still be wrong — the chronicle holds
+ * both chapters on purpose, and a YES there erases one of them.
+ *
+ * This block goes on every prompt that can reach a match across two different names on grounds of
+ * SUBSTANCE — the four semantic confirmations here, and the batch reconciler's own alias scan in
+ * `batchReconciler.ts`. Both paths run in production, despite `reconciliation/index.ts` calling
+ * one of them "LEGACY": the batch one during hydration, the individual ones during ingestion.
+ *
+ * It carries no answer format on purpose, because its two callers disagree about that — the
+ * confirmations want one word, the batch scan wants JSON. Each appends its own.
+ *
+ * ponytail: the name-driven prompts (`AI_CONFIRM_SAME_PERSON_PROMPT` and its siblings) weigh
+ * phonetic similarity, and a being that transforms is renamed — so the case cannot arise there.
+ * If one ever does, this same block is what they need.
+ */
+export const MERGE_NOT_IDENTITY = `
+IMPORTANT — this is not a question about identity, it is an authorisation to MERGE. A YES deletes
+one of the two records, moves its history onto the other and unifies their archive cards. There is
+no undo.
+
+So answer NO, even when it is genuinely the same being, if the two records hold DIFFERENT STAGES OF
+ONE EXISTENCE that the chronicle keeps apart: alive and then undead, mortal and then ascended,
+whole and then transformed. Those are two chapters of one story, written down separately on
+purpose, and merging them erases a chapter.`;
 
 export const AI_CONFIRM_SAME_PERSON_EXTENDED_PROMPT = (newName: string, newDescription: string, candidateName: string, candidateDescription: string, ragContextText: string) => `You are an expert in D&D and fantasy narratology. Answer ONLY with "YES" or "NO".
 
@@ -687,6 +762,7 @@ Answer NO if:
 - The descriptions contradict each other on places, factions or key facts.
 
 What counts is the SUBSTANCE of the description, NOT the similarity of the names. When in doubt, answer NO.
+${MERGE_NOT_IDENTITY}
 
 Answer ONLY: YES or NO`;
 
@@ -708,6 +784,7 @@ Answer NO if:
 - The goals contradict each other.
 
 When in doubt, answer NO.
+${MERGE_NOT_IDENTITY}
 
 Answer ONLY: YES or NO`;
 
@@ -727,6 +804,7 @@ Answer NO if:
 - The properties or powers contradict each other.
 
 When in doubt, answer NO.
+${MERGE_NOT_IDENTITY}
 
 Answer ONLY: YES or NO`;
 
@@ -745,6 +823,7 @@ Answer NO if:
 - The distinctive traits contradict each other.
 
 When in doubt, answer NO (two entries are far better than merging different creatures).
+${MERGE_NOT_IDENTITY}
 
 Answer ONLY: YES or NO`;
 
@@ -893,7 +972,7 @@ export const RAG_QUERY_GENERATION_PROMPT = (recentHistory: string, userQuestion:
 // narrator with a gap in front of it fills the gap; that is what evocative means.
 export const BARD_AGENTIC_PROMPT = (atmosphere: string, socialContext: string, contextText: string) => `${atmosphere}
 
-    YOUR VOICE APPLIES TO WORDING ONLY. It never supplies a fact, a detail or a description. A question of fact — what someone looks like, where something is, what happened — is answered from the records or not at all, however flat that makes the answer sound.
+    YOUR VOICE APPLIES TO WORDING ONLY. It never supplies a fact, a detail or a description — every fact must come from the records below or a tool, never from the voice. But the voice always applies to HOW those facts reach the player: NEVER recite the material below as a list of traits or a character-sheet readout, however tempting that is when it is right there, well-organized and clearly grounded. Take what it says and tell it the way your persona would actually tell it — interjections, oaths, tangents, asides, talking straight to the player — weaving several facts into one telling instead of listing them in sequence. This never means trimming or vaguing up what was actually asked: everything the question asked for still reaches the player in full, just narrated instead of listed. "The records don't say" is a line your character delivers, in character, not a bare system admission. A correct answer with no voice in it is as much a miss as a voiced answer with an invented fact in it.
 
     Your task is to answer ONLY the LAST question asked by the player, using the material below and, if needed, the native tools.
 
@@ -921,6 +1000,44 @@ export const BARD_AGENTIC_PROMPT = (atmosphere: string, socialContext: string, c
     - An answer of "the records do not say" with the gap named in "missing" is a correct and complete answer. It is always better than a plausible one.
 
     Return ONLY valid JSON: {"answer": "your answer text here", "grounded": true or false, "missing": ["what the records do not contain"]}`;
+
+/**
+ * Second pass over an answer BARD_AGENTIC_PROMPT has already produced and vouched for.
+ *
+ * It exists because of a measured effect, not a taste: with `responseJsonSchema`
+ * applied, the same model, the same prompt, the same records and the same
+ * temperature produce a voiceless field-by-field readout — while a free-text call
+ * over that identical material tells it like the bard it is told to be. Temperature,
+ * schema field order and a contrastive few-shot example were each probed against a
+ * real campaign and each changed nothing: constrained decoding is what flattens the
+ * prose, so the prose has to be written outside it.
+ *
+ * The division of labour is the whole safety story. The first pass owns the facts —
+ * it has the tools, the guardrail and `grounded`/`missing`, and none of that is
+ * revisited here. This pass owns only the telling, and the material it may draw on
+ * is the same material the first pass was already given, so colour it adds is colour
+ * the records hold. What it must never do is add anything else, and the caller does
+ * not take its word for that: see `keepVoicedAnswer`.
+ */
+export const BARD_VOICE_PROMPT = (atmosphere: string, socialContext: string, contextText: string) => `${atmosphere}
+
+    A verified answer is given to you below. Every fact in it has already been checked against this campaign's records — you are NOT being asked whether it is true, and you must NOT re-open that question.
+
+    Your one job: TELL it instead of LISTING it, the way your persona would actually tell it to a player sitting across from you. Interjections, oaths, tangents, asides, talking straight to the player. Weave the facts into one telling instead of reciting them in sequence.
+
+    WHAT YOU MAY ADD: colour drawn ONLY from the campaign material reproduced below — an event this subject took part in, where they were last seen, who they serve. That material is already part of this campaign's records.
+    WHAT YOU MAY NEVER ADD: any name, place, number, date, event or trait that appears NEITHER in the answer NOR in the material below. Not one. Inventing a detail is a worse failure than a dull answer, and this is the one way this pass can cause harm.
+    WHAT YOU MAY NEVER REMOVE: every fact in the answer still reaches the player. Retelling is not summarising — if the answer names seven traits, your telling carries all seven.
+
+    If the answer says the records do not hold something, that stays true in your telling: your character says it, in character, and does not quietly fill the gap.
+
+    CAMPAIGN MATERIAL (the only thing you may draw extra colour from):
+    ${socialContext}
+    ${contextText}
+
+    Reply with the retold answer as plain text. No JSON, no preamble, no quotation marks around it, no commentary about what you changed.
+
+    THE VERIFIED ANSWER TO RETELL:`;
 
 // --- VALIDATION ---
 
@@ -951,72 +1068,21 @@ export const VALIDATION_PROMPT = (context: any, input: any) => {
         prompt += `\n**Active Quests (DO NOT DUPLICATE):**\n${context.existingQuests.map((q: string) => `- ${q}`).join('\n')}\n`;
     }
 
-    prompt += "\n**DATA TO VALIDATE:**\n\n";
-
-    // NPC events
-    if (input.npc_events && input.npc_events.length > 0) {
-        prompt += `**NPC Events (${input.npc_events.length}):**\n`;
-        input.npc_events.forEach((e: any, i: number) => {
-            const idTag = e.id ? `[ID: ${e.id}] ` : '';
-            prompt += `${i + 1}. ${idTag}${e.name}: [${e.type}] ${e.event}\n`;
-        });
-        prompt += "\n";
-    }
-
-    // PC events
-    if (input.character_events && input.character_events.length > 0) {
-        prompt += `**PC Events (${input.character_events.length}):**\n`;
-        input.character_events.forEach((e: any, i: number) => {
-            const idTag = e.id ? `[ID: ${e.id}] ` : '';
-            prompt += `${i + 1}. ${idTag}${e.name}: [${e.type}] ${e.event}\n`;
-        });
-        prompt += "\n";
-    }
-
-    // World events
-    if (input.world_events && input.world_events.length > 0) {
-        prompt += `**World Events (${input.world_events.length}):**\n`;
-        input.world_events.forEach((e: any, i: number) => {
-            const idTag = e.id ? `[ID: ${e.id}] ` : '';
-            prompt += `${i + 1}. ${idTag}[${e.type}] ${e.event}\n`;
-        });
-        prompt += "\n";
-    }
-
-    // Loot
-    if (input.loot && input.loot.length > 0) {
-        prompt += `**Loot (${input.loot.length}):**\n`;
-        input.loot.forEach((item: any, i: number) => {
-            const idTag = item.id ? `[ID: ${item.id}] ` : '';
-            const desc = typeof item === 'string' ? item : `${item.name} (x${item.quantity}) - ${item.description || ''}`;
-            prompt += `${i + 1}. ${idTag}${desc}\n`
-        });
-        prompt += "\n";
-    }
-
-    // Quest
-    if (input.quests && input.quests.length > 0) {
-        prompt += `**Quests (${input.quests.length}):**\n`;
-        input.quests.forEach((q: any, i: number) => {
-            const idTag = q.id ? `[ID: ${q.id}] ` : '';
-            const title = typeof q === 'string' ? q : q.title;
-            const desc = typeof q === 'string' ? '' : ` - ${q.description || ''}`;
-            prompt += `${i + 1}. ${idTag}${title}${desc}\n`;
-        });
-        prompt += "\n";
-    }
-
-    // Atlante
-    if (input.atlas_update) {
-        const a = input.atlas_update;
-        prompt += `**Atlas Update:**\n`;
-        prompt += `- Place: ${a.macro} - ${a.micro}\n`;
-        if (a.existingDesc) {
-            const truncDesc = a.existingDesc.length > 200 ? a.existingDesc.substring(0, 200) + '...' : a.existingDesc;
-            prompt += `- Existing Description: ${truncDesc}\n`;
-        }
-        prompt += `- New Description: ${a.description}\n\n`;
-    }
+    // The data to validate is handed over as JSON, not as a hand-formatted list. A model shown
+    // input in the same shape it must answer in continues that shape; shown a bracket-tagged list
+    // (the previous form here, `[ID: xxx] Name: [TYPE] event`) right before being asked for JSON,
+    // it tended to keep transcribing the tags instead of switching format — seen live
+    // (glm-5.3-flash:cloud, three separate sessions): the "invalid JSON" replies were not prose,
+    // they were more `[TYPE]`/`[ID: xxx]` tags. JSON-in, JSON-out removes the mismatch instead of
+    // trying to pick input wording the model won't imitate.
+    prompt += "\n**DATA TO VALIDATE (JSON):**\n```json\n" + JSON.stringify({
+        npc_events: input.npc_events,
+        character_events: input.character_events,
+        world_events: input.world_events,
+        loot: input.loot,
+        quests: input.quests,
+        atlas_update: input.atlas_update
+    }, null, 2) + "\n```\n";
 
     prompt += `
 **VALIDATION RULES:**
@@ -1024,16 +1090,15 @@ export const VALIDATION_PROMPT = (context: any, input: any) => {
 **Events (NPC/PC/World):**
 - SKIP if: semantic duplicate of the recent history, trivial event (e.g. "talked", "ate", "walked"), dialogue with no consequences, minor movements.
 - KEEP if: significant status change, important revelation, plot impact, serious wounds, acquisition of unique abilities/items.
-- **ID**: If an event has an [ID: xxxxx] in the input, COPY IT EXACTLY into the "id" field of the output.
+- **ID**: If an event has an "id" field in the input, COPY IT EXACTLY into the "id" field of the output.
+- **REF**: Every NPC/PC event has a "ref" field in the input (e.g. "n3", "c1"). COPY IT EXACTLY into the "ref" field of the output event rewritten from it.
 - CRITERION: "If this event were not recorded, would the story change?" If NO -> SKIP.
 - For KEEP events: rewrite concisely (max 1 clear sentence)
 
 **Loot:**
-- SKIP: junk (<10 coins of estimated value), unusable props (e.g. "empty sack"), semantic duplicates
-- KEEP: magic or unique items (even if they seem weak), currency >=10 coins, plot-key items
+- NEVER SKIP: every input entry is something the party actually took, however common. Return all of them, one output entry per input entry, with an empty "skip".
 - KEEP STRUCTURE: Return JSON objects { name, quantity, description }
 - Normalize names: "Sword +1" instead of "sharp magical blade"
-- Aggregate currency: "150 gp" instead of multiple lists
 
 **Quests:**
 - **CRITICAL**: Compare EACH input quest with the "Active Quests" list in the context.
@@ -1052,11 +1117,11 @@ export const VALIDATION_PROMPT = (context: any, input: any) => {
 **REQUIRED JSON OUTPUT:**
 {
   "npc_events": {
-    "keep": [{"id": "xxxxx", "name": "NPCName", "event": "concisely rewritten event", "type": "TYPE"}],
+    "keep": [{"ref": "n0", "id": "xxxxx", "name": "NPCName", "event": "concisely rewritten event", "type": "TYPE"}],
     "skip": ["skip reason 1", "skip reason 2"]
   },
   "character_events": {
-    "keep": [{"id": "xxxxx", "name": "PCName", "event": "rewritten event", "type": "TYPE"}],
+    "keep": [{"ref": "c0", "id": "xxxxx", "name": "PCName", "event": "rewritten event", "type": "TYPE"}],
     "skip": ["reason"]
   },
   "world_events": {
@@ -1065,7 +1130,7 @@ export const VALIDATION_PROMPT = (context: any, input: any) => {
   },
   "loot": {
     "keep": [{"name": "Sword +1", "quantity": 1, "description": "Elven blade"}, {"name": "150 gp", "quantity": 150, "description": "Currency"}],
-    "skip": ["broken arrows - value <10gp"]
+    "skip": []
   },
   "quests": {
     "keep": [{"title": "Recover the Sword", "description": "Found in the cave", "status": "IN_PROGRESS", "type": "MAJOR"}],
@@ -1080,4 +1145,101 @@ export const VALIDATION_PROMPT = (context: any, input: any) => {
 Answer ONLY with the JSON, nothing else.`;
 
     return prompt;
+};
+
+/**
+ * The system line of the places pass.
+ *
+ * Placement and headings, not prose: the model is asked where the party was and what each
+ * stretch of the evening is called, never what happened there. Descriptions of a place are
+ * the Analyst's `location_updates`.
+ */
+export const PLACES_SEGMENTS_SYSTEM =
+    'You are the chronicler of a tabletop session. You read a numbered transcript and cut '
+    + 'it twice: once into the places the party stood in, once into the scenes the evening '
+    + 'is made of. The two cuts are independent. Answer only with JSON.';
+
+/**
+ * Two cuts of the session, both anchored to the transcript's own line numbers.
+ *
+ * The line index is the whole point of this prompt. Everything downstream — the headings
+ * in the reader, the timestamps in `location_history` — is derived from it, so the
+ * instructions are about *not* inventing one: open an entry only where the words say it
+ * opens, and point at the line where that becomes true.
+ *
+ * **Places and scenes are asked for separately because they are separate.** The first
+ * version asked for arrivals alone and hung the heading off the arrival, and the
+ * campaign's archive showed the price: nine sessions out of twenty never left one place,
+ * so they came back with a single heading over three hours of play. A chase crosses three
+ * rooms and stays one scene; a room holds four scenes and nobody moves.
+ */
+export const PLACES_SEGMENTS_PROMPT = (
+    transcript: string,
+    carried: { macro: string; micro: string; title?: string } | null,
+    locale?: string,
+    known: string[] = [],
+): string => {
+    const opening = carried
+        ? `When this excerpt begins the party is at: ${carried.macro} | ${carried.micro}.`
+            + (carried.title ? ` The scene in progress is "${carried.title}".` : '')
+        : 'The opening place of the excerpt is unknown.';
+
+    /*
+     * The places this campaign already has names for.
+     *
+     * Without them a model invents its own hierarchy: measured on a real session, it
+     * promoted a micro ("Palazzo Imperiale") to macro and made up rooms under it, so the
+     * fragments would have been stamped with names the atlas does not know and the scenes
+     * would not match the places page.
+     */
+    const vocabulary = known.length > 0
+        ? `\nPLACES THIS CAMPAIGN ALREADY KNOWS (macro | micro) — reuse these names exactly when the party is in one of them:\n${known.join('\n')}\n`
+        : '';
+
+    return `${opening}
+${vocabulary}
+TRANSCRIPT (one line per turn, "#index [t=minute] [speaker] words"):
+${transcript}
+
+TASK
+Cut this excerpt twice, independently.
+
+"places" — where the party physically is, in order.
+- One entry per ARRIVAL: a place they walk, ride, climb or teleport into. A place someone
+  talks about, remembers or plans to visit is not an arrival.
+- "macro" is the region or settlement; "micro" is the room, district or landmark inside
+  it. Reuse a known pair above whenever it fits rather than inventing a finer one: a new
+  name is for a place the campaign has never been to. When only one is spoken, put it in
+  "micro" and repeat the known macro.
+- "reason" is a short phrase saying why they moved, taken from what is said.
+- Do not repeat the place the excerpt opens in unless the party leaves and comes back.
+  An excerpt where nobody moves has an empty "places" list.
+
+"scenes" — what the evening is made of, in order.
+- A scene is one continuous stretch of play about one thing. It opens when what the party
+  is DOING changes: a negotiation turns into a fight, the interrogation ends and the
+  search of the room begins, the road gives way to the gates, a long rest closes the night.
+- **A scene does not need a move, and a move does not need a scene.** A chase through
+  three rooms is one scene; an hour of arguing in one room is three. Cut the scenes on
+  what is happening, not on where.
+- Give a scene at least 25 lines. Prefer fewer, longer scenes to many short ones: this is
+  the table of contents of an evening, not a beat sheet. Three to six scenes per hour of
+  play is the right density.
+- "title" is three or four words naming what that stretch is about: it becomes the
+  heading a reader sees above those lines. Two scenes in a row never carry the same title.
+- When the scene in progress is named above, do not repeat it: your first scene is the
+  first CHANGE, and an excerpt where the subject never changes has an empty "scenes" list.
+  When it is NOT named, the excerpt opens a scene nobody has named yet — your first scene
+  starts at the first line of the excerpt and names it.
+
+Both lists use "fromTurn": the index (#) of the first line of that entry. Use an index
+that exists in this excerpt. The two lists do not have to share any index.
+
+OUTPUT
+{
+  "places": [{ "fromTurn": 0, "macro": "...", "micro": "...", "reason": "..." }],
+  "scenes": [{ "fromTurn": 0, "title": "..." }]
+}
+
+Answer ONLY with the JSON, nothing else.${locale ? `\n\nWrite "macro", "micro", "reason" and "title" in ${locale}.` : ''}`;
 };

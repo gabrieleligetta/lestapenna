@@ -2,31 +2,25 @@
  * Command Dispatcher - Central command routing system
  */
 
-import { Message, Client, PermissionFlagsBits } from 'discord.js';
+import { ChatInputCommandInteraction, Client, MessageFlags, PermissionFlagsBits } from 'discord.js';
 import { Command, CommandContext } from './types';
-import { getActiveCampaign, getGuildConfig, factionRepository } from '../db';
+import { getActiveCampaign, getCampaignByChannel, getGuildConfig, factionRepository } from '../db';
 import { config } from '../config';
+import { localizedName } from './localizedNames';
 import { errorReply } from './utils/embeds';
 import { getGuildLocale, t } from '../i18n';
 import { isGuildOperator } from '../utils/permissions';
 import { runWithAiScope } from '../bard/ai/ambientScope';
+import { guildAccess } from '../utils/guildAccess';
+import { hasDeclaredAdult } from '../services/legalAcceptance';
+import { adultPrompt } from './consentButtons';
+import { argsFromInteraction, messageFromInteraction } from './interactionContext';
 
-/**
- * Tokenizes the content of a command message (without the '$' prefix).
- * Splits on generic whitespace (multiple spaces, tabs, newlines) so short-ids
- * and arguments are not lost to double spaces or line breaks.
- * `rawArgs` keeps the text after the command name with its original spacing,
- * for the commands that capture free text.
- */
-export function parseCommandLine(content: string): { commandName: string | null; args: string[]; rawArgs: string } {
-    const line = content.trim();
-    if (!line) return { commandName: null, args: [], rawArgs: '' };
-    const tokens = line.split(/\s+/);
-    const first = tokens.shift() || '';
-    const commandName = first.toLowerCase() || null;
-    const rawArgs = line.slice(first.length).trim();
-    return { commandName, args: tokens, rawArgs };
-}
+/** A person's own data: always answered in private, and never refused. */
+const DATA_RIGHTS_COMMANDS = new Set(['mydata', 'forgetme']);
+
+/** Open to somebody who has not declared their age. Stopping a recording is one of these. */
+const AGE_EXEMPT_COMMANDS = new Set([...DATA_RIGHTS_COMMANDS, 'help', 'stop', 'pause']);
 
 export class CommandDispatcher {
     private commands = new Map<string, Command>();
@@ -63,112 +57,153 @@ export class CommandDispatcher {
     }
 
     /**
-     * Dispatch a message to the appropriate command handler
-     * Returns true if a command was handled, false otherwise
+     * Routes a slash command.
+     *
+     * Every path out of here answers the interaction. A message could be
+     * ignored — and a command in the wrong channel used to be, silently — but
+     * an unanswered interaction shows the user "the application did not
+     * respond", so a refusal has to be said out loud.
      */
-    async dispatch(message: Message): Promise<boolean> {
-        // Ignore bots and non-guild messages
-        if (message.author.bot) return false;
-        if (!message.guild) return false;
+    async dispatchInteraction(interaction: ChatInputCommandInteraction): Promise<boolean> {
+        if (!interaction.guild) return false;
 
-        // DEV_GUILD_ID: If set, only respond to that specific guild (for local development)
-        if (config.discord.devGuildId && message.guild.id !== config.discord.devGuildId) {
-            return false;
-        }
+        const access = guildAccess(interaction.guild.id);
+        if (access === 'elsewhere') return false;
 
-        // IGNORE_GUILD_IDS: Skip these guilds (for prod to ignore dev servers)
-        if (config.discord.ignoreGuildIds.includes(message.guild.id)) {
-            return false;
-        }
-
-        // Check for command prefix
-        if (!message.content.startsWith('$')) return false;
-
-        // Parse command and args
-        const { commandName, args, rawArgs } = parseCommandLine(message.content.slice(1));
-        if (!commandName) return false;
-
-        // Check channel restriction
-        // Config commands (setcmd, setsummary) always allowed - needed for initial setup
-        const allowedChannelId = this.getCmdChannelId(message.guild.id);
-        const isConfigCommand = commandName === 'setcmd' || commandName === 'setsummary';
-
-        // If no channel configured and not a config command, ignore (server not set up yet)
-        if (!allowedChannelId && !isConfigCommand) {
-            return false;
-        }
-
-        // If channel configured but message is from wrong channel (and not config command), ignore
-        if (allowedChannelId && message.channelId !== allowedChannelId && !isConfigCommand) {
-            return false;
-        }
-
-        // Find the command
+        const commandName = interaction.commandName.toLowerCase();
         const command = this.commands.get(commandName);
-        if (!command) return false;
+        // The user's own client locale, not the guild's: Discord reports en-US as
+        // preferredLocale for every non-Community server, which is how an Italian
+        // table that typed `/aiuto` was answered in English.
+        const locale = getGuildLocale(interaction.guild.id, interaction.locale ?? interaction.guild.preferredLocale);
 
-        const locale = getGuildLocale(message.guild.id, message.guild.preferredLocale);
+        if (!command) {
+            // A command Discord knows and this build does not: a stale global
+            // registration, or a rename that has not propagated yet.
+            await interaction.reply({ content: t(locale, 'common.genericError'), flags: MessageFlags.Ephemeral });
+            return true;
+        }
+
+        // A server without authorisation gets an answer and nothing else — except what a person
+        // is owed on their own data, which does not depend on the server they are on.
+        if (access === 'unauthorised' && !DATA_RIGHTS_COMMANDS.has(command.name)) {
+            await interaction.reply({ content: t(locale, 'dispatcher.guildNotAllowed'), flags: MessageFlags.Ephemeral });
+            return true;
+        }
+
+        if (!AGE_EXEMPT_COMMANDS.has(command.name) && !hasDeclaredAdult(interaction.user.id)) {
+            await interaction.reply({ ...adultPrompt(locale), flags: MessageFlags.Ephemeral });
+            return true;
+        }
+
+        /**
+         * The campaign this channel speaks for, when it speaks for exactly one.
+         *
+         * A server with two tables can give each its own channel, and then the
+         * channel is a better answer than `is_active`: it cannot be changed out
+         * from under you by the other table. Shared channels identify nothing,
+         * and there the active campaign decides, exactly as before — which is
+         * also every server that never configured any of this.
+         */
+        const channelCampaign = getCampaignByChannel(interaction.guild.id, interaction.channelId);
+
+        // Channel restriction. Config commands (setcmd, setsummary) are always
+        // allowed: a fresh server cannot name its channel from inside the
+        // channel it has not named yet. A campaign's own channel is allowed too:
+        // it is a command channel, just not the server's default one.
+        const allowedChannelId = this.getCmdChannelId(interaction.guild.id);
+        const isConfigCommand = commandName === 'setcmd' || commandName === 'setsummary';
+        if (allowedChannelId && interaction.channelId !== allowedChannelId
+            && !isConfigCommand && !channelCampaign) {
+            await interaction.reply({
+                content: t(locale, 'dispatcher.wrongChannel', { channel: `<#${allowedChannelId}>` }),
+                flags: MessageFlags.Ephemeral,
+            });
+            return true;
+        }
 
         // Centralized admin gating: adminOnly commands require ManageGuild
-        if (command.adminOnly && !message.member?.permissions.has(PermissionFlagsBits.ManageGuild)) {
-            await message.reply(t(locale, 'dispatcher.adminOnly', { cmd: `$${command.name}` }));
+        const permissions = interaction.memberPermissions;
+        if (command.adminOnly && !permissions?.has(PermissionFlagsBits.ManageGuild)) {
+            await interaction.reply({
+                content: t(locale, 'dispatcher.adminOnly', { cmd: `/${localizedName(command.name, locale)}` }),
+                flags: MessageFlags.Ephemeral,
+            });
             return true;
         }
 
         // Heavy operations: maintainer or administrator. A single check and a
         // single reply, in place of the inline checks each command used to
         // write for itself.
-        if (command.operatorOnly && !isGuildOperator(message.author.id, message.guild.id, message.member)) {
-            await message.reply(t(locale, 'dispatcher.operatorOnly', { cmd: `$${command.name}` }));
+        if (command.operatorOnly && !isGuildOperator(interaction.user.id, interaction.guild.id, interaction.member as never)) {
+            await interaction.reply({
+                content: t(locale, 'dispatcher.operatorOnly', { cmd: `/${localizedName(command.name, locale)}` }),
+                flags: MessageFlags.Ephemeral,
+            });
             return true;
         }
 
-        // Check campaign requirement
-        const activeCampaign = getActiveCampaign(message.guild.id);
+        // The channel wins when it names one campaign; otherwise the server's
+        // own answer. Nothing is written: a command acting on B from B's channel
+        // must not move the flag two tables are reading.
+        const activeCampaign = channelCampaign ?? getActiveCampaign(interaction.guild.id);
         if (command.requiresCampaign && !activeCampaign) {
-            await message.reply(t(locale, 'dispatcher.noCampaign'));
+            await interaction.reply({
+                content: t(locale, 'dispatcher.noCampaign', { url: config.links.appUrl }),
+                flags: MessageFlags.Ephemeral,
+            });
             return true;
         }
 
         // Ensure party faction exists for backward compatibility
         if (activeCampaign) {
-            let party = factionRepository.getPartyFaction(activeCampaign.id);
-            if (!party) {
-                party = factionRepository.createPartyFaction(activeCampaign.id);
-            }
-
-            // Sync all existing PCs to party (excluding DM)
+            const party = factionRepository.getPartyFaction(activeCampaign.id)
+                || factionRepository.createPartyFaction(activeCampaign.id);
             if (party) {
                 factionRepository.ensurePartyMembership(activeCampaign.id, party.id);
             }
         }
 
-        // Build context and execute
+        // An interaction token is good for three seconds unanswered. Commands
+        // that join a voice channel, mix an hour of audio or walk a user's
+        // whole footprint do not fit, so they say "working on it" first and
+        // fill the answer in afterwards.
+        if (command.deferReply) {
+            await interaction.deferReply({
+                flags: DATA_RIGHTS_COMMANDS.has(command.name) ? MessageFlags.Ephemeral : undefined,
+            });
+        }
+
+        const { args, rawArgs } = argsFromInteraction(interaction);
         const ctx: CommandContext = {
-            message,
+            message: messageFromInteraction(interaction),
+            commandName,
             args,
             rawArgs,
-            guildId: message.guild.id,
+            guildId: interaction.guild.id,
             activeCampaign: activeCampaign || null,
             client: this.client,
             locale,
             dispatcher: this,
+            interaction,
         };
 
         try {
             // Everything the command triggers — including the pipelines that keep
             // running after the reply — spends THIS guild's keys.
             await runWithAiScope(
-                { guildId: message.guild.id, campaignId: activeCampaign?.id },
+                { guildId: interaction.guild.id, campaignId: activeCampaign?.id },
                 () => command.execute(ctx),
             );
         } catch (error) {
             console.error(`[CommandDispatcher] Error executing ${commandName}:`, error);
             // Error with a usage hint: shows the usage metadata when the command has it
             try {
-                await errorReply(ctx, t(locale, 'common.executionError', { cmd: `$${command.name}` }), command);
+                await errorReply(ctx, t(locale, 'common.executionError', { cmd: `/${localizedName(command.name, locale)}` }), command);
             } catch {
-                await message.reply(t(locale, 'common.genericError'));
+                if (!interaction.replied && !interaction.deferred) {
+                    await interaction.reply({ content: t(locale, 'common.genericError'), flags: MessageFlags.Ephemeral });
+                }
             }
         }
 
@@ -189,6 +224,3 @@ export class CommandDispatcher {
         return Array.from(new Set(this.commands.values()));
     }
 }
-
-// Export types
-export { Command, CommandContext } from './types';

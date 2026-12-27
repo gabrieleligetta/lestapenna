@@ -4,6 +4,7 @@ import { locationRepository } from '../../../src/db/repositories/LocationReposit
 import { sessionRepository } from '../../../src/db/repositories/SessionRepository';
 import { wipeDatabase } from '../../../src/db/maintenance';
 import { randomUUID as uuidv4 } from 'crypto';
+import { arriveAt } from '../../../src/services/atlasEntries';
 
 describe('Complex Persistence Scenario', () => {
     const guildId = 'complex_test_guild';
@@ -26,7 +27,7 @@ describe('Complex Persistence Scenario', () => {
         expect(c!.current_year).toBe(0);
 
         // 2. Update Location (Repo level)
-        locationRepository.updateLocation(campaignId, 'Macro', 'Micro');
+        arriveAt(campaignId, 'Macro', 'Micro');
         c = campaignRepository.getActiveCampaign(guildId);
         expect(c!.current_year).toBe(0);
 

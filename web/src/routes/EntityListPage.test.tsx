@@ -117,6 +117,17 @@ describe('EntityListPage', () => {
         expect(await screen.findByText('Nothing here yet.')).toBeInTheDocument();
     });
 
+    it('distinguishes filtered zero results and offers to clear the filters', async () => {
+        const user = userEvent.setup();
+        server.use(jsonGet('/campaigns/1/npcs', pageOf([], 0)));
+        renderWithProviders(<EntityListPage />, { route: `${ROUTE}?q=Ilyra`, path: PATH });
+
+        expect(await screen.findByText('No results match these filters.')).toBeInTheDocument();
+        await user.click(screen.getByRole('button', { name: 'Clear filters' }));
+        await waitFor(() => expect(screen.getByRole('searchbox')).toHaveValue(''));
+        expect(await screen.findByText('Nothing here yet.')).toBeInTheDocument();
+    });
+
     it('surfaces an error state instead of an empty table', async () => {
         server.use(jsonGet('/campaigns/1/npcs', { message: 'boom' }, 500));
         renderWithProviders(<EntityListPage />, { route: ROUTE, path: PATH });
@@ -218,6 +229,10 @@ describe('EntityListPage', () => {
             description: 'Keep the imperial records safe.',
             status: 'IN_PROGRESS',
             type: 'MINOR',
+            // Left unticked, so the description stays the AI's to keep up to date. Saving used
+            // to claim it as hand-written every time, which took the entity away from the
+            // pipeline for good without saying so anywhere.
+            description_is_manual: false,
         });
 
         await user.click(screen.getByRole('button', { name: 'AI cost information' }));
@@ -346,6 +361,58 @@ describe('EntityListPage', () => {
         expect(screen.getByRole('button', { name: 'Merge selected (2)' })).toBeEnabled();
     });
 
+    it('opens a proposed group of duplicate places in the same merge wizard', async () => {
+        const user = userEvent.setup();
+        let membersAsked: unknown = null;
+        const place = (short_id: string, micro: string) => ({
+            short_id, macro_location: 'Caelum', micro_location: micro, description: '', last_updated: '2026-07-01',
+        });
+        const member = (short_id: string, name: string, score: number) => ({
+            short_id, name, is_manual: 0, history_count: 0, has_rag: false, description: null, score, reason: 'same_macro, micro_substring',
+        });
+        server.use(
+            jsonGet('/guilds/g1', { id: 'g1', name: 'G', icon: null, canManage: true }),
+            campaignOverview(),
+            jsonGet('/campaigns/1/locations', pageOf([place('loc01', 'Locanda'), place('loc02', 'Locanda - La Lancia di Tyr')], 2)),
+            jsonGet('/campaigns/1/merge/locations/duplicates', {
+                clusters: [{
+                    id: 'loc01+loc02',
+                    suggested_survivor: 'loc01',
+                    members: [member('loc01', 'Caelum - Locanda', 0.8), member('loc02', 'Caelum - Locanda - La Lancia di Tyr', 0.8)],
+                }],
+            }),
+            http.post('/api/v1/campaigns/1/merge/locations/members', async ({ request }) => {
+                membersAsked = await request.json();
+                return HttpResponse.json([member('loc01', 'Caelum - Locanda', 0), member('loc02', 'Caelum - Locanda - La Lancia di Tyr', 0)]);
+            }),
+        );
+        renderWithProviders(<EntityListPage />, { route: '/guilds/g1/campaigns/1/locations', path: PATH });
+
+        await user.click(await screen.findByRole('button', { name: 'Find duplicates' }));
+        expect(await screen.findByRole('dialog', { name: 'Find duplicates' })).toBeInTheDocument();
+        await user.click(await screen.findByRole('button', { name: /Caelum - Locanda.*Review/ }));
+
+        expect(await screen.findByRole('dialog', { name: 'Merge duplicate entities' })).toBeInTheDocument();
+        await waitFor(() => expect(membersAsked).toEqual({ short_ids: ['loc01', 'loc02'] }));
+    });
+
+    it('offers no duplicate finder to a reader', async () => {
+        server.use(campaignOverview(1, { canWrite: false }), jsonGet('/campaigns/1/npcs', pageOf([NPC], 1)));
+        renderWithProviders(<EntityListPage />, { route: ROUTE, path: PATH });
+        expect(await screen.findByText('Helena')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Find duplicates' })).not.toBeInTheDocument();
+    });
+
+    it('offers no duplicate finder on player characters, which have no merge', async () => {
+        server.use(
+            campaignOverview(),
+            jsonGet('/campaigns/1/characters', pageOf([{ short_id: 'pc001', character_name: 'Vierre', status: 'ACTIVE' }], 1)),
+        );
+        renderWithProviders(<EntityListPage />, { route: '/guilds/g1/campaigns/1/characters', path: PATH });
+        expect(await screen.findByText('Vierre')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Find duplicates' })).not.toBeInTheDocument();
+    });
+
     it('renders world events as an icon timeline instead of a technical table', async () => {
         server.use(jsonGet('/campaigns/1/timeline', pageOf([{
             short_id: 'ev1',
@@ -367,5 +434,38 @@ describe('EntityListPage', () => {
         );
         expect(container.querySelector('.world-timeline__marker .icon')).toBeInTheDocument();
         expect(container.querySelector('.entity-table')).not.toBeInTheDocument();
+    });
+
+    it('marks the present on the first page of the chronicle, and only there', async () => {
+        // The chronicle is newest first, so every page after the first holds
+        // years the party has already lived through — and «now», which falls
+        // above the first year at or below the current one, landed at the top of
+        // every one of them.
+        const event = {
+            short_id: 'ev1',
+            year: 470,
+            event_type: 'DISCOVERY',
+            description: 'The sealed observatory was found.',
+            session_id: null,
+            timestamp: 1_753_000_000,
+        };
+        server.use(
+            campaignOverview(1, { currentYear: 473 }),
+            jsonGet('/campaigns/1/timeline', pageOf([event], 60)),
+        );
+
+        const first = renderWithProviders(<EntityListPage />, {
+            route: '/guilds/g1/campaigns/1/timeline',
+            path: PATH,
+        });
+        expect(await screen.findByText('Now')).toBeInTheDocument();
+        first.unmount();
+
+        renderWithProviders(<EntityListPage />, {
+            route: '/guilds/g1/campaigns/1/timeline?offset=20',
+            path: PATH,
+        });
+        expect(await screen.findByText('Discovery')).toBeInTheDocument();
+        expect(screen.queryByText('Now')).not.toBeInTheDocument();
     });
 });

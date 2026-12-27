@@ -41,7 +41,6 @@ export interface UserDataExport {
     recordings: unknown[];
     sessionNotes: unknown[];
     askConversations: unknown[];
-    chatHistory: unknown[];
     uploadedMedia: unknown[];
     legalAcceptances: unknown[];
 }
@@ -65,6 +64,15 @@ export function exportUserData(guildId: string, userId: string): UserDataExport 
           ORDER BY r.timestamp`,
     ).all(userId, ...sessionIds);
 
+    // How many of this person's sessions carry speech whose raw version is no
+    // longer in the database, so the note below can be exact instead of vague.
+    const archivedRawSessions = sessionIds.length === 0 ? 0 : (db.prepare(
+        `SELECT COUNT(DISTINCT session_id) AS n
+           FROM recordings
+          WHERE user_id = ? AND session_id IN (${placeholders})
+            AND transcription_text IS NOT NULL AND raw_transcription_text IS NULL`,
+    ).get(userId, ...sessionIds) as { n: number }).n;
+
     const sessionNotes = sessionIds.length === 0 ? [] : db.prepare(
         `SELECT session_id, content, timestamp, macro_location, micro_location
            FROM session_notes
@@ -82,7 +90,7 @@ export function exportUserData(guildId: string, userId: string): UserDataExport 
     ).all(userId, guildId);
 
     const campaignMemberships = db.prepare(
-        `SELECT m.campaign_id, ca.name AS campaign_name, m.role, m.added_at
+        `SELECT m.campaign_id, ca.name AS campaign_name, m.role, m.added_at, m.recap_email
            FROM campaign_members m
            LEFT JOIN campaigns ca ON ca.id = m.campaign_id
           WHERE m.user_id = ? AND m.campaign_id IN (SELECT id FROM campaigns WHERE guild_id = ?)`,
@@ -95,13 +103,6 @@ export function exportUserData(guildId: string, userId: string): UserDataExport 
            FROM ask_conversations c
           WHERE c.user_id = ? AND c.campaign_id IN (SELECT id FROM campaigns WHERE guild_id = ?)
           ORDER BY c.created_at`,
-    ).all(userId, guildId);
-
-    // Rows written before chat_history was given a scope carry NULL in both
-    // columns: they cannot be attributed to anyone, so they are not returned.
-    const chatHistory = db.prepare(
-        `SELECT channel_id, role, content, timestamp
-           FROM chat_history WHERE user_id = ? AND guild_id = ? ORDER BY timestamp`,
     ).all(userId, guildId);
 
     const uploadedMedia = db.prepare(
@@ -124,13 +125,23 @@ export function exportUserData(guildId: string, userId: string): UserDataExport 
             'Session recaps, the campaign chronicle and the world state (NPCs, quests, locations): they are the whole table\'s work, not one member\'s personal data.',
             'Audio files: ask the server administrator for those — they are large, and this export is a document.',
             'Other members\' transcripts, notes and conversations.',
+            // Said rather than left to be inferred: `raw_transcription_text` is
+            // empty on older sessions because the pre-correction version was
+            // moved out of the database to the table's own storage. What this
+            // person actually said is in `transcription_text`, which is here in
+            // full — but an empty field with no explanation reads like a gap in
+            // the archive, and this export exists precisely to have none.
+            ...(archivedRawSessions > 0
+                ? [`The pre-correction (raw) transcript is empty for ${archivedRawSessions} older session(s):`
+                    + ' it has been archived to the table\'s own storage as transcript_raw.txt and is no'
+                    + ' longer kept in the database. The corrected transcript of every session is included above.']
+                : []),
         ],
         characters,
         campaignMemberships,
         recordings,
         sessionNotes,
         askConversations,
-        chatHistory,
         uploadedMedia,
         legalAcceptances,
     };

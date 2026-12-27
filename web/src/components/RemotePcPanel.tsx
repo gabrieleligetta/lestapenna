@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useRemotePcStatus, useTranscriptionActions } from '../api/hooks';
-import type { RemotePcStatus, ShutdownResult } from '../api/types';
+import type { RemotePcStatus, ServerDetailKey, ShutdownResult } from '../api/types';
 import { useLocale, useT } from '../i18n';
 import { Badge, type BadgeTone } from './Badge';
 import { ConfirmModal } from './ConfirmModal';
@@ -22,7 +22,7 @@ const BOOT_POLL_MS = 5_000;
  * Being off is not an error, and nothing here renders it as one.
  */
 export function RemotePcPanel({
-    guildId, enabled, disabled, shutdownEnabled, shutdownTokenConfigured, canWake,
+    guildId, enabled, disabled, shutdownEnabled, shutdownTokenConfigured, canWake, candidateUrl,
 }: {
     guildId: string;
     /** The table transcribes on its own machine: otherwise there is nothing to show. */
@@ -33,6 +33,8 @@ export function RemotePcPanel({
     shutdownTokenConfigured: boolean;
     /** A wake needs a MAC address; without one the button has nothing to send to. */
     canWake: boolean;
+    /** The address typed but not yet saved, so the check answers about it. */
+    candidateUrl?: string;
 }) {
     const t = useT();
     const actions = useTranscriptionActions(guildId);
@@ -44,7 +46,7 @@ export function RemotePcPanel({
     const [shutdown, setShutdown] = useState<ShutdownResult | null>(null);
 
     const booting = bootStartedAt !== null;
-    const status = useRemotePcStatus(guildId, enabled, booting ? BOOT_POLL_MS : false);
+    const status = useRemotePcStatus(guildId, enabled, booting ? BOOT_POLL_MS : false, candidateUrl);
 
     // The clock is the page's, not the server's: it ticks between two polls, so
     // «45s of 180s» keeps moving instead of jumping every five seconds.
@@ -86,6 +88,15 @@ export function RemotePcPanel({
 
             <p className="settings-hint">{t.remotePc.intro}</p>
 
+            {/* What works, one line each. "On" alone never said whether the
+                thing you were about to use was among them. */}
+            {status.data && status.data.status !== 'NOT_CONFIGURED' && (
+                <CapabilityList
+                    capabilities={status.data.capabilities}
+                    detail={serverDetail(t, status.data)}
+                />
+            )}
+
             {status.data?.health && <HealthLine health={status.data.health} />}
 
             {booting && (
@@ -108,13 +119,22 @@ export function RemotePcPanel({
                 <button type="button" disabled={status.isFetching} onClick={() => void status.refetch()}>
                     {t.remotePc.recheck}
                 </button>
-                <button type="button" disabled={disabled || booting || !canWake} onClick={wake}>
+                {/* The two buttons follow the machine, not only the settings:
+                    switching on something already on, or off something already
+                    off, are the two presses that can only disappoint. An unknown
+                    state counts as off — a magic packet to a running machine is
+                    harmless, a shutdown to an unreachable one is not. */}
+                <button
+                    type="button"
+                    disabled={disabled || booting || !canWake || answered}
+                    onClick={wake}
+                >
                     {t.remotePc.wake}
                 </button>
                 <button
                     type="button"
                     className="danger-button"
-                    disabled={disabled || !shutdownEnabled || !shutdownTokenConfigured}
+                    disabled={disabled || !shutdownEnabled || !shutdownTokenConfigured || !answered}
                     onClick={() => setAskingShutdown(true)}
                 >
                     {t.remotePc.shutdown}
@@ -165,12 +185,16 @@ function StatusBadgeLine({ status, booting }: { status: RemotePcStatus | undefin
         UNREACHABLE: 'neutral',
         UNAUTHORIZED: 'danger',
         NOT_CONFIGURED: 'warning',
+        // A machine answering an older contract is a real misconfiguration —
+        // it is reachable, and it will not do what the table thinks it does.
+        INCOMPATIBLE: 'danger',
     };
     const label: Record<RemotePcStatus['status'], string> = {
         OK: t.remotePc.statusOnline,
         UNREACHABLE: t.remotePc.statusOffline,
         UNAUTHORIZED: t.remotePc.statusUnauthorized,
         NOT_CONFIGURED: t.remotePc.statusNotConfigured,
+        INCOMPATIBLE: t.remotePc.statusIncompatible,
     };
 
     return (
@@ -178,6 +202,55 @@ function StatusBadgeLine({ status, booting }: { status: RemotePcStatus | undefin
             <Badge tone={tone[status.status]}>{label[status.status]}</Badge>
             <small>{t.remotePc.lastChecked(new Date(status.checked_at).toLocaleTimeString(locale))}</small>
         </span>
+    );
+}
+
+/**
+ * The three capabilities, said plainly.
+ *
+ * Before this the panel showed one badge — on or off — and a table that saw
+ * "on" still had no way to know whether Ollama was among the things that were
+ * on. It usually was not, and nothing said so.
+ */
+/**
+ * The server's explanation, in the viewer's language when the server named one.
+ *
+ * `detail_key` is present only for the sentences the server writes itself; a
+ * provider's error or the machine's own refusal arrives as `detail` alone and is
+ * shown untranslated, because nobody can translate words we did not write.
+ */
+export function serverDetail(
+    t: ReturnType<typeof useT>,
+    result: { detail: string | null; detail_key?: ServerDetailKey | null },
+): string | null {
+    if (result.detail_key) return t.serverDetail[result.detail_key];
+    return result.detail;
+}
+
+function CapabilityList({
+    capabilities, detail,
+}: {
+    capabilities: RemotePcStatus['capabilities'];
+    detail: string | null;
+}) {
+    const t = useT();
+    const rows: Array<[string, boolean, string | null]> = [
+        [t.remotePc.capabilityApp, capabilities.app, null],
+        [t.remotePc.capabilityAsr, capabilities.asr, null],
+        [t.remotePc.capabilityOllama, capabilities.ollama, capabilities.ollama_detail],
+    ];
+
+    return (
+        <ul className="remote-pc__capabilities">
+            {rows.map(([label, ok, why]) => (
+                <li key={label} className={ok ? 'is-ok' : 'is-missing'}>
+                    <span aria-hidden="true">{ok ? '✓' : '✕'}</span>
+                    {label}
+                    {!ok && why && <small>{why}</small>}
+                </li>
+            ))}
+            {detail && <li className="remote-pc__capabilities-detail">{detail}</li>}
+        </ul>
     );
 }
 

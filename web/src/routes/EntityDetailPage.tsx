@@ -12,13 +12,16 @@ import { useLocale, useT } from '../i18n';
 import type { Messages } from '../i18n/messages';
 import type {
     CrudEntityType,
+    EventEditableType,
+    EntityImage,
     EntityRow,
     EntityType,
     EventedEntityType,
     HistoryEvent,
+    MediaEntityType,
 } from '../api/types';
-import { isCrudEntityType } from '../api/types';
-import { HIDDEN_DETAIL_FIELDS, formatCellValue } from './entityConfig';
+import { isCrudEntityType, isEventEditableType } from '../api/types';
+import { HIDDEN_DETAIL_FIELDS, entityDisplayName, formatCellValue } from './entityConfig';
 import { Empty, ErrorState, Loading } from '../components/StateViews';
 import { FieldList } from '../components/FieldList';
 import { EventList } from '../components/EventList';
@@ -34,6 +37,9 @@ import { QuestDetailView } from './detail/QuestDetailView';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { EntityAdminBar } from '../components/EntityAdminBar';
 import { EntityDetailHeader } from '../components/EntityDetailHeader';
+import { EntityMedia } from '../components/EntityMedia';
+import { EntityMediaManager } from '../components/EntityMediaManager';
+import { EntityProfilePanel } from '../components/EntityProfilePanel';
 import { EventEditorModal } from '../components/EventEditorModal';
 import { FragmentsPanel } from '../components/FragmentsPanel';
 
@@ -90,11 +96,14 @@ function humanizeField(key: string): string {
         .replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
+/** What the header already shows, and must not be repeated in the list. */
+const HEADER_FIELDS = new Set(['name', 'title', 'item_name', 'status', 'macro_location', 'micro_location']);
+
 function GenericFields({ row }: { row: EntityRow }) {
     const t = useT();
     const { locale } = useLocale();
     const fields = Object.entries(row)
-        .filter(([key]) => !HIDDEN_DETAIL_FIELDS.has(key))
+        .filter(([key]) => !HIDDEN_DETAIL_FIELDS.has(key) && !HEADER_FIELDS.has(key))
         .map(([key, value]) => ({
             key,
             label:
@@ -145,13 +154,13 @@ function EventsList({
         limit: EVENTS_PAGE_SIZE,
         offset,
     });
-    // Characters have no CRUD (they are born from a Discord user), so their
-    // history stays read-only even for a manager.
-    const editable = canWrite && isCrudEntityType(entityType);
+    // A player character has no record CRUD — they are born from a Discord user — but their
+    // chronicle is corrected like anyone else's, so the history is editable here too.
+    const editable = canWrite && isEventEditableType(entityType);
     const crudType = editable ? entityType : null;
     const { deleteEvent, busy, error: mutationError, setError } = useEntityMutations(
         campaignId,
-        (crudType ?? 'npcs') as CrudEntityType,
+        (crudType ?? 'npcs') as EventEditableType,
     );
 
     if (isLoading) return <Loading />;
@@ -231,21 +240,73 @@ function EventsList({
     );
 }
 
-function GenericDetailView({ campaignId, entityType, entityId, events }: {
+function GenericDetailView({ campaignId, entityType, entityId, events, mediaType, canEdit, actions }: {
     campaignId: string;
     entityType: EventedEntityType;
     entityId: string;
     events: React.ReactNode;
+    /**
+     * How `entity_media` addresses this species, when it has pictures at all.
+     *
+     * The bestiary does, and has no view of its own yet: a creature with a face
+     * is what makes «il party combatte tre infetti fungini» a scene that can
+     * hold their likeness rather than a paraphrase of it.
+     */
+    mediaType?: MediaEntityType;
+    canEdit?: boolean;
+    actions?: React.ReactNode;
 }) {
+    const t = useT();
     const { data: row, isLoading, isError, error } = useEntityDetail(campaignId, entityType, entityId);
 
     if (isLoading) return <Loading />;
     if (isError || !row) return <ErrorState error={error} />;
 
+    const image = (row as { image?: EntityImage | null }).image ?? null;
+
+    const status = (row as { status?: string | null }).status;
+
     return (
         <div className="detail-split">
             <div>
+                {/* The same head every typed view has. Without it this page
+                    opened on a bare thumbnail floating over a list of labels,
+                    with the creature's own name buried in the list as a field. */}
+                <EntityDetailHeader
+                    kicker={entityType in t.entities ? t.entities[entityType as keyof typeof t.entities] : entityType}
+                    title={entityDisplayName(row, entityType)}
+                    badges={status !== undefined ? <StatusBadge status={status ?? null} /> : undefined}
+                    actions={actions}
+                    media={mediaType && (
+                        <div className="entity-media-stack">
+                            <EntityMedia
+                                image={image}
+                                icon="bestiary"
+                                campaignId={campaignId}
+                                entityType={mediaType}
+                                entityId={entityId}
+                            />
+                        </div>
+                    )}
+                />
                 <GenericFields row={row} />
+                {mediaType && (
+                    <>
+                        <EntityProfilePanel
+                            campaignId={campaignId}
+                            entityType={mediaType}
+                            entityId={entityId}
+                            canEdit={canEdit ?? false}
+                        />
+                        <EntityMediaManager
+                            campaignId={campaignId}
+                            entityType={mediaType}
+                            entityId={entityId}
+                            image={image}
+                            canEdit={canEdit ?? false}
+                        />
+                    </>
+                )}
             </div>
             {events}
         </div>
@@ -280,16 +341,6 @@ function TimelineEventDetailView({ campaignId, shortId, base, actions }: {
             <WorldTimeline items={[event]} base={base} />
         </div>
     );
-}
-
-/** The name to show in the delete confirmation, per family. */
-function displayName(row: EntityRow | null | undefined, entityType: CrudEntityType): string {
-    if (!row) return '';
-    if (entityType === 'locations') return `${row.macro_location} — ${row.micro_location}`;
-    if (entityType === 'quests') return String(row.title ?? '');
-    if (entityType === 'inventory') return String(row.item_name ?? '');
-    if (entityType === 'timeline') return String(row.description ?? '').slice(0, 80);
-    return String(row.name ?? '');
 }
 
 /** The Bardo's memory of this card, which stays below the page. */
@@ -347,7 +398,7 @@ function EntityActions({
             entityType={entityType}
             entityId={entityId}
             entityLabel={label}
-            entityName={displayName(row, entityType)}
+            entityName={entityDisplayName(row, entityType)}
             row={row}
             listPath={`${base}/${entityType}`}
         />
@@ -432,10 +483,20 @@ export function EntityDetailPage() {
         : type === 'quests' ? <QuestDetailView campaignId={campaignId} base={base} entityId={entityId} events={historyPanel} canWrite={canWrite} actions={actions} />
         : type === 'npcs' ? <NpcDetailView {...props} />
         : type === 'locations' ? <LocationDetailView {...props} />
-        : type === 'characters' ? <CharacterDetailView {...props} canEditImage={canWrite || me?.id === entityId} />
+        : type === 'characters' ? <CharacterDetailView {...props} canEditImage={canWrite} viewerId={me?.id ?? null} />
         : type === 'artifacts' ? <ArtifactDetailView campaignId={campaignId} entityId={entityId} events={events} canEditImage={canWrite} actions={actions} />
         : type === 'inventory' ? <InventoryDetailView campaignId={campaignId} base={base} entityId={entityId} events={events} canWrite={canWrite} actions={actions} />
-        : <GenericDetailView campaignId={campaignId} entityType={eventedType} entityId={entityId} events={historyPanel} />;
+        : (
+            <GenericDetailView
+                campaignId={campaignId}
+                entityType={eventedType}
+                entityId={entityId}
+                events={historyPanel}
+                mediaType={type === 'bestiary' ? 'monster' : undefined}
+                canEdit={canWrite}
+                actions={actions}
+            />
+        );
 
     return (
         <div className="entity-detail-page">

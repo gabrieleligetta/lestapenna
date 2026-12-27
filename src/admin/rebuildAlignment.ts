@@ -1,18 +1,6 @@
 
 import { db } from '../db/client';
-import {
-    campaignRepository,
-    characterRepository,
-    npcRepository,
-    factionRepository
-} from '../db';
-import {
-    UserProfile,
-    NpcEntry,
-    FactionEntry,
-    ReputationLevel,
-    REPUTATION_SPECTRUM
-} from '../db/types';
+import { characterRepository } from '../db';
 
 import {
     getMoralAlignment as getMoralLabel,
@@ -20,6 +8,7 @@ import {
     getReputationLabel,
     computeAggregatedAlignmentScore
 } from '../utils/alignmentUtils';
+import { computeFactionAlignment } from '../db/repositories/shared';
 
 export const rebuildAlignment = {
     /**
@@ -48,9 +37,9 @@ export const rebuildAlignment = {
             const rows = db.prepare(`
                 SELECT moral_weight, ethical_weight
                 FROM character_history
-                WHERE campaign_id = ? AND character_name = ?
+                WHERE character_id = ?
                 AND (moral_weight != 0 OR ethical_weight != 0)
-            `).all(campaignId, char.character_name) as { moral_weight: number; ethical_weight: number }[];
+            `).all(char.id) as { moral_weight: number; ethical_weight: number }[];
 
             const moralScore = computeAggregatedAlignmentScore(rows.map(r => r.moral_weight));
             const ethicalScore = computeAggregatedAlignmentScore(rows.map(r => r.ethical_weight));
@@ -76,9 +65,9 @@ export const rebuildAlignment = {
             const rows = db.prepare(`
                 SELECT moral_weight, ethical_weight
                 FROM npc_history
-                WHERE campaign_id = ? AND npc_name = ?
+                WHERE entity_id = ?
                 AND (moral_weight != 0 OR ethical_weight != 0)
-            `).all(campaignId, npc.name) as { moral_weight: number; ethical_weight: number }[];
+            `).all(npc.id) as { moral_weight: number; ethical_weight: number }[];
 
             const moralScore = computeAggregatedAlignmentScore(rows.map(r => r.moral_weight));
             const ethicalScore = computeAggregatedAlignmentScore(rows.map(r => r.ethical_weight));
@@ -102,29 +91,18 @@ export const rebuildAlignment = {
         const factions = db.prepare('SELECT id, name, is_party FROM factions WHERE campaign_id = ?').all(campaignId) as { id: number, name: string, is_party: number }[];
 
         for (const faction of factions) {
-            // Alignment weights: same narrow filter as NpcRepository/CharacterRepository/
-            // FactionRepository.recomputeFactionAlignment, so all entity types behave the same way
-            // (previously this admin rebuild also folded in reputation-only rows, diluting the
-            // average toward neutral in a way the live update path never did — aligned here).
-            const alignRows = db.prepare(`
-                SELECT moral_weight, ethical_weight
-                FROM faction_history
-                WHERE campaign_id = ? AND faction_name = ?
-                AND (moral_weight != 0 OR ethical_weight != 0)
-            `).all(campaignId, faction.name) as { moral_weight: number; ethical_weight: number }[];
+            // The same sources as the live path: the faction's own weighted events
+            // plus its members' actions on its behalf (repositories/shared.ts).
+            const alignment = computeFactionAlignment(campaignId, faction.id);
 
             const repRow = db.prepare(`
                 SELECT COALESCE(SUM(reputation_change_value), 0) as total_rep
                 FROM faction_history
-                WHERE campaign_id = ? AND faction_name = ?
-            `).get(campaignId, faction.name) as { total_rep: number };
+                WHERE entity_id = ?
+            `).get(faction.id) as { total_rep: number };
 
-            const moralScore = computeAggregatedAlignmentScore(alignRows.map(r => r.moral_weight));
-            const ethicalScore = computeAggregatedAlignmentScore(alignRows.map(r => r.ethical_weight));
+            const { moralScore, ethicalScore, moralLabel, ethicalLabel } = alignment;
             const reputationScore = repRow.total_rep || 0;
-
-            const moralLabel = getMoralLabel(moralScore);
-            const ethicalLabel = getEthicalLabel(ethicalScore);
             const repLabel = getReputationLabel(reputationScore);
 
             // Update Faction Alignment

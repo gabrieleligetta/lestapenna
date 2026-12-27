@@ -60,8 +60,3 @@ export function invalidateScope(scopeId: string): void {
         if (entry.scopeId === scopeId) pool.delete(key);
     }
 }
-
-/** Tests only: clears the state shared between cases. */
-export function clearPool(): void {
-    pool.clear();
-}

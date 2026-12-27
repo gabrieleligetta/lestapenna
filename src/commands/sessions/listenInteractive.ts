@@ -1,23 +1,18 @@
+import { describePlace } from '../../services/atlasEntries';
 import {
     ActionRowBuilder,
     ButtonBuilder,
     ButtonStyle,
-    ComponentType,
     ModalBuilder,
     TextInputBuilder,
     TextInputStyle,
     StringSelectMenuBuilder,
     StringSelectMenuOptionBuilder,
-    Message,
-    ButtonInteraction,
-    MessageComponentInteraction,
-    CommandInteraction
+    MessageComponentInteraction
 } from 'discord.js';
 import {
     listAtlasEntries,
-    updateLocation,
-    getAtlasEntryFull,
-    updateAtlasEntry
+    findAtlasEntryByName,
 } from '../../db';
 import { CommandContext } from '../types';
 import { Locale, getCampaignLocale, t } from '../../i18n';
@@ -162,15 +157,15 @@ async function showNewLocationModal(
         const desc = submission.fields.getTextInputValue('loc_desc').trim();
 
         // Save to Atlas if new
-        const existing = getAtlasEntryFull(campaignId, macro, micro);
+        const existing = findAtlasEntryByName(campaignId, macro, micro);
         if (!existing) {
             // DB content → campaign language, not UI language
-            updateAtlasEntry(campaignId, macro, micro, desc || t(getCampaignLocale(campaignId), 'session.locDefaultDesc'), 'SESSION_START', true);
+            describePlace(campaignId, macro, micro, { description: desc || t(getCampaignLocale(campaignId), 'session.locDefaultDesc'), isManual: true });
         } else if (desc) {
             // Update description if provided and wasn't there? Or just leave it. 
             // Let's safe-update if existing has no description
             if (!existing.description) {
-                updateAtlasEntry(campaignId, macro, micro, desc, 'SESSION_UPDATE', true);
+                describePlace(campaignId, macro, micro, { description: desc, isManual: true });
             }
         }
 

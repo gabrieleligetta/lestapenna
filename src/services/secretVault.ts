@@ -15,6 +15,7 @@ import * as util from 'util';
 
 const HKDF_INFO = 'lestapenna.tenant-secret.v1';
 const ALGORITHM = 'aes-256-gcm';
+const AUTH_TAG_LENGTH = 16;
 const IV_BYTES = 12;
 const KEY_BYTES = 32;
 
@@ -55,6 +56,11 @@ export class Secret {
 
     reveal(): string {
         return this.#value;
+    }
+
+    /** Scrubs this value out of text about to be logged or persisted. */
+    scrubFrom(text: string): string {
+        return this.#value ? text.split(this.#value).join('***') : text;
     }
 
     toString(): string {
@@ -176,7 +182,7 @@ export const secretVault = {
         const keyVersion = activeKeyVersion(keys);
         const derived = deriveKey(keys.get(keyVersion)!, identity.scopeId);
         const iv = crypto.randomBytes(IV_BYTES);
-        const cipher = crypto.createCipheriv(ALGORITHM, derived, iv);
+        const cipher = crypto.createCipheriv(ALGORITHM, derived, iv, { authTagLength: AUTH_TAG_LENGTH });
         cipher.setAAD(buildAad(identity, keyVersion));
         const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
 
@@ -205,7 +211,7 @@ export const secretVault = {
 
         try {
             const derived = deriveKey(master, identity.scopeId);
-            const decipher = crypto.createDecipheriv(ALGORITHM, derived, stored.iv);
+            const decipher = crypto.createDecipheriv(ALGORITHM, derived, stored.iv, { authTagLength: AUTH_TAG_LENGTH });
             decipher.setAAD(buildAad(identity, stored.keyVersion));
             decipher.setAuthTag(stored.authTag);
             const plaintext = Buffer.concat([

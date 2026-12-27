@@ -10,20 +10,19 @@ describe('PROCESS_ROLE', () => {
         delete process.env.PROCESS_ROLE;
         const role = require('../../../src/services/processRole');
         expect(role.getProcessRole()).toBe('all');
-        expect(role.processRunsGateway()).toBe(true);
         expect(role.processRunsWorkers()).toBe(true);
     });
 
     it('separates gateway and worker responsibilities', () => {
         process.env.PROCESS_ROLE = 'gateway';
         let role = require('../../../src/services/processRole');
-        expect(role.processRunsGateway()).toBe(true);
+        expect(role.getProcessRole()).toBe('gateway');
         expect(role.processRunsWorkers()).toBe(false);
 
         jest.resetModules();
         process.env.PROCESS_ROLE = 'worker';
         role = require('../../../src/services/processRole');
-        expect(role.processRunsGateway()).toBe(false);
+        expect(role.getProcessRole()).toBe('worker');
         expect(role.processRunsWorkers()).toBe(true);
     });
 });

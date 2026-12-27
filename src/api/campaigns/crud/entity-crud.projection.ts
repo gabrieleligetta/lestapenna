@@ -7,6 +7,7 @@ import {
     NPC_FIELDS,
     QUEST_FIELDS,
     TIMELINE_FIELDS,
+    descriptionOwnership,
     pick,
 } from '../dto/projections';
 import type { CrudEntityType, CrudRow } from './entity-crud.registry';
@@ -36,5 +37,10 @@ export function projectEntity(entityType: CrudEntityType, row: CrudRow): Record<
     const projected = pick(row as Record<string, unknown>, fields as never) as Record<string, unknown>;
     // Columns absent from the raw row stay out instead of showing up
     // as `undefined` in the JSON.
-    return Object.fromEntries(Object.entries(projected).filter(([, value]) => value !== undefined));
+    const present = Object.fromEntries(Object.entries(projected).filter(([, value]) => value !== undefined));
+    // Not a column: whether the prose belongs to a person. The editor needs it to know which
+    // way its own checkbox should start, and a save that had to guess it would flip the
+    // ownership of a description whenever somebody corrected a typo.
+    const hasDescription = (FIELDS_BY_ENTITY[entityType] as readonly string[]).includes('description');
+    return hasDescription ? { ...present, ...descriptionOwnership(row as never) } : present;
 }

@@ -14,13 +14,12 @@
 
 import { loadAiConfig, AIProvider, PhaseConfig } from '../config';
 import { requireAiScope } from './ai/ambientScope';
-import { getAiContext, contextLimitsFor, isOllamaAlive, listOllamaModels, stripV1Suffix } from './ai/resolver';
+import { getAiContext, isOllamaAlive, listOllamaModels, stripV1Suffix } from './ai/resolver';
+import { charsForTokens } from './ai/tokenEstimate';
 import type { AiPhase, AiScope } from './ai/types';
 import type { ProviderRoute } from './llm/generate';
 
 const cfg = loadAiConfig();
-
-const CHARS_PER_TOKEN = 4;
 
 export { stripV1Suffix };
 
@@ -86,7 +85,7 @@ export const phaseConfigFor = (phase: AiPhase, scope?: AiScope) =>
  * indexing (`ai/embeddings.ts`). It stays for the startup banner and as a
  * fallback for anyone self-hosting with Ollama who configures nothing else.
  */
-const DEFAULT_EMBEDDING_MODEL = cfg.phases.embedding.model;
+const DEFAULT_EMBEDDING_MODEL = cfg.embedding.recommendedLocalModel;
 
 /**
  * **Instance** configuration, for the startup banner only.
@@ -122,7 +121,7 @@ export function printAiBanner(): void {
         console.log(`${label.padEnd(13)}${phase.provider.padEnd(8)} → ${formatPhaseLog(phase)}${note}`);
 
     const mapProvider = cfg.phases.map.provider;
-    const chunkChars = cfg.chunkSize[mapProvider] * CHARS_PER_TOKEN;
+    const chunkChars = charsForTokens(cfg.chunkSize[mapProvider]);
 
     console.log('\n🎭 BARDO AI — configurazione di istanza (i tavoli possono sovrascriverla)');
     line('Correzione:', cfg.phases.transcription);
@@ -157,7 +156,7 @@ export async function checkOllamaModelsAvailable(): Promise<void> {
             continue;
         }
         for (const model of wanted) {
-            const found = available.some(m => m === model || m.startsWith(`${model}:`));
+            const found = available.some(m => m.name === model || m.name.startsWith(`${model}:`));
             if (!found) {
                 console.warn(`[Ollama] ⚠️ Modello "${model}" non trovato sul nodo ${label}`);
             }

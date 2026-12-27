@@ -101,6 +101,16 @@ describe('assertPublicUrl', () => {
         await expect(assertPublicUrl('https://nonexistent.test/a.mp3'))
             .rejects.toThrow(/does not resolve/i);
     });
+
+    it('lets a private/CGNAT address through when allowPrivateAddress is set', async () => {
+        const url = await assertPublicUrl('http://100.64.0.1/a.mp3', true);
+        expect(url.hostname).toBe('100.64.0.1');
+        expect(mockLookup).not.toHaveBeenCalled();
+    });
+
+    it('still enforces the scheme check with allowPrivateAddress set', async () => {
+        await expect(assertPublicUrl('file:///etc/passwd', true)).rejects.toBeInstanceOf(UnsafeUrlError);
+    });
 });
 
 describe('byteCap', () => {

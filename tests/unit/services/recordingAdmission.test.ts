@@ -68,4 +68,34 @@ describe('recording admission on a free instance', () => {
         });
     });
 
+    it('atomically admits only one of two concurrent starts in the same guild', async () => {
+        const [first, second] = await Promise.all([
+            state.claimRecordingSession('guild-race', 'session-a'),
+            state.claimRecordingSession('guild-race', 'session-b'),
+        ]);
+
+        expect([first, second].filter(result => result.acquired)).toHaveLength(1);
+        expect([first, second].filter(result => result.reason === 'already_active')).toHaveLength(1);
+    });
+
+    it('releases a slot only for its owning session', async () => {
+        await state.claimRecordingSession('guild-owner', 'session-current');
+
+        await expect(state.releaseRecordingSession('guild-owner', 'session-old')).resolves.toBe(false);
+        await expect(state.claimRecordingSession('guild-owner', 'session-next')).resolves.toMatchObject({
+            acquired: false, reason: 'already_active',
+        });
+        await expect(state.releaseRecordingSession('guild-owner', 'session-current')).resolves.toBe(true);
+        await expect(state.claimRecordingSession('guild-owner', 'session-next')).resolves.toMatchObject({ acquired: true });
+    });
+
+    it('does not clean capacity as orphaned while a session owns it', async () => {
+        await state.claimRecordingSession('guild-owner', 'session-current');
+
+        await expect(state.releaseOrphanedRecordingCapacity('guild-owner')).resolves.toBe(false);
+        await expect(state.claimRecordingSession('guild-owner', 'session-next')).resolves.toMatchObject({
+            acquired: false, reason: 'already_active',
+        });
+    });
+
 });

@@ -46,7 +46,13 @@ export function toAlignmentDto(moralScore: number | null | undefined, ethicalSco
 }
 
 export class PartyMemberDto {
-    @ApiProperty()
+    @ApiProperty({ description: 'The public id: what the URL carries.', nullable: true, type: String })
+    shortId!: string | null;
+
+    @ApiProperty({ description: 'The row this character is.' })
+    id!: number;
+
+    @ApiProperty({ description: 'The player who plays this character.' })
     userId!: string;
 
     @ApiPropertyOptional({ nullable: true })
@@ -60,7 +66,7 @@ export class PartyMemberDto {
 
     @ApiPropertyOptional({
         nullable: true,
-        description: 'Role in the party faction. Null for members with no affiliation row — the DM, typically.',
+        description: 'Role in the party faction. Null when the character has no affiliation row.',
     })
     role!: AffiliationRole | null;
 
@@ -74,7 +80,18 @@ export class PartyMemberDto {
     image!: EntityImageDto | null;
 }
 
+export class PartyDmDto {
+    @ApiProperty({ description: 'Discord user id.' })
+    userId!: string;
+    @ApiPropertyOptional({ nullable: true })
+    displayName!: string | null;
+    @ApiPropertyOptional({ nullable: true })
+    username!: string | null;
+}
+
 export class PartyDto {
+    @ApiPropertyOptional({ nullable: true, type: PartyDmDto })
+    dm!: PartyDmDto | null;
     @ApiPropertyOptional({
         nullable: true,
         description: 'Name of the faction flagged is_party, falling back to the campaign name.',

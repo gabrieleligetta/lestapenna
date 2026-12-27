@@ -1,5 +1,6 @@
 
 import { generateSummary } from '../../../src/bard/summary';
+import { emptyAnalystOutput } from '../../../src/bard/summary/analyst';
 import {
     getSessionTranscript,
     getSessionNotes,
@@ -27,7 +28,14 @@ jest.mock('../../../src/db', () => ({
     getAllNpcs: jest.fn().mockReturnValue([]),
     listAtlasEntries: jest.fn().mockReturnValue([]),
     getCampaignCharacters: jest.fn().mockReturnValue([]),
-    getNpcEntry: jest.fn(),
+    // Read by buildCampaignRoster, which replaced the location-only atlas context.
+    listAllAtlasEntries: jest.fn().mockReturnValue([]),
+    listAllQuests: jest.fn().mockReturnValue([]),
+    listAllArtifacts: jest.fn().mockReturnValue([]),
+    listAllMonsters: jest.fn().mockReturnValue([]),
+    listAllInventory: jest.fn().mockReturnValue([]),
+    listFactions: jest.fn().mockReturnValue([]),
+    findNpcByName: jest.fn(),
     updateNpcEntry: jest.fn(),
     getCharacterHistory: jest.fn().mockReturnValue([]),
     getNpcHistory: jest.fn().mockReturnValue([]),
@@ -37,11 +45,12 @@ jest.mock('../../../src/db', () => ({
         getAllNpcs: jest.fn().mockReturnValue([]),
         getSessionEncounteredNPCs: jest.fn().mockReturnValue([]),
         getNpcByShortId: jest.fn(),
+        getNpcByAlias: jest.fn(),
     },
     locationRepository: {
         listAllAtlasEntries: jest.fn().mockReturnValue([]),
         getSessionTravelLog: jest.fn().mockReturnValue([]),
-        getAtlasEntryFull: jest.fn().mockReturnValue(null),
+        findAtlasEntryByName: jest.fn().mockReturnValue(null),
     },
     questRepository: {
         getOpenQuests: jest.fn().mockReturnValue([]),
@@ -59,6 +68,9 @@ jest.mock('../../../src/db', () => ({
     },
     getSessionAIOutput: jest.fn().mockReturnValue(null),
     saveSessionAIOutput: jest.fn(),
+    clearSessionSummaryCheckpoints: jest.fn(),
+    getSessionSummaryCheckpoint: jest.fn().mockReturnValue(null),
+    saveSessionSummaryCheckpoint: jest.fn(),
     factionRepository: {
         getPartyFaction: jest.fn().mockReturnValue(null),
         getEntityFactions: jest.fn().mockReturnValue([]),
@@ -80,6 +92,10 @@ jest.mock('../../../src/bard/config', () => ({
     getMetadataClient: jest.fn(),
     getSummaryClient: jest.fn(),
     getAnalystClient: jest.fn(),
+    phaseConfigFor: jest.fn((phase: string) => ({
+        provider: 'openai',
+        model: phase === 'analyst' ? 'gpt-5-mini-analyst' : 'gpt-5-mini',
+    })),
 }));
 
 // This test fakes the entire DB layer: scope resolution, which
@@ -176,7 +192,9 @@ describe('End-to-End Pipeline Reconciliation (Siri/Ciri)', () => {
             const prompt = args.messages.map((m: any) => m.content).join('\n');
             if (prompt.includes('npcs')) {
                 return {
-                    choices: [{ message: { content: JSON.stringify({ npcs: ['Siri'], locations: [], quests: [] }) } }],
+                    choices: [{ message: { content: JSON.stringify({
+                        npcs: ['Siri'], locations: [], quests: [], factions: [], artifacts: []
+                    }) } }],
                     usage: { total_tokens: 10, prompt_tokens: 5, completion_tokens: 5 }
                 };
             }
@@ -212,14 +230,14 @@ describe('End-to-End Pipeline Reconciliation (Siri/Ciri)', () => {
         mockAnalystCreate.mockImplementation(async (args) => {
             analystPrompt = args.messages[1].content;
             return {
-                choices: [{ message: { content: JSON.stringify({ log: ['Incontro con Siri'] }) } }],
+                choices: [{ message: { content: JSON.stringify({ ...emptyAnalystOutput(), log: ['Incontro con Siri'] }) } }],
                 usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 }
             };
         });
 
         // 5. Mock Writer (uses getSummaryClient)
         mockSummaryCreate.mockResolvedValue({
-            choices: [{ message: { content: JSON.stringify({ summary: 'Narrazione de prova', title: 'Titolo' }) } }],
+            choices: [{ message: { content: JSON.stringify({ narrative: 'Narrazione de prova', title: 'Titolo' }) } }],
             usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 }
         });
 

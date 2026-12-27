@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { useParams } from 'react-router-dom';
 import { apiFetch, ApiError } from '../api/client';
 import { useLocale, useT } from '../i18n';
@@ -67,6 +67,7 @@ export function ReportDialog({ open, onClose }: ReportDialogProps) {
     const [busy, setBusy] = useState(false);
     const [result, setResult] = useState<CreatedReport | null>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
+    const previewBoxRef = useRef<HTMLDivElement>(null);
     // Mirror of filePreview read inside the reset effect's cleanup. The effect
     // depends on [open] only, so its closure would otherwise capture a stale
     // preview URL and never revoke the real one between two reports.
@@ -99,6 +100,19 @@ export function ReportDialog({ open, onClose }: ReportDialogProps) {
             if (previewRef.current) URL.revokeObjectURL(previewRef.current);
         };
     }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    /*
+     * The screenshot arrives at the foot of a form that may be taller than the
+     * dialog, so the one thing somebody has just done lands out of sight and
+     * they are left looking for it. Bringing it into view is `nearest`: if it is
+     * already visible — which, on a tall window, it is — nothing moves.
+     */
+    useLayoutEffect(() => {
+        if (!filePreview) return;
+        // Optional call, as the carousel does with `scrollTo`: jsdom has no
+        // scrolling and a test must not fail over a view it does not have.
+        previewBoxRef.current?.scrollIntoView?.({ block: 'nearest' });
+    }, [filePreview]);
 
     function chooseFile(selected: File | null) {
         if (!selected) {
@@ -269,7 +283,7 @@ export function ReportDialog({ open, onClose }: ReportDialogProps) {
                         <p className="modal__subtitle">{t.report.subtitle}</p>
 
                         <div className="report-form__row">
-                            <label>
+                            <label className="form-field">
                                 <span>{t.report.type}</span>
                                 <select value={type} onChange={(e) => setType(e.target.value as ReportType)}>
                                     {TYPE_ORDER.map((value) => (
@@ -279,7 +293,7 @@ export function ReportDialog({ open, onClose }: ReportDialogProps) {
                                     ))}
                                 </select>
                             </label>
-                            <label>
+                            <label className="form-field">
                                 <span>{t.report.severity}</span>
                                 <select
                                     value={severity}
@@ -295,7 +309,7 @@ export function ReportDialog({ open, onClose }: ReportDialogProps) {
                             </label>
                         </div>
 
-                        <label>
+                        <label className="form-field">
                             <span>{t.report.description}</span>
                             <textarea
                                 value={description}
@@ -306,7 +320,7 @@ export function ReportDialog({ open, onClose }: ReportDialogProps) {
                         </label>
                         <span className="modal__subtitle">{t.report.descriptionHint}</span>
 
-                        <label>
+                        <label className="form-field">
                             <span>{t.report.steps}</span>
                             <textarea
                                 value={steps}
@@ -316,10 +330,10 @@ export function ReportDialog({ open, onClose }: ReportDialogProps) {
                         </label>
                         <span className="modal__subtitle">{t.report.stepsHint}</span>
 
-                        <div>
+                        <div className="form-field">
                             <span>{t.report.screenshot}</span>
                             {filePreview ? (
-                                <div className="report-screenshot-preview">
+                                <div className="report-screenshot-preview" ref={previewBoxRef}>
                                     <img src={filePreview} alt="" />
                                     <button
                                         type="button"
@@ -332,13 +346,13 @@ export function ReportDialog({ open, onClose }: ReportDialogProps) {
                             ) : captureSupported ? (
                                 <>
                                     <div
-                                        className="report-source-toggle"
+                                        className="pill-toggle"
                                         role="group"
                                         aria-label={t.report.screenshot}
                                     >
                                         <button
                                             type="button"
-                                            className="report-source-toggle__btn"
+                                            className="pill-toggle__btn"
                                             aria-pressed={sourceMode === 'upload'}
                                             onClick={() => setSourceMode('upload')}
                                         >
@@ -346,7 +360,7 @@ export function ReportDialog({ open, onClose }: ReportDialogProps) {
                                         </button>
                                         <button
                                             type="button"
-                                            className="report-source-toggle__btn"
+                                            className="pill-toggle__btn"
                                             aria-pressed={sourceMode === 'capture'}
                                             onClick={() => setSourceMode('capture')}
                                         >

@@ -1,9 +1,13 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import type { AiJobErrorKind, AiJobKind, AiJobStatus } from '../../../db/repositories/AiJobRepository';
+import {
+    AI_JOB_KINDS,
+    type AiJobErrorKind,
+    type AiJobKind,
+    type AiJobStatus,
+} from '../../../db/repositories/AiJobRepository';
 
-export const AI_JOB_KINDS = ['image', 'appearance', 'quest-audit', 'character-bio'] as const;
 export const AI_JOB_STATUSES = [
-    'queued', 'running', 'awaiting_review', 'succeeded', 'discarded', 'failed', 'expired',
+    'queued', 'running', 'awaiting_review', 'succeeded', 'discarded', 'cancelled', 'failed', 'expired',
 ] as const;
 
 /**
@@ -19,7 +23,7 @@ export class AiJobDto {
     @ApiProperty({ description: 'Resolved from the campaign: the notification has to link somewhere.' })
     guild_id!: string;
     @ApiProperty({ enum: AI_JOB_KINDS }) kind!: AiJobKind;
-    @ApiProperty({ enum: ['npc', 'location', 'character', 'artifact', 'campaign'] })
+    @ApiProperty({ enum: ['npc', 'location', 'character', 'artifact', 'monster', 'campaign'] })
     target_type!: string;
     @ApiProperty({ description: 'The public short id — what the URL carries.' })
     target_key!: string;
@@ -45,6 +49,13 @@ export class AiJobDto {
     @ApiProperty({ description: 'True once the provider answered: from here the money is gone.' })
     charged!: boolean;
     @ApiProperty({ nullable: true }) seen_at!: number | null;
+    @ApiProperty({ description: 'How many times the provider could not be reached for this job.' })
+    attempts!: number;
+    @ApiProperty({
+        nullable: true,
+        description: 'When it is due again, while it waits for a provider that was not there.',
+    })
+    next_attempt_at!: number | null;
     @ApiProperty() created_at!: number;
     @ApiProperty({ nullable: true }) finished_at!: number | null;
     @ApiProperty({ nullable: true, description: 'When an unaccepted result is thrown away.' })

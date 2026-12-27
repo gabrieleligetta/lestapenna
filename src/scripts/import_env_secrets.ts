@@ -46,7 +46,6 @@ function envSecrets(): EnvSecret[] {
         { secretKey: 'openai.apiKey', value: config.ai.openAi.apiKey, label: 'OpenAI' },
         { secretKey: 'gemini.apiKey', value: config.ai.gemini.apiKey, label: 'Gemini' },
         { secretKey: 'anthropic.apiKey', value: config.ai.anthropic.apiKey, label: 'Anthropic' },
-        { secretKey: 'ollamaCloud.apiKey', value: config.ai.ollamaCloud.apiKey, label: 'Ollama Cloud' },
         // The transcription PC token: that computer belongs to one specific
         // table, not to the instance. It only goes into explicitly named guilds.
         { secretKey: 'remoteWhisper.authToken', value: getEnv('REMOTE_WHISPER_AUTH_TOKEN'), label: 'PC di trascrizione (token)' },

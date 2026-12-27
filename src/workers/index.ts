@@ -4,9 +4,14 @@
 
 import { Worker, Job } from 'bullmq';
 import { updateRecordingStatus } from '../db';
-import { scribaProcessor, unloadTranscriptionModels } from './scriba';
+import { scribaProcessor } from './scriba';
 import { correctionProcessor } from './correction';
 import { sessionProcessingProcessor } from '../services/sessionProcessing';
+import {
+    dispatchDueArchiveUploads,
+    processArchiveUpload,
+    reconcileLocalArchiveUploads,
+} from '../services/archiveUploadOutbox';
 
 import { config } from '../config';
 import { logger } from '../utils/logger';
@@ -18,20 +23,27 @@ export * from './correction';
 export * from './utils';
 
 export function startWorker() {
-    const audioConcurrency = Math.max(
-        1,
-        Number.parseInt(process.env.AUDIO_WORKER_CONCURRENCY || '2', 10) || 2,
-    );
+    const audioConcurrency = config.sessionLifecycle.audioWorkerConcurrency;
     const audioWorker = new Worker('audio-processing', scribaProcessor, {
         connection: {
             host: config.redis.host,
             port: config.redis.port
         },
-        // SessionProcessing enqueues one file at a time per session, so this
-        // parallelism serves different guilds without flooding one remote PC.
+        // Each guild now runs its own remote PC (tenant_ai_settings, not a
+        // shared REMOTE_WHISPER_URL), so this pool no longer protects "one
+        // remote PC" from two guilds at once — sessionProcessing.ts already
+        // keeps the remote engine to one file in flight per session. What
+        // this bounds instead is total concurrent audio work on the shared
+        // VM itself, across every guild and both engines.
         concurrency: audioConcurrency,
-        lockDuration: 7200000, // 2 ore
-        lockRenewTime: 30000,  // Renew every 30s, comfortably inside the 2h window
+        // The lock is not "how long the job may take" — a live worker renews it
+        // every 30s for as long as it runs, so a two-hour transcription is safe
+        // under a ten-minute lock. What the number really sets is how long a
+        // *dead* worker's job stays unrecoverable: at two hours, an ungraceful
+        // restart parked the file until the lock expired, with nothing waiting
+        // for it able to say so.
+        lockDuration: 10 * 60 * 1000,
+        lockRenewTime: 30000,  // 20 missed renewals before the lock is given up
         maxStalledCount: 1,    // Allow one stall recovery before declaring failure
     });
 
@@ -50,12 +62,35 @@ export function startWorker() {
         },
         // Orchestrations may wait on different tables' remote transcription at
         // once. sessionProcessing.ts still serializes the CPU-heavy mix itself.
-        concurrency: Math.max(2, Number.parseInt(process.env.SESSION_ORCHESTRATION_CONCURRENCY || '10', 10) || 10),
-        // Sessions may sit behind remote transcription for many hours.
-        lockDuration: 26 * 60 * 60 * 1000,
+        concurrency: config.sessionLifecycle.orchestrationConcurrency,
+        // Waiting sessions park themselves in Redis's delayed set. The lock is
+        // only needed for one short orchestration step (or the initial mix), so
+        // a crashed worker can be recovered within minutes rather than 26h.
+        lockDuration: 10 * 60 * 1000,
         lockRenewTime: 30_000,
         maxStalledCount: 1,
     });
+
+    const archiveWorker = new Worker('archive-upload', processArchiveUpload, {
+        connection: { host: config.redis.host, port: config.redis.port },
+        concurrency: config.audioPipeline.uploadConcurrency,
+        lockDuration: 10 * 60 * 1000,
+        lockRenewTime: 30_000,
+        maxStalledCount: 2,
+    });
+    let archiveDispatchRunning = false;
+    const dispatchArchive = () => {
+        if (archiveDispatchRunning) return;
+        archiveDispatchRunning = true;
+        void dispatchDueArchiveUploads().catch(error => log.warn(`Archive dispatch failed: ${(error as Error).message}`))
+            .finally(() => { archiveDispatchRunning = false; });
+    };
+    const archiveDispatchTimer = setInterval(dispatchArchive, config.audioPipeline.uploadDispatchIntervalMs);
+    archiveDispatchTimer.unref();
+    void reconcileLocalArchiveUploads()
+        .then(result => log.info(`Archive reconciliation: ${result.present} already present, ${result.queued} queued`))
+        .catch(error => log.warn(`Archive reconciliation deferred: ${(error as Error).message}`))
+        .finally(dispatchArchive);
 
     const handleFailure = (workerName: string) => async (job: Job | undefined, err: Error) => {
         const attemptsMade = job?.attemptsMade || 0;
@@ -64,7 +99,7 @@ export function startWorker() {
         if (attemptsMade >= maxAttempts) {
             log.error(`[${workerName}] Job ${job?.id} MORTO dopo ${attemptsMade} tentativi`, err);
 
-            if (job?.data?.fileName) {
+            if (job?.data?.fileName && !job.data.transcriptRecovery) {
                 try {
                     updateRecordingStatus(job.data.fileName, 'ERROR', null, `Job Failed: ${err.message}`);
                     log.info(`[${workerName}] Stato DB aggiornato a ERROR per ${job.data.fileName}`);
@@ -80,8 +115,9 @@ export function startWorker() {
     audioWorker.on('failed', handleFailure('Scriba'));
     correctionWorker.on('failed', handleFailure('Correttore'));
     sessionWorker.on('failed', handleFailure('Sessione'));
+    archiveWorker.on('failed', handleFailure('Archivio'));
 
-    log.info(`Workers avviati: Session orchestration (10, mix seriale), Scriba (${audioConcurrency}), Correttore (2)`);
+    log.info(`Workers avviati: Session orchestration (${config.sessionLifecycle.orchestrationConcurrency}, mix seriale), Scriba (${audioConcurrency}), Correttore (2)`);
 
     // Graceful shutdown handler
     const shutdown = async () => {
@@ -91,7 +127,9 @@ export function startWorker() {
                 audioWorker.close(),
                 correctionWorker.close(),
                 sessionWorker.close(),
+                archiveWorker.close(),
             ]);
+            clearInterval(archiveDispatchTimer);
             log.info('Workers chiusi con successo.');
         } catch (err) {
             log.error('Errore durante shutdown worker', err as Error);
@@ -101,5 +139,5 @@ export function startWorker() {
     process.on('SIGTERM', shutdown);
     process.on('SIGINT', shutdown);
 
-    return { audioWorker, correctionWorker, sessionWorker, shutdown };
+    return { audioWorker, correctionWorker, sessionWorker, archiveWorker, shutdown };
 }

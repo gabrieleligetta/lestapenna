@@ -5,7 +5,7 @@ function signed(value: number): string {
 }
 
 /**
- * How far a single event moved the entity's alignment.
+ * How far a single event moved alignment and, for factions, reputation.
  *
  * The alignment is the average of the non-zero weights in the history: without
  * this badge the bar on the card cannot be traced back to anything visible. A
@@ -15,18 +15,22 @@ function signed(value: number): string {
 export function AlignmentDelta({
     moral,
     ethical,
+    reputation,
 }: {
     moral: number | null | undefined;
     ethical: number | null | undefined;
+    reputation?: number | null;
 }) {
     const t = useT();
     const moralValue = moral ?? 0;
     const ethicalValue = ethical ?? 0;
-    if (moralValue === 0 && ethicalValue === 0) return null;
+    const reputationValue = reputation ?? 0;
+    if (moralValue === 0 && ethicalValue === 0 && reputationValue === 0) return null;
 
     const axes = [
         { key: 'moral', short: t.events.moralShort, label: t.align.moral, value: moralValue },
         { key: 'ethical', short: t.events.ethicalShort, label: t.align.ethical, value: ethicalValue },
+        { key: 'reputation', short: t.reputation.label.slice(0, 1), label: t.reputation.label, value: reputationValue },
     ].filter((axis) => axis.value !== 0);
 
     return (

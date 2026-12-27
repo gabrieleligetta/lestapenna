@@ -3,35 +3,110 @@
  * Single finalize + shared batch loop (see entitySync.ts).
  */
 
-import { getAtlasEntryFull, clearAtlasDirtyFlag, getDirtyAtlasEntries, deleteAtlasRagSummary, getAtlasHistory, updateAtlasEntry } from '../../db';
+import { getAtlasEntry, clearAtlasDirtyFlag, getDirtyAtlasEntries, deleteEntityCards, getAtlasHistory, updateAtlasDescription } from '../../db';
+import type { AtlasEntryFull } from '../../db/types';
 import { ingestEntitySnapshot } from '../rag';
 import { generateBio } from '../bio';
-import { syncDirtyInBatches, formatHistoryEvents } from './entitySync';
+import { syncDirtyInBatches, formatHistoryEvents, manualBioOverride } from './entitySync';
+import { officialPlaceHeader } from '../rag/cardHeaders';
+import { createEntityRef } from '../../db/utils';
+import { logger } from '../../utils/logger';
+
+const log = logger('Sync/Atlas');
+
+/**
+ * Shortest description that earns a RAG card.
+ *
+ * Below it a place just discovered, with no events behind it, would be indexed as a line of
+ * nothing — so the floor exists to keep junk out. It is also a cliff, which is what
+ * `keepTheBetterDescription` is about.
+ */
+const CARD_FLOOR = 50;
+
+const substantial = (text: string | null | undefined): boolean => Boolean(text && text.length > CARD_FLOOR);
+
+/**
+ * A regeneration may improve a description. It may not cost the entry its card.
+ *
+ * Measured in production: asked to rewrite «Pestum | Caverna del Fiume Sotterraneo», the bio
+ * pass returned 37 characters where 203 stood — and because 37 is under the floor, the next
+ * few lines deleted the card, and the line after that lowered the dirty flag. The entry was
+ * left shorter, uncited and with nothing scheduled to try again, and every step of that
+ * reported success. The same cliff waits for any place whose records thin out.
+ *
+ * So a new description that cannot carry a card never replaces one that can. What is already
+ * written wins, and the card is rebuilt from it rather than deleted.
+ */
+function keepTheBetterDescription(place: AtlasEntryFull, fresh: string): string {
+    if (substantial(fresh)) return fresh;
+
+    const stored = getAtlasEntry(place.id)?.description ?? null;
+    if (!substantial(stored)) return fresh;
+
+    console.warn(`[Sync Atlas] ⚠️ ${place.macro_location} - ${place.micro_location}: rigenerazione di ${fresh.length} caratteri scartata, `
+        + `ne restano ${stored!.length} già scritti (sotto ${CARD_FLOOR} la scheda RAG sparirebbe).`);
+    return stored!;
+}
 
 /**
  * Updates the description, replaces the RAG card and clears the dirty flag.
  * A single place for both paths (single and batch).
- * NB: it only ingests when the description is substantial (>50 chars) — this
+ * NB: it only ingests when the description is substantial (> CARD_FLOOR chars) — this
  * avoids junk cards for locations just discovered with no events.
  */
-async function finalizeAtlasSync(campaignId: number, macro: string, micro: string, description: string): Promise<void> {
-    updateAtlasEntry(campaignId, macro, micro, description);
-
-    if (description && description.length > 50) {
-        const ragContent = `[[SCHEDA LUOGO UFFICIALE: ${macro} - ${micro}]]
-MACRO REGIONE: ${macro}
-LUOGO SPECIFICO: ${micro}
-DESCRIZIONE COMPLETA: ${description}
-CHIAVE: ${macro}|${micro}
-
-(Questa scheda ufficiale del luogo ha priorita su informazioni frammentarie precedenti)`;
-
-        await ingestEntitySnapshot(campaignId, 'ATLAS_UPDATE', ragContent, [], 'ATLAS');
-    } else {
-        deleteAtlasRagSummary(campaignId, macro, micro);
+/**
+ * The place's card, written from the description already stored.
+ *
+ * No model is asked anything here, which is what makes it usable on a rename: the words
+ * do not change when the name does, but the card carries the name in its own text and in
+ * its embedding, so it has to be written again or the Bard keeps answering about a place
+ * the atlas no longer has.
+ */
+export async function rebuildAtlasCard(campaignId: number, locationId: number): Promise<boolean> {
+    const place = getAtlasEntry(locationId);
+    if (!place) return false;
+    const { macro_location: macro, micro_location: micro } = place;
+    const description = place.description ?? '';
+    if (!substantial(description)) {
+        deleteEntityCards(campaignId, {
+            snapshotSessionId: 'ATLAS_UPDATE', entityRef: createEntityRef('loc', place.id), locationId: place.id,
+            headerNeedle: officialPlaceHeader(macro, micro),
+        });
+        return false;
     }
-    clearAtlasDirtyFlag(campaignId, macro, micro);
-    console.log(`[Sync Atlas] ✅ ${macro} - ${micro} sincronizzato.`);
+
+    const ragContent = `${officialPlaceHeader(macro, micro)}
+MACRO REGION: ${macro}
+SPECIFIC PLACE: ${micro}
+FULL DESCRIPTION: ${description}
+KEY: ${macro}|${micro}
+
+(This official place record takes priority over earlier fragmentary information)`;
+
+    // The atlas keys its card on macro|micro, which are the very fields a
+    // place gets renamed on; the row id does not move.
+    const written = await ingestEntitySnapshot(campaignId, 'ATLAS_UPDATE', ragContent, [],
+        undefined, createEntityRef('loc', place.id));
+    // Same reason as `rebuildNpcCard`: a card that is written is not still owed, and a
+    // flag left up turns an hourly sweep into an hourly charge. And, for the same reason as
+    // there, only when it was actually written.
+    if (written) clearAtlasDirtyFlag(place.id);
+    return written;
+}
+
+async function finalizeAtlasSync(campaignId: number, place: AtlasEntryFull, description: string): Promise<string> {
+    description = keepTheBetterDescription(place, description);
+    updateAtlasDescription(place.id, { description });
+    const written = await rebuildAtlasCard(campaignId, place.id);
+    // Three outcomes, and they are not the same. A card written lowered the flag inside. A
+    // description too thin to index leaves it up *there*, on purpose — the sweep re-reads it
+    // for free and will card it the day somebody writes something worth indexing — but here
+    // the regeneration has just had its say, so the entry is settled rather than waiting.
+    // The third is an embedding nobody could buy, and that one keeps the flag: it is the
+    // only record that this place is still owed a card.
+    if (!written && !substantial(description)) clearAtlasDirtyFlag(place.id);
+    console.log(`[Sync Atlas] ✅ ${place.macro_location} - ${place.micro_location} sincronizzato.`);
+    return description;
 }
 
 /**
@@ -40,31 +115,40 @@ CHIAVE: ${macro}|${micro}
  */
 export async function syncAtlasEntryIfNeeded(
     campaignId: number,
-    macro: string,
-    micro: string,
+    locationId: number,
     force: boolean = false
 ): Promise<string | null> {
-    const entry = getAtlasEntryFull(campaignId, macro, micro);
+    const entry = getAtlasEntry(locationId);
     if (!entry) return null;
+    const { macro_location: macro, micro_location: micro } = entry;
 
     const needsSync = (entry as any).rag_sync_needed === 1;
     if (!force && !needsSync) return entry?.description || null;
 
-    console.log(`[Sync Atlas] 🔄 Rigenerazione Bio per ${macro} - ${micro}...`);
+    const history = getAtlasHistory(entry.id);
 
-    const history = getAtlasHistory(campaignId, macro, micro);
+    // The DM's own words, read the one way this codebase reads them. An empty one still counts:
+    // blanking a description is an edit like any other, and the truthiness check that used to
+    // stand in for this is what made the batch pass and this one disagree.
+    const manualDesc = manualBioOverride(entry);
+    if (manualDesc !== null) {
+        log.info(`${macro} | ${micro}: the DM wrote this one, no model asked`, { campaignId });
+    } else {
+        log.info(`${macro} | ${micro}: regenerating the description`, { campaignId, events: history.length });
+    }
+    const newDesc = manualDesc !== null
+        ? manualDesc
+        : await generateBio('LOCATION', {
+            name: `${macro} - ${micro}`,
+            macro: macro,
+            micro: micro,
+            campaignId,
+            currentDesc: entry?.description || ""
+        }, history);
 
-    const newDesc = await generateBio('LOCATION', {
-        name: `${macro} - ${micro}`,
-        macro: macro,
-        micro: micro,
-        campaignId,
-        currentDesc: entry?.description || "",
-        manualDescription: (entry as any).manual_description || undefined
-    }, history);
-
-    await finalizeAtlasSync(campaignId, macro, micro, newDesc);
-    return newDesc;
+    // What was written, not what was asked for: the two differ whenever the regeneration was
+    // refused, and a caller that prints this line has to be told the truth about it.
+    return finalizeAtlasSync(campaignId, entry, newDesc);
 }
 
 /**
@@ -74,11 +158,13 @@ export async function syncAllDirtyAtlas(campaignId: number): Promise<number> {
     const dirtyEntries = getDirtyAtlasEntries(campaignId);
 
     if (dirtyEntries.length === 0) {
-        console.log('[Sync Atlas] Nessun luogo da sincronizzare.');
+        log.info(`Campaign ${campaignId}: no place is waiting.`);
         return 0;
     }
 
-    console.log(`[Sync Atlas] 📥 Inizio sync per ${dirtyEntries.length} luoghi...`);
+    log.info(`Campaign ${campaignId}: ${dirtyEntries.length} places to sync`, {
+        entities: dirtyEntries.map((e: any) => `${e.macro_location} | ${e.micro_location}`).join(', '),
+    });
 
     return syncDirtyInBatches(dirtyEntries, 'LOCATION',
         (entry: any) => ({
@@ -90,11 +176,12 @@ export async function syncAllDirtyAtlas(campaignId: number): Promise<number> {
                 micro: entry.micro_location,
                 campaignId,
                 currentDesc: entry.description || "",
-                manualDescription: (entry as any).manual_description || undefined
+                manualDescription: manualBioOverride(entry) ?? undefined,
             },
-            history: formatHistoryEvents(getAtlasHistory(campaignId, entry.macro_location, entry.micro_location) as any)
+            history: formatHistoryEvents(getAtlasHistory(entry.id) as any)
         }),
-        (entry: any, newDesc: string) =>
-            finalizeAtlasSync(campaignId, entry.macro_location, entry.micro_location, newDesc)
+        async (entry: any, newDesc: string) => {
+            await finalizeAtlasSync(campaignId, entry, newDesc);
+        }
     );
 }

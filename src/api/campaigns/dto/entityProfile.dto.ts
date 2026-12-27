@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty } from '@nestjs/swagger';
 import { TRAIT_CONFIDENCES, TRAIT_SOURCES, type TraitConfidence, type TraitSource } from '../../../db/types';
 import { AiExchangeRateDto, AiMoneyRangeDto } from './entities.dto';
 
@@ -77,25 +77,6 @@ export class EntityProfileEstimateDto {
     @ApiProperty({ type: AiMoneyRangeDto, nullable: true })
     estimated_cost_eur!: AiMoneyRangeDto | null;
     @ApiProperty({ type: AiExchangeRateDto }) exchange_rate!: AiExchangeRateDto;
-}
-
-export class EntityProfileAnalysisDto {
-    @ApiProperty({ type: EntityProfileDto }) profile!: EntityProfileDto;
-    @ApiProperty({
-        isArray: true,
-        type: String,
-        description: 'What was looked for and the records genuinely do not hold.',
-    })
-    not_recorded!: string[];
-    @ApiProperty({
-        isArray: true,
-        type: String,
-        description: 'Fields the analysis stepped around because a person owns them.',
-    })
-    kept_fields!: string[];
-    @ApiProperty({ nullable: true }) cost_usd!: number | null;
-    @ApiProperty({ nullable: true }) cost_eur!: number | null;
-    @ApiProperty() pricing_available!: boolean;
 }
 
 /**

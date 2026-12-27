@@ -6,118 +6,49 @@ import {
     VoiceConnectionStatus,
     AudioReceiveStream
 } from '@discordjs/voice';
-import { VoiceBasedChannel } from 'discord.js';
+import { GuildMember, VoiceBasedChannel } from 'discord.js';
 import * as fs from 'fs';
 import * as prism from 'prism-media';
 import * as path from 'path';
-import { Transform, TransformCallback } from 'stream';
-import { spawn, ChildProcess } from 'child_process';
-import { addRecording, updateRecordingStatus, getCampaignLocation, getActiveCampaign } from '../db';
-import { uploadToOracle } from './backup';
+import { Transform } from 'stream';
+import {
+    addRecording,
+    beginRecording,
+    getCampaignById,
+    getCampaignLocationById,
+    getSessionCampaignId,
+} from '../db';
+import { archiveRecordingKey } from './backup';
+import { enqueueArchiveUpload } from './archiveUploadOutbox';
+import { assertLocalSpoolCapacity, localSpoolCapacity } from './localSpool';
+import { resourcePolicy } from './resourcePolicy';
+import { OBJECT_STORAGE_RESOURCE, resourceProtection } from './resourceProtection';
 import { monitor } from '../monitor';
-import { clearRecording } from './recordingNotice';
+import { askForConsent, clearRecording } from './recordingNotice';
+import { onRecordingRefused, recordingAnswer } from './recordingConsent';
 import { getDiscordClient } from '../discordClient';
 import { appendSegmentDiagnostic } from './audioDiagnostics';
 import { config } from '../config';
 import { logger } from '../utils/logger';
 import { launchSessionProcessing } from './sessionProcessing';
+import { SilenceInjector } from './silenceInjector';
+import { captureMode, createFlacSink, createOggSink, segmentExtension, type SegmentSink } from './segmentSink';
+import { endSessionActivity, reportActivity } from './sessionActivity';
 
 const log = logger('Recorder');
 
-// ✅ SILENCE INJECTOR WITH CUMULATIVE ACCOUNTING (Zero-Alloc)
-// Keeps the file aligned with the wall clock by comparing the TOTAL bytes written with those
-// expected since the start of the stream. The old version measured the gaps per packet pair:
-// after a stall (network jitter, event loop blocked by in-session uploads) the first
-// chunk caused silence to be injected, but the backlogged chunks arriving right after in a burst
-// never reabsorbed that surplus. On short segments the drift went back to zero at the natural
-// rotation; on the long segments produced by forced rotation (always-open mic) it accumulated until
-// the track went out of sync in the mix. With cumulative accounting the surplus drives the
-// deficit negative and the subsequent real gaps consume it before injecting again:
-// the maximum drift stays bounded by the tolerance.
-class SilenceInjector extends Transform {
-    private startTime: number | null = null;
-    private lastChunkTime: number | null = null;
-    private bytesPushed: number = 0;
-    private silenceInjected: number = 0;
-    private injectionEvents: number = 0;
-    private readonly frameSize: number = 3840; // 20ms @ 48kHz stereo 16-bit
-    private readonly bytesPerMs: number = 192; // 48000 * 2 * 2 / 1000
-
-    // Minimum deficit before injecting: below this threshold it is jitter/a momentary stall,
-    // not real loss. Real losses accumulate in the deficit and cross the threshold anyway,
-    // so the steady-state desynchronization stays ≤ this value.
-    private static readonly TOLERANCE_BYTES =
-        (parseInt(process.env.RECORDING_SYNC_TOLERANCE_MS || '', 10) || 100) * 192;
-
-    // Buffer statico di ~1 secondo di silenzio (riutilizzabile)
-    // 192 bytes/ms * 1000ms = 192000 bytes
-    private static readonly ZERO_BUFFER = Buffer.alloc(192000);
-
-    _transform(chunk: Buffer, encoding: string, callback: TransformCallback): void {
-        const now = Date.now();
-
-        if (this.startTime === null) {
-            this.startTime = now;
-        } else {
-            const expectedBytes = (now - this.startTime) * this.bytesPerMs;
-            const deficitBytes = expectedBytes - this.bytesPushed;
-
-            if (deficitBytes > SilenceInjector.TOLERANCE_BYTES) {
-                const alignedMissingBytes = Math.floor(deficitBytes / this.frameSize) * this.frameSize;
-                this.silenceInjected += alignedMissingBytes;
-                this.injectionEvents++;
-                this.bytesPushed += alignedMissingBytes;
-
-                // Logica di invio a blocchi per evitare allocazioni
-                let remainingToSend = alignedMissingBytes;
-                const maxChunkSize = SilenceInjector.ZERO_BUFFER.length;
-
-                while (remainingToSend > 0) {
-                    const chunkSize = Math.min(remainingToSend, maxChunkSize);
-                    // Use subarray, which creates a reference (it does not copy memory)
-                    this.push(SilenceInjector.ZERO_BUFFER.subarray(0, chunkSize));
-                    remainingToSend -= chunkSize;
-                }
-            }
-        }
-
-        this.push(chunk);
-        this.bytesPushed += chunk.length;
-        this.lastChunkTime = now;
-        callback();
-    }
-
-    getSilenceInjectedMs(): number {
-        return Math.floor(this.silenceInjected / this.bytesPerMs);
-    }
-
-    // 🆕 Segment synchronization diagnostics: compares the wall-clock duration
-    // (first→last chunk) with the audio actually written. Positive `driftMs` = audio
-    // shorter than real time (uncompensated deficit, expected ≤ tolerance); negative =
-    // surplus from a burst. It is there to verify the always-open-mic fix in the field.
-    getDiagnostics(): { audioMs: number; wallMs: number; driftMs: number; injectedMs: number; injectionEvents: number; lastChunkTime: number | null } {
-        const audioMs = Math.floor(this.bytesPushed / this.bytesPerMs);
-        const wallMs = (this.startTime !== null && this.lastChunkTime !== null)
-            ? this.lastChunkTime - this.startTime : 0;
-        return {
-            audioMs,
-            wallMs,
-            driftMs: wallMs - audioMs,
-            injectedMs: this.getSilenceInjectedMs(),
-            injectionEvents: this.injectionEvents,
-            lastChunkTime: this.lastChunkTime
-        };
-    }
-}
-
 // Structure to track the stream's full state
 interface ActiveStream {
-    ffmpeg: ChildProcess;
-    decoder: prism.opus.Decoder;
+    /** Where the segment is being written — FLAC through ffmpeg, or Ogg directly. */
+    sink: SegmentSink;
+    /** Absent in opus mode, where nothing is decoded during the capture. */
+    decoder?: prism.opus.Decoder;
     silenceInjector: SilenceInjector;
     opusStream: AudioReceiveStream;
     currentPath: string;
     sessionId: string;
+    /** Resolves when the segment is closed and its row and upload are written. */
+    filed: Promise<void>;
 }
 
 // Updated map: UserId -> Stream data
@@ -125,6 +56,32 @@ const activeStreams = new Map<string, ActiveStream>();
 const connectionErrors = new Map<string, number>();
 const pausedGuilds = new Set<string>();
 const guildToSession = new Map<string, string>();
+const spoolWatchdogs = new Map<string, NodeJS.Timeout>();
+
+function stopSpoolWatchdog(guildId: string): void {
+    const timer = spoolWatchdogs.get(guildId);
+    if (timer) clearInterval(timer);
+    spoolWatchdogs.delete(guildId);
+}
+
+function startSpoolWatchdog(guildId: string): void {
+    stopSpoolWatchdog(guildId);
+    const timer = setInterval(() => {
+        if (localSpoolCapacity().safe) return;
+        stopSpoolWatchdog(guildId);
+        resourceProtection.openIncident(guildId, OBJECT_STORAGE_RESOURCE, 'LOCAL_SPOOL_LOW',
+            'The local spool reserve is exhausted. The segments already captured are kept.');
+        void disconnect(guildId, { processSession: true }).catch(error =>
+            log.error('Arresto per spazio locale insufficiente', { guildId }, error as Error));
+    }, resourcePolicy.checkIntervalMs);
+    timer.unref?.();
+    spoolWatchdogs.set(guildId, timer);
+}
+
+/** The session a guild is recording right now, for the code that has to report on it. */
+export function activeRecordingSession(guildId: string): string | undefined {
+    return guildToSession.get(guildId);
+}
 
 // 🆕 Per-session audio coverage: who we expect to hear (members present + whoever speaks)
 // vs who actually produced audio. At the end of the session we warn about members with 0 audio
@@ -147,9 +104,19 @@ function markCapturedSpeaker(guildId: string, userId: string) {
 // the connection. We track the last audio chunk per guild; if no audio arrives for a threshold
 // while the connection is Ready and members are present, we recreate the connection.
 const guildToChannel = new Map<string, VoiceBasedChannel>();
-const lastAudioAt = new Map<string, number>();             // guildId -> ts of the last PCM chunk
+const lastAudioAt = new Map<string, number>();             // guildId -> performance.now() of the last chunk: a gap is elapsed time, not a date
 const guildWatchdogs = new Map<string, NodeJS.Timeout>();  // guildId -> interval
 const restartingGuilds = new Set<string>();
+/**
+ * How many times the watchdog has recreated a guild's receiver in this session.
+ *
+ * Recreating is our only mitigation for #2992 and it usually works, so it keeps
+ * retrying. But a guild on its fourth restart is not being mitigated, it is
+ * failing — and until now that failure was visible only in the logs, while the
+ * table sat there recording nothing. Cleared with the session in `disconnect`.
+ */
+const receiverRestarts = new Map<string, number>();
+const MAX_SILENT_RESTARTS = 3;
 
 const WATCHDOG_ENABLED = process.env.RECEIVER_WATCHDOG_ENABLED !== 'false';
 const WATCHDOG_CHECK_MS = parseInt(process.env.RECEIVER_WATCHDOG_CHECK_MS || '30000', 10);
@@ -163,22 +130,15 @@ const WATCHDOG_STALL_MS = parseInt(process.env.RECEIVER_WATCHDOG_STALL_MS || '24
 // the natural close on silence fires well before this timeout, so it is a no-op.
 const MAX_SEGMENT_DURATION_MS = parseInt(process.env.RECORDING_MAX_SEGMENT_MS || '', 10) || 3 * 60 * 1000;
 
-// 🆕 RECORDING FILTER CHAIN: `loudnorm` on its own amplified the background noise of
-// always-open mics up to speech level (segments that were almost pure noise got
-// normalized to the target loudness), filling the mix with a constant hiss. Before
-// normalization now: highpass cuts the rumble below 80Hz, afftdn (FFT denoise with
-// adaptive noise tracking) lowers the stationary noise. Overridable via env when a
-// more/less aggressive chain is needed (e.g. adding `agate` for a full mute between sentences).
-const RECORDING_AUDIO_FILTER = process.env.RECORDING_AUDIO_FILTER
-    || 'highpass=f=80,afftdn=nf=-25:tn=1,loudnorm';
-
 function markAudioActivity(guildId: string) {
-    lastAudioAt.set(guildId, Date.now());
+    // Monotonic: the watchdog subtracts this to decide whether reception stalled,
+    // and an NTP step must not be able to look like four minutes of silence.
+    lastAudioAt.set(guildId, performance.now());
 }
 
 // 🆕 Rotation diagnostics: the last chunk of the segment closed by the rotation timer,
 // to measure the real hole up to the first chunk of the next segment.
-const pendingRotationCut = new Map<string, number>(); // streamKey -> epoch ms
+const pendingRotationCut = new Map<string, number>(); // streamKey -> performance.now(), NOT epoch: it is subtracted from another monotonic mark
 
 // ✅ NUOVO: Tracking file in elaborazione
 const pendingFileProcessing = new Map<string, Set<string>>(); // guildId -> Set<fileName>
@@ -187,8 +147,9 @@ const fileProcessingResolvers = new Map<string, (() => void)[]>(); // guildId ->
 // Per-guild stopping state to prevent race conditions between concurrent disconnects
 const stoppingGuilds = new Set<string>();
 
-// Reentrancy guard: prevents concurrent double disconnect() calls for the same guild
-const activeDisconnects = new Set<string>();
+// Reentrancy guard: concurrent callers await the same flush rather than treating
+// "already running" as "already finished".
+const activeDisconnects = new Map<string, Promise<boolean>>();
 
 export function pauseRecording(guildId: string) {
     pausedGuilds.add(guildId);
@@ -203,9 +164,9 @@ export function pauseRecording(guildId: string) {
         if (key.startsWith(`${guildId}-`)) {
             try { stream.opusStream.unpipe(); } catch (e) { }
             try { stream.opusStream.destroy(); } catch (e) { }
-            try { stream.decoder.destroy(); } catch (e) { }
+            try { stream.decoder?.destroy(); } catch (e) { }
             try { stream.silenceInjector.destroy(); } catch (e) { }
-            try { stream.ffmpeg.stdin?.end(); } catch (e) { }
+            try { stream.sink.end(); } catch (e) { }
             activeStreams.delete(key);
             pendingRotationCut.delete(key); // the gap is no longer measurable after a pause
             closedCount++;
@@ -219,6 +180,7 @@ export function pauseRecording(guildId: string) {
 }
 
 export function resumeRecording(guildId: string) {
+    assertLocalSpoolCapacity();
     pausedGuilds.delete(guildId);
     markAudioActivity(guildId); // reset the watchdog baseline: avoids a spurious restart after the pause
     log.info('Registrazione RIPRESA', { guildId });
@@ -229,6 +191,7 @@ export function isRecordingPaused(guildId: string): boolean {
 }
 
 export async function connectToChannel(channel: VoiceBasedChannel, sessionId: string) {
+    assertLocalSpoolCapacity();
     if (!channel.guild) return;
 
     const guildId = channel.guild.id;
@@ -246,6 +209,7 @@ export async function connectToChannel(channel: VoiceBasedChannel, sessionId: st
 
     attachReceiver(connection, channel, sessionId, guildId);
     startReceiverWatchdog(guildId);
+    startSpoolWatchdog(guildId);
 }
 
 function joinChannel(channel: VoiceBasedChannel, guildId: string): VoiceConnection {
@@ -256,6 +220,53 @@ function joinChannel(channel: VoiceBasedChannel, guildId: string): VoiceConnecti
         selfDeaf: false,
         selfMute: false
     });
+}
+
+/**
+ * Counts the DAVE key transitions Discord invalidates, and only counts them.
+ *
+ * DAVE is Discord's end-to-end voice encryption; it renegotiates a group key
+ * whenever somebody joins or leaves, and each renegotiation is a transition. When
+ * transitions keep getting invalidated the bot still receives valid packets and can
+ * no longer decrypt them, so every speaker sounds silent — and **nothing else here
+ * can tell**: the connection is Ready, packets arrive, the watchdog is fed, the
+ * silence injector has nothing to compensate, and the file is a healthy FLAC of the
+ * right length holding nothing. It is the one failure that survives every check we
+ * have.
+ *
+ * Reached through `state.networking.state.dave`, which is where the receiver itself
+ * gets it (`@discordjs/voice/dist/index.js:2123`) — undeclared in the public types,
+ * hence the cast and the optional chaining. If a future version moves it, this goes
+ * quiet rather than throwing, which for an observation-only counter is the right
+ * failure. Re-attached on every Ready because a resume rebuilds the networking
+ * state, and with it the session; the `Set` keeps a resumed connection from being
+ * counted twice.
+ */
+const daveWatched = new WeakSet<object>();
+
+function watchDaveTransitions(connection: VoiceConnection, sessionId: string, guildId: string): void {
+    const attach = () => {
+        try {
+            const dave = (connection.state as any)?.networking?.state?.dave;
+            if (!dave || typeof dave.on !== 'function' || daveWatched.has(dave)) return;
+            daveWatched.add(dave);
+
+            let invalidations = 0;
+            dave.on('invalidateTransition', () => {
+                invalidations++;
+                reportActivity(guildId, sessionId, 'dave_transition_invalidated', invalidations);
+                log.warn(
+                    `Transizione DAVE invalidata (${invalidations}) — se si ripete, l'audio arriva ma non è decifrabile`,
+                    { guildId, sessionId },
+                );
+            });
+        } catch (error) {
+            log.warn(`Impossibile osservare le transizioni DAVE: ${(error as Error).message}`, { guildId });
+        }
+    };
+
+    connection.on(VoiceConnectionStatus.Ready, attach);
+    attach();
 }
 
 /**
@@ -272,9 +283,10 @@ function attachReceiver(connection: VoiceConnection, channel: VoiceBasedChannel,
         const user = channel.client.users.cache.get(userId);
         if (user?.bot) return;
 
-        markExpectedSpeaker(guildId, userId);
         createListeningStream(connection.receiver, userId, sessionId, guildId);
     });
+
+    watchDaveTransitions(connection, sessionId, guildId);
 
     // 🆕 PROACTIVE SUBSCRIPTION on the connection's Ready.
     // `speaking.on('start')` fires ONLY on the silence→speech transition: a user who is
@@ -289,7 +301,6 @@ function attachReceiver(connection: VoiceConnection, channel: VoiceBasedChannel,
             const present = channel.members?.filter((m: any) => !m.user?.bot);
             let count = 0;
             for (const member of present?.values() ?? []) {
-                markExpectedSpeaker(guildId, member.id);
                 createListeningStream(connection.receiver, member.id, sessionId, guildId);
                 count++;
             }
@@ -329,10 +340,12 @@ function checkReceiverStall(guildId: string) {
     if (!connection || connection.state.status !== VoiceConnectionStatus.Ready) return;
 
     const channel = guildToChannel.get(guildId);
-    const humans = channel?.members?.filter((m: any) => !m.user?.bot).size ?? 0;
+    // Only who agreed to be heard: a table where nobody has yet is quiet, not stalled.
+    const humans = channel?.members
+        ?.filter((m: any) => !m.user?.bot && recordingAnswer(guildId, m.id) === 'accepted').size ?? 0;
     if (humans === 0) return; // nobody to hear: legitimate silence, not a stall
 
-    const gap = Date.now() - (lastAudioAt.get(guildId) ?? Date.now());
+    const gap = performance.now() - (lastAudioAt.get(guildId) ?? performance.now());
     if (gap >= WATCHDOG_STALL_MS) {
         console.warn(`[Recorder] 🩺 Watchdog: nessun audio da ${Math.round(gap / 1000)}s con ${humans} membri presenti — sospetto stallo ricezione (#2992). Ricreo la connessione...`);
         restartReceiver(guildId).catch(e => console.error('[Recorder] ❌ restartReceiver fallito:', e));
@@ -356,7 +369,7 @@ async function restartReceiver(guildId: string) {
         //    so the new subscription on Ready is not blocked by the activeStreams guard.
         for (const [key, stream] of Array.from(activeStreams)) {
             if (key.startsWith(`${guildId}-`)) {
-                try { stream.ffmpeg.stdin?.end(); } catch {}
+                try { stream.sink.end(); } catch {}
                 activeStreams.delete(key);
             }
         }
@@ -367,7 +380,12 @@ async function restartReceiver(guildId: string) {
         const connection = joinChannel(channel, guildId);
         attachReceiver(connection, channel, sessionId, guildId);
         markAudioActivity(guildId); // reset baseline per non ri-triggerare subito
-        console.log(`[Recorder] 🔄 Ricezione ricreata per Guild ${guildId} (watchdog #2992).`);
+        const restarts = (receiverRestarts.get(guildId) ?? 0) + 1;
+        receiverRestarts.set(guildId, restarts);
+        console.log(`[Recorder] 🔄 Ricezione ricreata per Guild ${guildId} (watchdog #2992, tentativo ${restarts}).`);
+        if (restarts >= MAX_SILENT_RESTARTS) {
+            reportActivity(guildId, sessionId, 'reconnect_failed');
+        }
     } finally {
         restartingGuilds.delete(guildId);
     }
@@ -388,10 +406,37 @@ export function resubscribeMemberOnRejoin(guildId: string, userId: string) {
     const connection = getVoiceConnection(guildId);
     if (!connection) return;
 
-    markExpectedSpeaker(guildId, userId);
     createListeningStream(connection.receiver, userId, sessionId, guildId);
     console.log(`[Recorder] 🔁 Ri-sottoscrizione su (re)join: utente ${userId} (Guild: ${guildId})`);
 }
+
+/** Somebody has just agreed: if they are in the channel being recorded, start with them. */
+export function hearNowIfPresent(guildId: string, member: GuildMember): void {
+    const channelId = guildToChannel.get(guildId)?.id;
+    if (channelId && member.voice?.channelId === channelId) resubscribeMemberOnRejoin(guildId, member.id);
+}
+
+/** Stops hearing one person. Resolves when the fragment being written is closed and on file. */
+async function stopListeningTo(guildId: string, userId: string): Promise<void> {
+    expectedSpeakers.get(guildId)?.delete(userId);
+    const streamKey = `${guildId}-${userId}`;
+    const stream = activeStreams.get(streamKey);
+    if (!stream) return;
+
+    log.info(`Utente ${userId}: consenso ritirato, smetto di registrarlo`, { guildId });
+    try { stream.opusStream.unpipe(); } catch { }
+    try { stream.opusStream.destroy(); } catch { }
+    try { stream.decoder?.destroy(); } catch { }
+    try { stream.silenceInjector.destroy(); } catch { }
+    try { stream.sink.end(); } catch { }
+    activeStreams.delete(streamKey);
+    pendingRotationCut.delete(streamKey);
+
+    const force = setTimeout(() => stream.sink.destroy(), 10_000);
+    try { await stream.filed; } finally { clearTimeout(force); }
+}
+
+onRecordingRefused(stopListeningTo);
 
 function createListeningStream(receiver: any, userId: string, sessionId: string, guildId: string) {
     const streamKey = `${guildId}-${userId}`;
@@ -400,6 +445,14 @@ function createListeningStream(receiver: any, userId: string, sessionId: string,
 
     if (activeStreams.has(streamKey)) return;
 
+    // The one gate every capture goes through — a first word, somebody already talking, a late
+    // arrival, a rejoin, the next segment of a rotation. No «yes», no subscription.
+    if (recordingAnswer(guildId, userId) !== 'accepted') {
+        void askForConsent(guildId, userId);
+        return;
+    }
+    markExpectedSpeaker(guildId, userId);
+
     const opusStream = receiver.subscribe(userId, {
         end: {
             behavior: EndBehaviorType.AfterSilence,
@@ -407,27 +460,61 @@ function createListeningStream(receiver: any, userId: string, sessionId: string,
         },
     });
 
-    const decoder = new prism.opus.Decoder({ rate: 48000, channels: 2, frameSize: 960 });
-    const silenceInjector = new SilenceInjector();
+    // In opus mode nothing is decoded during the capture: the packets go to disk as
+    // they arrived, and the decode moves to the worker along with everything else.
+    const isOpusCapture = captureMode() === 'opus';
+    const decoder = isOpusCapture
+        ? null
+        : new prism.opus.Decoder({ rate: 48000, channels: 2, frameSize: 960 });
+    const silenceInjector = new SilenceInjector(isOpusCapture ? 'opus' : 'pcm');
+
+    // `timestampCapture` sits after the decoder in pcm mode and directly on the
+    // packets in opus mode, so in opus mode it — and the heartbeat inside it —
+    // sees the audio a decode earlier. Both are the arrival of real audio, which
+    // is what both consumers of this moment mean.
+    const timestampCaptureOptions = isOpusCapture
+        ? { readableObjectMode: true, writableObjectMode: true }
+        : {};
 
     // Capture the timestamp of the FIRST PCM chunk
+    // Two clocks, on purpose, and mixing them up is a bug that hides for months.
+    //
+    // `firstChunkTimestamp` is an ABSOLUTE instant: it goes into `recordings.timestamp`
+    // and is the only thing the mixer has to line this segment up against another
+    // speaker's (`sessionMixer.ts`). It has to be the wall clock, because it is
+    // compared across processes and across restarts.
+    //
+    // `firstChunkAt` is the same moment on the MONOTONIC clock, and it exists because
+    // the rotation gap is an elapsed time between two events in this process. Measuring
+    // it with `Date.now()` would let an NTP step land inside the subtraction and report
+    // a hole that never happened — or hide one that did. See the note in
+    // `silenceInjector.ts`, which keeps the same separation for the same reason.
     let firstChunkTimestamp: number | null = null;
+    let firstChunkAt: number | null = null;
     let isFirstChunk = true;
     let rotationGapMs: number | null = null; // 🆕 buco misurato rispetto al segmento ruotato precedente
 
     const timestampCapture = new Transform({
+        ...timestampCaptureOptions,
         transform(chunk, enc, cb) {
             if (isFirstChunk) {
                 firstChunkTimestamp = Date.now();
+                firstChunkAt = performance.now();
                 isFirstChunk = false;
                 console.log(`[VoiceRec] 🎯 Primo chunk audio da ${userId} @ ${firstChunkTimestamp}`);
+
+                // Persist before accepting the rest of the stream. If the
+                // process dies before Ogg/FLAC closes, startup recovery still
+                // knows which session owns the partial file and never treats it
+                // as disposable orphan data.
+                beginRecording(sessionId, filename, filepath, userId, firstChunkTimestamp);
 
                 // 🆕 If this segment comes from a forced rotation, measure the real hole
                 // between the last chunk of the previous segment and this first chunk.
                 const cutTime = pendingRotationCut.get(streamKey);
                 if (cutTime !== undefined) {
                     pendingRotationCut.delete(streamKey);
-                    rotationGapMs = firstChunkTimestamp - cutTime;
+                    rotationGapMs = Math.round(firstChunkAt - cutTime);
                     console.log(`[VoiceRec] 🔁 ${filename}: gap di rotazione ${rotationGapMs}ms (fine segmento precedente → primo chunk nuovo)`);
                 }
             }
@@ -437,7 +524,10 @@ function createListeningStream(receiver: any, userId: string, sessionId: string,
     });
 
     const getNewFile = () => {
-        const filename = `${userId}-${Date.now()}.flac`;
+        // The extension is what every downstream reader keys on — the presign branch
+        // in scriba, the janitor's session dating, the deletion predicate in backup.
+        // It follows the capture mode rather than being written twice.
+        const filename = `${userId}-${Date.now()}.${segmentExtension()}`;
         const filepath = path.join(config.paths.recordingsDir, filename);
 
         // Make sure the recordings directory exists
@@ -452,21 +542,7 @@ function createListeningStream(receiver: any, userId: string, sessionId: string,
 
     const { filepath, filename } = getNewFile();
 
-    // Use spawn instead of prism.FFmpeg for more control
-    const ffmpeg = spawn('ffmpeg', [
-        '-f', 's16le',
-        '-ar', '48000',
-        '-ac', '2',
-        '-i', 'pipe:0',
-        '-filter:a', RECORDING_AUDIO_FILTER,
-        '-c:a', 'flac',
-        '-compression_level', '5',
-        '-ar', '48000',  // High Quality
-        '-ac', '1',      // Mono mixdown is safe here
-        '-f', 'flac',
-        filepath,
-        '-y'
-    ]);
+    const sink = isOpusCapture ? createOggSink(filepath) : createFlacSink(filepath);
 
     // PIPELINE ERROR HANDLING (crash prevention)
     const handleError = (err: Error, source: string) => {
@@ -478,32 +554,32 @@ function createListeningStream(receiver: any, userId: string, sessionId: string,
         // files. The key in the map must be removed only if it still points at this stream:
         // after a forced rotation it already belongs to the next segment.
         try { opusStream.destroy(); } catch { }
-        try { decoder.destroy(); } catch { }
-        try { ffmpeg.stdin?.end(); } catch { }
-        if (activeStreams.get(streamKey)?.ffmpeg === ffmpeg) {
+        try { decoder?.destroy(); } catch { }
+        try { sink.end(); } catch { }
+        if (activeStreams.get(streamKey)?.sink.id === sink.id) {
             activeStreams.delete(streamKey);
         }
         connectionErrors.set(streamKey, Date.now());
     };
 
-    decoder.on('error', (e) => handleError(e, 'Decoder'));
-    ffmpeg.on('error', (e) => handleError(e, 'FFmpeg'));
-    ffmpeg.stdin?.on('error', (e) => {
-        if ((e as NodeJS.ErrnoException).code === 'EPIPE') return; // FFmpeg already exited, ignore
-        handleError(e, 'FFmpeg stdin');
-    });
+    decoder?.on('error', (e) => handleError(e, 'Decoder'));
+    sink.onError((e) => handleError(e, sink.kind === 'ogg' ? 'OggWriter' : 'FFmpeg'));
     opusStream.on('error', (e: Error) => handleError(e, 'OpusStream'));
     timestampCapture.on('error', (e: Error) => handleError(e, 'TimestampCapture'));
     silenceInjector.on('error', (e: Error) => handleError(e, 'SilenceInjector'));
 
-    // NUOVA PIPELINE: Opus → Decoder → TimestampCapture → SilenceInjector → FFmpeg
-    opusStream
-        .pipe(decoder)
-        .pipe(timestampCapture)
-        .pipe(silenceInjector)
-        .pipe(ffmpeg.stdin!);
+    // pcm:  Opus → Decoder → TimestampCapture → SilenceInjector → ffmpeg(FLAC)
+    // opus: Opus → TimestampCapture → SilenceInjector → OggOpusWriter
+    //
+    // In opus mode the decoder is simply not in the chain — the packets travel to
+    // disk as they arrived. Everything else keeps its place, including the two
+    // stages that make the file honest about time.
+    const head = decoder ? opusStream.pipe(decoder) : opusStream;
+    head.pipe(timestampCapture).pipe(silenceInjector).pipe(sink.input);
 
-    activeStreams.set(streamKey, { ffmpeg, decoder, silenceInjector, opusStream, currentPath: filepath, sessionId });
+    let markFiled: () => void = () => undefined;
+    const filed = new Promise<void>(resolve => { markFiled = resolve; });
+    activeStreams.set(streamKey, { sink, decoder: decoder ?? undefined, silenceInjector, opusStream, currentPath: filepath, sessionId, filed });
     monitor.logActiveFfmpegEncoders(
         sessionId,
         Array.from(activeStreams.keys()).filter(key => key.startsWith(`${guildId}-`)).length,
@@ -512,16 +588,19 @@ function createListeningStream(receiver: any, userId: string, sessionId: string,
     log.info(`Registrazione iniziata per utente ${userId}: ${filename}`, { guildId, sessionId });
 
     // 🆕 Forced rotation when the stream never closes naturally (see
-    // MAX_SEGMENT_DURATION_MS above). Checking the identity of the ffmpeg instance
-    // makes the timer a no-op when the stream has already been closed/rotated normally.
+    // MAX_SEGMENT_DURATION_MS above). Checking the sink's identity makes the timer a
+    // no-op when the stream has already been closed/rotated normally — it used to
+    // compare the ffmpeg process, which one of the two capture modes does not have.
     let rotatedByTimer = false;
     const rotationTimer = setTimeout(() => {
         const current = activeStreams.get(streamKey);
-        if (!current || current.ffmpeg !== ffmpeg) return;
+        if (!current || current.sink.id !== sink.id) return;
         console.log(`[VoiceRec] ⏱️ ${filename}: nessuna pausa rilevata dopo ${MAX_SEGMENT_DURATION_MS / 1000}s — rotazione forzata del segmento (mic senza silenzio reale?).`);
         rotatedByTimer = true;
         // 🆕 Diagnostics: store the cut point so the gap on the next segment can be measured
-        pendingRotationCut.set(streamKey, silenceInjector.getDiagnostics().lastChunkTime ?? Date.now());
+        // Monotonic, like the mark the next segment will subtract it from: `lastChunkTime`
+        // comes from the injector's own `performance.now()` clock.
+        pendingRotationCut.set(streamKey, silenceInjector.getDiagnostics().lastChunkTime ?? performance.now());
         try { opusStream.unpipe(); } catch { }
         // 🆕 Reopen the next segment on the opus stream's 'close' instead of waiting for
         // ffmpeg's 'close' (FLAC flush + filters): the audio hole at each rotation drops
@@ -529,7 +608,7 @@ function createListeningStream(receiver: any, userId: string, sessionId: string,
         // synchronously: the receiver removes the subscription from its map inside a
         // 'close' listener registered before ours — before that point subscribe()
         // would return the stream that was just destroyed. We release the key now; the close
-        // handler of the old ffmpeg uses the identity check and does not touch the new stream.
+        // handler of the old sink uses the identity check and does not touch the new stream.
         activeStreams.delete(streamKey);
         opusStream.once('close', () => {
             if (!stoppingGuilds.has(guildId) && !pausedGuilds.has(guildId)) {
@@ -537,14 +616,14 @@ function createListeningStream(receiver: any, userId: string, sessionId: string,
             }
         });
         try { opusStream.destroy(); } catch { }
-        try { decoder.destroy(); } catch { }
+        try { decoder?.destroy(); } catch { }
         try { silenceInjector.destroy(); } catch { }
-        try { ffmpeg.stdin?.end(); } catch { }
+        try { sink.end(); } catch { }
     }, MAX_SEGMENT_DURATION_MS);
     rotationTimer.unref?.();
 
     // ✅ TRACKING: Registra file in elaborazione
-    ffmpeg.on('close', async (code) => {
+    sink.onClose(async (code) => {
         try {
             if (code === 0 && firstChunkTimestamp) {
                 // 🆕 Per-segment synchronization diagnostics: one log line + one persisted
@@ -587,7 +666,26 @@ function createListeningStream(receiver: any, userId: string, sessionId: string,
                     try { fs.unlinkSync(filepath); } catch { }
                 }
             } else {
-                log.warn(`FFmpeg exited with code ${code} for ${filename}`, { guildId });
+                /*
+                 * FFmpeg ended badly, and the audio is still on the disk.
+                 *
+                 * This branch used to be one `log.warn` and nothing else: no row in
+                 * `recordings`, nothing queued, no incident — the fragment simply never
+                 * existed for the rest of the system. Session 20 of a production campaign
+                 * lost 78 of its 822 fragments here, spread over all five players and the
+                 * whole evening, and the session still reached DONE and published, because
+                 * the orchestrator waits for the rows that exist.
+                 *
+                 * So it is registered like any other. A file cut short is not the same as a
+                 * file that was never recorded: whisper either reads it or the hallucination
+                 * filters mark it SKIPPED with a reason, and either way the table can see
+                 * that those minutes were heard.
+                 */
+                log.error(
+                    `FFmpeg exited with code ${code} for ${filename}: registering it anyway, the audio is on disk.`,
+                    { guildId },
+                );
+                await onFileClosed(userId, filepath, filename, firstChunkTimestamp, sessionId, guildId);
             }
         } catch (error) {
             log.error(`Errore in onFileClosed per ${filename}`, { guildId }, error as Error);
@@ -599,13 +697,15 @@ function createListeningStream(receiver: any, userId: string, sessionId: string,
             // stuck in activeStreams and the guard would prevent re-attaching them when they speak.
             // Identity check: after a forced rotation the key already belongs to the
             // next segment (reopened by the rotation timer) and must not be touched.
-            if (activeStreams.get(streamKey)?.ffmpeg === ffmpeg) {
+            if (activeStreams.get(streamKey)?.sink.id === sink.id) {
                 activeStreams.delete(streamKey);
             }
             monitor.logActiveFfmpegEncoders(
                 sessionId,
                 Array.from(activeStreams.keys()).filter(key => key.startsWith(`${guildId}-`)).length,
             );
+
+            markFiled();
 
             // 🆕 ALWAYS remove from pending, even on error
             const pending = pendingFileProcessing.get(guildId);
@@ -622,20 +722,18 @@ function createListeningStream(receiver: any, userId: string, sessionId: string,
     });
 
     opusStream.on('end', async () => {
-        // The pipeline will close ffmpeg.stdin automatically if the pipe is handled correctly,
-        // but to be safe we force stdin closed
-        if (ffmpeg.stdin && !ffmpeg.stdin.destroyed) {
-            ffmpeg.stdin.end();
-        }
+        // The pipe should carry the end through on its own; closing the sink here
+        // is the belt to that braces.
+        sink.end();
 
-        // 🆕 Safety net: if FFmpeg does not close within 30s after the end of the stream,
-        // force-kill it to avoid zombie processes that block the next disconnect
+        // 🆕 Safety net: if the sink does not finish within 30s after the end of the
+        // stream, tear it down — a zombie ffmpeg blocks the next disconnect, and an
+        // Ogg writer that never closes blocks it just as well.
         const STALE_TIMEOUT_MS = 30_000;
         setTimeout(() => {
-            if (ffmpeg.exitCode === null) {
-                log.warn(`FFmpeg stale per ${filename} — force kill dopo ${STALE_TIMEOUT_MS / 1000}s`, { guildId });
-                try { ffmpeg.stdin?.destroy(); } catch {}
-                try { ffmpeg.kill('SIGKILL'); } catch {}
+            if (!sink.finished) {
+                log.warn(`Segmento ${filename} non chiuso — forzo la chiusura dopo ${STALE_TIMEOUT_MS / 1000}s`, { guildId });
+                sink.destroy();
                 if (activeStreams.has(streamKey)) {
                     activeStreams.delete(streamKey);
                     monitor.logActiveFfmpegEncoders(
@@ -649,42 +747,84 @@ function createListeningStream(receiver: any, userId: string, sessionId: string,
 }
 
 async function onFileClosed(userId: string, filePath: string, fileName: string, timestamp: number, sessionId: string, guildId: string) {
-    // 0. FETCH THE CURRENT LOCATION AND YEAR
-    const loc = getCampaignLocation(guildId);
+    /**
+     * 0. WHERE AND WHEN THIS CHUNK WAS RECORDED — asked of the session's own
+     *    campaign, not of whichever one the guild happens to have active.
+     *
+     *    They are the same campaign in the ordinary case, and they stop being
+     *    the same the moment somebody runs `/selectcampaign` while the recording
+     *    is running: from there on every chunk was stamped with another
+     *    campaign's place and year, silently, in rows nobody re-reads.
+     */
+    const campaignId = getSessionCampaignId(sessionId);
+    const loc = campaignId ? getCampaignLocationById(campaignId) : null;
     const macro = loc?.macro || null;
     const micro = loc?.micro || null;
 
-    const campaign = getActiveCampaign(guildId);
+    const campaign = campaignId ? getCampaignById(campaignId) : undefined;
     const year = campaign?.current_year ?? null;
 
     // 1. SAVE TO DB (status: PENDING)
     addRecording(sessionId, fileName, filePath, userId, timestamp, macro, micro, year);
 
-    // 2. CLOUD BACKUP (the "Keeper" puts the raw audio somewhere safe)
-    // We await the upload to guarantee the file is safe before carrying on
+    // 2. DURABLE ARCHIVE HAND-OFF. SQLite is committed before Redis is asked,
+    // so a queue outage leaves owed work rather than an unmentioned local file.
     let fileSizeMB = 0;
     try {
         const stats = fs.statSync(filePath);
         fileSizeMB = stats.size / (1024 * 1024);
-    } catch (e) { }
+    } catch (e) {
+        // Zero is what the monitor then records for this fragment, which is
+        // indistinguishable from a file that really is empty — and a recording
+        // we cannot stat is a recording that may not be there at all.
+        log.warn(`Cannot stat ${fileName}, logging 0 MB for it: ${(e as Error).message}`, { guildId, sessionId });
+    }
 
     try {
-        const uploaded = await uploadToOracle(filePath, fileName, sessionId);
-        if (uploaded) {
-            updateRecordingStatus(fileName, 'SECURED');
-            monitor.logFileUpload(fileSizeMB, fileSizeMB, true, sessionId); // Assume 1:1 compression when the original size is unknown
-        } else {
-            monitor.logFileUpload(fileSizeMB, 0, false, sessionId);
-        }
+        await enqueueArchiveUpload({
+            guildId,
+            sessionId,
+            recordingFilename: fileName,
+            objectKey: archiveRecordingKey(fileName, sessionId, guildId),
+            localPath: filePath,
+        });
     } catch (err) {
-        log.error(`Fallimento upload per ${fileName}`, { guildId }, err as Error);
+        log.error(`Archive hand-off failed for ${fileName}`, { guildId }, err as Error);
         monitor.logFileUpload(fileSizeMB, 0, false, sessionId);
+        // A log line is not a way of telling anybody. On 2026-09-01 a table
+        // recorded a whole session the day before it connected a bucket: every
+        // fragment raised here, every one was written to the log, and the
+        // session came out looking finished with its audio on a disk that
+        // `scriba.ts` empties. The recording deliberately continues — stopping
+        // it would lose the evening, and the bytes are still here — but from
+        // now on the table is told, and the fragment can be archived later.
+        resourceProtection.openIncident(
+            guildId,
+            OBJECT_STORAGE_RESOURCE,
+            'ARCHIVE_HANDOFF_FAILED',
+            `Il frammento è sul disco del bot ma non è entrato nella coda durevole di archiviazione.`,
+        );
+    }
+    if (resourceProtection.blocks(guildId, OBJECT_STORAGE_RESOURCE)) {
+        const capacity = localSpoolCapacity();
+        if (!capacity.safe) {
+            resourceProtection.openIncident(
+                guildId,
+                OBJECT_STORAGE_RESOURCE,
+                'LOCAL_SPOOL_LOW',
+                `Spazio locale sotto la soglia di sicurezza (${capacity.freeBytes}/${capacity.minimumBytes} byte).`,
+            );
+            // The file already closed is retained. Stop accepting more audio
+            // before the safety reserve is consumed.
+            void disconnect(guildId, { processSession: true }).catch(error =>
+                log.error('Arresto registrazione per riserva disco fallito', { guildId }, error as Error));
+        }
     }
 
     // 3. DO NOT ENQUEUE TRANSCRIPTION NOW.
     // The files have to stay local and will be processed (mix + whisper) when the session closes.
 
-    log.info(`File ${fileName} salvato e backuppato. In attesa di elaborazione finale.`, { guildId, sessionId });
+    log.info(`File ${fileName} saved and handed to the archive queue.`, { guildId, sessionId });
 }
 
 export interface DisconnectOptions {
@@ -692,75 +832,80 @@ export interface DisconnectOptions {
     processSession?: boolean;
 }
 
-export async function disconnect(guildId: string, options: DisconnectOptions = {}): Promise<boolean> {
-    // Guard di rientranza: evita doppi disconnect() concorrenti
-    if (activeDisconnects.has(guildId)) {
-        log.warn('disconnect() già in corso, skip.', { guildId });
-        return false;
+export function disconnect(guildId: string, options: DisconnectOptions = {}): Promise<boolean> {
+    const running = activeDisconnects.get(guildId);
+    if (running) {
+        log.warn('disconnect() already running; awaiting the same flush.', { guildId });
+        return running;
     }
-    activeDisconnects.add(guildId);
+    const operation = performDisconnect(guildId, options).finally(() => {
+        if (activeDisconnects.get(guildId) === operation) activeDisconnects.delete(guildId);
+    });
+    activeDisconnects.set(guildId, operation);
+    return operation;
+}
+
+async function performDisconnect(guildId: string, options: DisconnectOptions): Promise<boolean> {
+    stopSpoolWatchdog(guildId);
 
     const connection = getVoiceConnection(guildId);
     if (!connection) {
-        activeDisconnects.delete(guildId);
         return false;
     }
 
     log.info('Disconnessione avviata. Chiusura streams...', { guildId });
     stoppingGuilds.add(guildId); // Per-guild block
+    try {
 
     // A. Collect all the close promises of the active streams
     const closePromises: Promise<void>[] = [];
-    const ffmpegProcs: ChildProcess[] = [];
+    const pendingSinks: SegmentSink[] = [];
 
     for (const [key, stream] of Array.from(activeStreams)) {
         if (key.startsWith(`${guildId}-`)) {
-            // 🆕 Destroy the upstream pipeline BEFORE closing ffmpeg
-            // This prevents opusStream/silenceInjector/decoder from carrying on writing to stdin
+            // 🆕 Destroy the upstream pipeline BEFORE closing the sink
+            // This prevents opusStream/silenceInjector/decoder from carrying on writing to it
             try { stream.opusStream.unpipe(); } catch {}
             try { stream.opusStream.destroy(); } catch {}
             try { stream.silenceInjector.destroy(); } catch {}
-            try { stream.decoder.destroy(); } catch {}
+            try { stream.decoder?.destroy(); } catch {}
 
-            // We create a Promise that resolves ONLY when ffmpeg really finishes
+            // We create a Promise that resolves ONLY when the file is really complete
             const p = new Promise<void>((resolve) => {
-                if (stream.ffmpeg.exitCode !== null) {
+                if (stream.sink.finished) {
                     resolve(); // Already closed
                 } else {
-                    stream.ffmpeg.on('close', (code) => {
-                        // 🆕 Explicit log: if ffmpeg closes with a non-zero code on
-                        // $termina, this user's last segment may be truncated/invalid
-                        // — useful to know right away instead of finding out only at mix time.
+                    stream.sink.onClose((code) => {
+                        // 🆕 Explicit log: a non-zero close on $termina means this user's
+                        // last segment may be truncated/invalid — useful to know right
+                        // away instead of finding out only at mix time.
                         if (code !== 0) {
-                            console.warn(`[Recorder] ⚠️ ffmpeg per ${key} chiuso con codice ${code} a fine sessione (possibile segmento troncato).`);
+                            console.warn(`[Recorder] ⚠️ segmento ${key} chiuso con codice ${code} a fine sessione (possibile troncamento).`);
                         }
                         resolve();
                     });
-                    stream.ffmpeg.on('error', () => resolve()); // Resolve on error too, so nothing blocks
-                    // Clean close (not destroy): it gives ffmpeg the chance to do its
-                    // final flush and finalize the FLAC container instead of producing a
-                    // truncated file on the last segment still in progress. The timeout below (60s)
-                    // stays as a backstop for the cases where ffmpeg does not close anyway.
-                    try { stream.ffmpeg.stdin?.end(); } catch {}
+                    stream.sink.onError(() => resolve()); // Resolve on error too, so nothing blocks
+                    // Clean close (not destroy): it gives the sink the chance to do its
+                    // final flush — ffmpeg finalising the FLAC container, or the Ogg
+                    // writer emitting its end-of-stream page — instead of producing a
+                    // truncated last segment. The timeout below (60s) stays as a backstop.
+                    try { stream.sink.end(); } catch {}
                 }
             });
             closePromises.push(p);
-            ffmpegProcs.push(stream.ffmpeg);
+            pendingSinks.push(stream.sink);
             activeStreams.delete(key);
         }
     }
 
-    // B. Wait for ALL the ffmpeg processes to finish (max 60s, then SIGKILL)
+    // B. Wait for ALL the segments to finish (max 60s, then force)
     if (closePromises.length > 0) {
         log.info(`Attesa chiusura di ${closePromises.length} stream audio...`, { guildId });
-        const FFMPEG_TIMEOUT_MS = 60_000;
+        const FFMPEG_TIMEOUT_MS = config.sessionLifecycle.segmentCloseTimeoutMs;
         const timeout = setTimeout(() => {
-            log.warn(`Timeout chiusura ffmpeg dopo ${FFMPEG_TIMEOUT_MS / 1000}s — force kill`, { guildId });
-            for (const proc of ffmpegProcs) {
-                if (proc.exitCode === null) {
-                    try { proc.stdin?.destroy(); } catch {} // Previeni EPIPE
-                    try { proc.kill('SIGKILL'); } catch {}
-                }
+            log.warn(`Timeout chiusura segmenti dopo ${FFMPEG_TIMEOUT_MS / 1000}s — forzo`, { guildId });
+            for (const sink of pendingSinks) {
+                if (!sink.finished) sink.destroy();
             }
         }, FFMPEG_TIMEOUT_MS);
         try {
@@ -775,7 +920,7 @@ export async function disconnect(guildId: string, options: DisconnectOptions = {
     if (pendingFiles && pendingFiles.size > 0) {
         log.info(`Attesa elaborazione finale di ${pendingFiles.size} file...`, { guildId });
 
-        const BACKUP_TIMEOUT_MS = 300_000; // 5 minuti
+        const BACKUP_TIMEOUT_MS = config.sessionLifecycle.fileFinalizeTimeoutMs;
         await Promise.race([
             new Promise<void>((resolve) => {
                 if (!fileProcessingResolvers.has(guildId)) {
@@ -793,8 +938,14 @@ export async function disconnect(guildId: string, options: DisconnectOptions = {
     }
 
     const sessionId = guildToSession.get(guildId);
-    if (sessionId) monitor.logRecordingEnded(sessionId);
+    if (sessionId) {
+        monitor.logRecordingEnded(sessionId);
+        // Lets the next session speak again about the same problems, and keeps the
+        // dedupe set from being one more map that only ever grows.
+        endSessionActivity(sessionId);
+    }
     guildToSession.delete(guildId);
+    receiverRestarts.delete(guildId);
     pendingFileProcessing.delete(guildId);
     fileProcessingResolvers.delete(guildId);
 
@@ -838,9 +989,6 @@ export async function disconnect(guildId: string, options: DisconnectOptions = {
     } catch (e) {
         log.warn('VoiceConnection already destroyed.', { guildId });
     }
-    stoppingGuilds.delete(guildId);
-    activeDisconnects.delete(guildId); // Release the guard: the voice connection is down
-
     // The `[REC]` indicator is removed HERE and not in the $stop command: sessions
     // also end on their own — auto-leave from an empty channel, the technical
     // duration cap — and a bot that stays marked «recording» when it is no longer
@@ -858,4 +1006,12 @@ export async function disconnect(guildId: string, options: DisconnectOptions = {
     }
 
     return true;
+    } finally {
+        // A failure during final file handling must not leave this guild unable
+        // to emit audio forever. Also make the voice leave best-effort here:
+        // the normal path already destroyed it, and discord.js tolerates the
+        // guarded second attempt.
+        stoppingGuilds.delete(guildId);
+        try { connection.destroy(); } catch {}
+    }
 }

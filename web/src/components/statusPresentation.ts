@@ -50,6 +50,12 @@ function fallbackLabel(status: string): string {
         .replace(/^\p{L}/u, (letter) => letter.toLocaleUpperCase());
 }
 
+/** Turns backend workflow constants into reader-facing words when no domain
+ * translation exists yet (for example JOB_STATE_RUNNING → Running). */
+export function technicalStateLabel(status: string): string {
+    return fallbackLabel(status.replace(/^JOB_STATE_/, ''));
+}
+
 export function statusLabel(t: Messages, status: string): string {
     const key = normalizeStatus(status);
     return key ? t.statuses[key] : fallbackLabel(status);

@@ -1,4 +1,10 @@
 {
+  "embedding": {
+    "recommendedLocalModel": "qwen3-embedding:0.6b",
+    "batchSize": { "ollama": 32, "openai": 64, "gemini": 32 },
+    "chunkCharacters": 1500,
+    "chunkOverlapCharacters": 300
+  },
   "phases": {
     "transcription":   { "provider": "gemini", "model": "gemini-3-flash-preview" },
     "metadata":        { "provider": "gemini", "model": "gemini-3-flash-preview" },
@@ -8,7 +14,6 @@
     "chat":            { "provider": "gemini", "model": "gemini-3-flash-preview" },
     "narrativeFilter": { "provider": "gemini", "model": "gemini-3-flash-preview" },
     "reconcile":       { "provider": "gemini", "model": "gemini-3-flash-preview" },
-    "embedding":       { "provider": "ollama", "model": "nomic-embed-text" },
     "image":           { "provider": "gemini", "model": "gemini-3-pro-image" }
   },
   "fallback": { "provider": "gemini", "model": "gemini-3-flash-preview" },
@@ -22,6 +27,10 @@
   "features": {
     "enableAiCorrection": true,
     "enableAgenticSummary": true,
+    "toolCalling": "json",
+    "explicitCache": true,
+    "geminiTransport": "interactions",
+    "serviceTier": "standard",
     "narrativeBatchSize": 30,
     "narrativeOverlap": 20
   }

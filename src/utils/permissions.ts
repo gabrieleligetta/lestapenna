@@ -1,9 +1,24 @@
 /**
- * Permission utilities for multi-server support
+ * Who may govern a server, which is now two people and not four.
+ *
+ * There used to be a third mechanism between the Discord permission and the
+ * instance developer: `admin_user_id`, a single appointed user per guild, set
+ * with `/setadmin`. It is gone. By the time every heavy operation had moved to
+ * the web — which never read that key, and gates on the Discord permission like
+ * everything else — it granted exactly one thing in the world: letting one
+ * person without «Manage Server» run `/recover` in chat. A whole parallel
+ * notion of «admin», with its own single slot, for that. Worse, the site's
+ * «Admin» badge means the Discord permission, so the same word named two
+ * different powers.
+ *
+ * What is left is what was always true: whoever administers the Discord server
+ * administers the bot there, and the maintainer of the instance can step in
+ * anywhere. Everything about a single table is a campaign role — MASTER or
+ * PLAYER, in `campaign_members` — which is the only per-table permission that
+ * both interfaces actually read.
  */
 
 import { GuildMember, PermissionFlagsBits } from 'discord.js';
-import { getGuildConfig } from '../db';
 import { config } from '../config';
 
 /**
@@ -20,60 +35,24 @@ function developerId(): string | undefined {
 }
 
 /** True only when the developer is configured and is this very user. */
-function isInstanceDeveloper(userId: string): boolean {
+export function isInstanceDeveloper(userId: string): boolean {
     const developer = developerId();
     return developer !== undefined && userId === developer;
 }
 
 /**
- * Check if a user is admin for a specific guild
- * Falls back to global developer ID if no guild admin is set
- */
-export function isGuildAdmin(userId: string, guildId: string): boolean {
-    const guildAdmin = getGuildConfig(guildId, 'admin_user_id');
-
-    // Guild-specific admin
-    if (guildAdmin && userId === guildAdmin) {
-        return true;
-    }
-
-    // Global developer (always admin everywhere)
-    if (isInstanceDeveloper(userId)) {
-        return true;
-    }
-
-    // No guild admin set - only global developer is admin
-    return false;
-}
-
-/**
- * Get the admin user ID for a guild.
+ * Who governs this server: whoever manages it on Discord, and the maintainer.
  *
- * Empty when the guild has no administrator and the instance has no developer:
- * that is true information, not a case to be filled in.
- */
-export function getGuildAdminId(guildId: string): string {
-    return getGuildConfig(guildId, 'admin_user_id') || developerId() || '';
-}
-
-/**
- * Who may run the heavy operations: wipe, full regenerations, resyncs,
- * deleting a campaign.
- *
- * Unifies the two mechanisms that coexisted in the codebase: the configured
- * admin (the guild's `admin_user_id`, plus the global developer — the
- * maintainer, who stays an administrator everywhere) and the Discord
- * permission. They used to be alternatives: some commands looked only at
- * `isGuildAdmin`, `$language` only at ManageGuild, and most looked at nothing.
- * A server owner without a configured `admin_user_id` was locked out of their
- * own maintenance commands.
+ * The maintainer stays because they answer for the instance everywhere on it.
+ * Everyone else is judged by the permission Discord already knows about, so
+ * there is one place to grant it and it is the place people look.
  */
 export function isGuildOperator(
     userId: string,
-    guildId: string,
+    _guildId: string,
     member?: GuildMember | null,
 ): boolean {
-    if (isGuildAdmin(userId, guildId)) return true;
+    if (isInstanceDeveloper(userId)) return true;
     // `permissions` is always present on a real GuildMember, but the message
     // can arrive with an unresolved member (and tests mock it partially): when
     // in doubt deny, do not blow up.

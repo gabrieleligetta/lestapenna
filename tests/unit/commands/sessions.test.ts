@@ -1,5 +1,4 @@
 import { cronacaCommand } from '../../../src/commands/characters/../sessions/cronaca';
-import { listCommand } from '../../../src/commands/sessions/list';
 import { CommandContext } from '../../../src/commands/types';
 
 // Mock sessionState providing a guildSessions Map backed by async functions
@@ -12,8 +11,6 @@ jest.mock('../../../src/state/sessionState', () => {
         setActiveSession: jest.fn().mockImplementation((id: string, s: string) => { map.set(id, s); return Promise.resolve(); }),
         deleteActiveSession: jest.fn().mockImplementation((id: string) => { map.delete(id); return Promise.resolve(); }),
         autoLeaveTimers: new Map(),
-        incrementRecordingCount: jest.fn().mockResolvedValue(undefined),
-        decrementRecordingCount: jest.fn().mockResolvedValue(undefined),
         resetRecordingState: jest.fn().mockResolvedValue(undefined),
     };
 });
@@ -71,6 +68,7 @@ describe('Session Dashboard (Unified $session)', () => {
 
         mockContext = {
             locale: 'it' as const,
+            commandName: 'session',
             message: {
                 reply: replyMock,
                 author: { id: 'user-123' },
@@ -107,24 +105,14 @@ describe('Session Dashboard (Unified $session)', () => {
         }));
     });
 
-    it('should show session list and support detailed view with download buttons', async () => {
-        const listMockReply = {
-            createMessageComponentCollector: jest.fn().mockReturnValue({
-                on: jest.fn(),
-                stop: jest.fn()
-            }),
-            edit: jest.fn()
-        };
-        const listReplyMock = jest.fn().mockResolvedValue(listMockReply);
-        const listCtx = { ...mockContext, message: { ...mockContext.message, reply: listReplyMock } as any };
+    // The archive lives inside the SPA, which Caddy serves under `/app`. Built
+    // off the site root instead, the button handed the reader the landing
+    // page's 404 — which is what it did in production.
+    it('points the history button inside the app, not at the site root', async () => {
+        await cronacaCommand.execute(mockContext);
 
-        await listCommand.execute(listCtx);
-
-        // Verify initial list is shown
-        expect(listReplyMock).toHaveBeenCalledWith(expect.objectContaining({
-            embeds: [expect.objectContaining({
-                data: expect.objectContaining({ title: expect.stringContaining('Cronache') })
-            })]
-        }));
+        const row = replyMock.mock.calls[0][0].components[0];
+        const link = row.components.find((c: any) => c.data.url);
+        expect(link.data.url).toContain('/app/guilds/guild-456/campaigns/1/sessions');
     });
 });

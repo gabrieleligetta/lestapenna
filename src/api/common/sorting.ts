@@ -19,9 +19,12 @@ export function parseSort(
     query: { sort?: string; dir?: string },
     allowed: Record<string, string>,
     fallbackKey: string,
+    fallbackDirection: 'asc' | 'desc' = 'asc',
 ): SortSpec {
     const key = query.sort && query.sort in allowed ? query.sort : fallbackKey;
-    const direction = query.dir === 'desc' ? 'desc' : 'asc';
+    const direction = query.dir === 'asc' || query.dir === 'desc'
+        ? query.dir
+        : key === fallbackKey ? fallbackDirection : 'asc';
     const column = allowed[key] ?? allowed[fallbackKey];
     return { key, direction, orderBy: `${column} ${direction === 'desc' ? 'DESC' : 'ASC'}` };
 }
@@ -36,11 +39,6 @@ export function parseSearch(query: { q?: string }): string | null {
     const term = query.q?.trim();
     if (!term) return null;
     return term.slice(0, 100);
-}
-
-/** The LIKE pattern for a search term. Escapes the wildcards so a literal % is a literal %. */
-export function likePattern(term: string): string {
-    return `%${term.replace(/[%_]/g, (char) => `\\${char}`)}%`;
 }
 
 /** In-memory equivalent, for the small lists that are not worth SQL (characters, factions). */

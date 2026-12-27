@@ -25,6 +25,8 @@ export const myDataCommand: Command = {
     category: 'meta',
     descriptionKey: 'help.cmd.mydata',
     aliases: ['imieidati', 'misdatos', 'mesdonnees', 'meinedaten', 'meusdados'],
+    // Collects the whole footprint before it can say anything.
+    deferReply: true,
     requiresCampaign: false,
 
     async execute(ctx: CommandContext): Promise<void> {

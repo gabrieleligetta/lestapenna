@@ -150,12 +150,18 @@ restore_litestream_prod() {
     backup_and_clean_volume
 
     log "Running Litestream point-in-time restore..."
+    # Into a new file and then over the old one: restore refuses a path that
+    # exists, and the safety backup above leaves the old database in place.
+    # The check is not optional: a writer killed mid-commit can leave a replica
+    # that restores with no error and a broken file (litestream#1580). If it
+    # fails, use `snapshot`, which does not go through the WAL.
     docker run --rm \
-        -e OCI_ENDPOINT -e OCI_REGION -e OCI_ACCESS_KEY_ID -e OCI_SECRET_ACCESS_KEY \
+        -e OCI_ENDPOINT -e OCI_REGION -e OCI_ACCESS_KEY_ID -e OCI_SECRET_ACCESS_KEY -e OCI_DB_BACKUP_BUCKET \
         -v "$PROD_DB_VOLUME":/app/data \
-        --entrypoint litestream \
+        --entrypoint sh \
         "$image" \
-        restore -config /etc/litestream.yml -if-replica-exists "/app/data/$DB_FILENAME"
+        -c "litestream restore -config /etc/litestream.yml -integrity-check full -o /app/data/$DB_FILENAME.restored /app/data/$DB_FILENAME \
+            && mv /app/data/$DB_FILENAME.restored /app/data/$DB_FILENAME"
 
     log "Litestream restore completed."
     log "Restart the stack: docker compose -f docker-compose.prod.yml up -d"
@@ -213,7 +219,8 @@ restore_litestream_legacy() {
     fi
 
     mkdir -p "$LEGACY_DIR"
-    litestream restore -config litestream.yml "$db_file"
+    rm -f "$db_file" "${db_file}-wal" "${db_file}-shm"
+    litestream restore -config litestream.yml -integrity-check full -o "$db_file" /app/data/$DB_FILENAME
 
     log "Litestream restore completed."
     log "Restart the bot to use the restored database."

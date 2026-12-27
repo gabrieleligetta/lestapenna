@@ -1,4 +1,5 @@
-import axios from 'axios';
+import { localNodeAxios as localNode } from '../../bard/ai/localTransport';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { udpWakeMethod } from './udp';
 import { iliadboxWakeMethod } from './iliadbox';
 import type { WakeConfig, WakeMethod } from './types';
@@ -23,9 +24,23 @@ export const WAKE_METHODS: Record<string, WakeMethod> = Object.fromEntries(
     METHODS.map(method => [method.id, method]),
 );
 
-/** The list for the UI: id, label and the fields to fill in. */
+/**
+ * The list for the UI: id, label and the fields to fill in.
+ *
+ * Opt-in methods are left out. They stay registered, so `wakeMethod` resolves
+ * them and a table configured for one keeps being woken exactly as before —
+ * what changes is only that nobody is *offered* a method whose price is their
+ * router's administrator password. Read from the environment on every call
+ * rather than at import, so a test can turn one on without reloading the module.
+ */
 export function listWakeMethods(): WakeMethod[] {
-    return METHODS;
+    const optedIn = new Set(
+        (process.env.WAKE_METHODS_OPT_IN ?? '')
+            .split(',')
+            .map(entry => entry.trim())
+            .filter(Boolean),
+    );
+    return METHODS.filter(method => method.optIn !== true || optedIn.has(method.id));
 }
 
 export function wakeMethod(id: string | null | undefined): WakeMethod | null {
@@ -46,10 +61,6 @@ export type WakeResult =
     | { success: true; elapsedMs: number }
     | { success: false; reason: string };
 
-function sleep(ms: number): Promise<void> {
-    return new Promise(resolve => setTimeout(resolve, ms));
-}
-
 async function waitForHealth(
     healthUrl: string,
     bootTimeoutMs: number,
@@ -62,7 +73,7 @@ async function waitForHealth(
     while (Date.now() < deadline) {
         attempt++;
         try {
-            await axios.get(healthUrl, { timeout: 5000, headers });
+            await localNode.get(healthUrl, { timeout: 5000, headers });
             console.log(`[WoL] ✅ Server online dopo ${attempt} tentativo/i.`);
             return true;
         } catch {

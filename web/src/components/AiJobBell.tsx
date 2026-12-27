@@ -5,9 +5,12 @@ import type { AiJob } from '../api/types';
 import { useLocale, useT } from '../i18n';
 import { formatAiMoney } from './aiCostFormatting';
 import { targetPath } from './AiJobDock';
+import { ConfirmModal } from './ConfirmModal';
 import { Empty } from './StateViews';
+import { FormFeedback } from './FormFeedback';
 import { Icon } from './icons';
 import { Modal } from './Modal';
+import { jobErrorMessage } from '../aiJobError';
 
 /**
  * What the AI did for you while you were not looking.
@@ -25,8 +28,15 @@ import { Modal } from './Modal';
 export function AiJobBell() {
     const t = useT();
     const { locale } = useLocale();
-    const { data, markSeen } = useMyAiJobs();
+    const { data, markSeen, retry } = useMyAiJobs();
+    // One modal for the whole list, holding the row it was opened from: a
+    // confirmation per row would be one mounted dialog per job in the bell.
+    const [pending, setPending] = useState<AiJob | null>(null);
+    const [retrying, setRetrying] = useState(false);
     const [open, setOpen] = useState(false);
+    // A retry that fails used to close the dialog and leave the row failed, which
+    // reads as the button having worked and the job having failed again.
+    const [retryFailed, setRetryFailed] = useState(false);
 
     const unseen = data?.unseen_count ?? 0;
     const items = data?.items ?? [];
@@ -50,6 +60,7 @@ export function AiJobBell() {
             </button>
 
             <Modal open={open} onClose={() => setOpen(false)} title={t.aiJobs.bellLabel}>
+                <FormFeedback error={retryFailed ? t.aiJobs.actionFailed : null} />
                 {items.length === 0 ? (
                     <Empty message={t.aiJobs.empty} />
                 ) : (
@@ -61,7 +72,7 @@ export function AiJobBell() {
                                     {job.target_label && <span> · {job.target_label}</span>}
                                 </Link>
                                 <small>
-                                    {statusLabel(job, t)}
+                                    {jobStatusLabel(job, t)}
                                     {' · '}
                                     {new Date(job.created_at).toLocaleString(locale)}
                                     {job.charged && (
@@ -77,23 +88,75 @@ export function AiJobBell() {
                                         </>
                                     )}
                                 </small>
+                                {/*
+                                  * The bell, not just the corner card, because this
+                                  * is where a job from before dinner still exists:
+                                  * the card fades after ten minutes, and the row
+                                  * that most needs running again is an old one.
+                                  */}
+                                {job.status === 'failed' && (
+                                    <button
+                                        type="button"
+                                        className="icon-button"
+                                        onClick={() => setPending(job)}
+                                        aria-label={t.aiJobs.retry}
+                                        title={t.aiJobs.retry}
+                                    >
+                                        <Icon name="retry" />
+                                    </button>
+                                )}
                             </li>
                         ))}
                     </ul>
                 )}
             </Modal>
+
+            <ConfirmModal
+                open={pending !== null}
+                title={t.aiJobs.retry}
+                // What it already cost is the fact that decides this, so it is
+                // the question itself and not a footnote: the row most worth
+                // running again is the one a restart killed with the money gone.
+                question={
+                    pending?.charged && (pending.cost_eur !== null || pending.cost_usd !== null)
+                        ? t.aiJobs.retryConfirmCharged(formatAiMoney(
+                            pending.cost_eur ?? pending.cost_usd!,
+                            pending.cost_eur === null ? 'USD' : 'EUR',
+                            locale,
+                        ))
+                        : t.aiJobs.retryConfirm
+                }
+                busy={retrying}
+                confirmLabel={t.aiJobs.retry}
+                busyLabel={t.aiJobs.retry}
+                onConfirm={() => {
+                    if (!pending) return;
+                    setRetrying(true);
+                    setRetryFailed(false);
+                    void retry(pending)
+                        .catch(() => setRetryFailed(true))
+                        .finally(() => {
+                            setRetrying(false);
+                            setPending(null);
+                        });
+                }}
+                onClose={() => setPending(null)}
+            />
         </>
     );
 }
 
-function statusLabel(job: AiJob, t: ReturnType<typeof useT>): string {
+/** Not `statusPresentation.ts#statusLabel`: that one names an entity's workflow
+ *  status, this one an AI job's state in the queue. */
+function jobStatusLabel(job: AiJob, t: ReturnType<typeof useT>): string {
     switch (job.status) {
-        case 'queued':
+        case 'queued': return job.attempts > 0 ? t.aiJobs.retrying(job.attempts) : t.aiJobs.working;
         case 'running': return t.aiJobs.working;
         case 'awaiting_review': return t.aiJobs.readyToReview;
         case 'succeeded': return t.aiJobs.done;
         case 'discarded': return t.aiJobs.discarded;
+        case 'cancelled': return t.aiJobs.cancelled;
         case 'expired': return t.aiJobs.expired;
-        default: return job.error_kind === 'interrupted' ? t.aiJobs.interrupted : t.aiJobs.failed;
+        default: return jobErrorMessage(job, t);
     }
 }

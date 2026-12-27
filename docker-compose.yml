@@ -5,6 +5,8 @@ services:
     # Aggiungi questa riga per forzare l'architettura ARM64
     platform: linux/arm64
     build: .
+    # The image runs as `node`; this stack installs into root-owned volumes.
+    user: root
     container_name: dnd-bot-container
     restart: unless-stopped
 

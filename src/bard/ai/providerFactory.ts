@@ -1,9 +1,12 @@
 import OpenAI from 'openai';
 import Anthropic from '@anthropic-ai/sdk';
-import type { AIProvider } from '../../config';
+import { loadAiConfig, type AIProvider } from '../../config';
 import { getPooled, poolCacheKey } from './clientPool';
 import { secretVault } from '../../services/secretVault';
+import { fetchWithoutDeadline } from './localTransport';
 import type { ResolvedCredentials } from './types';
+import { PROVIDER_CREDENTIAL_POLICIES, type ProviderCredentialPolicy } from './credentialPolicy';
+import { protectProviderClient } from './protectedClient';
 
 /**
  * Provider registry.
@@ -19,9 +22,24 @@ import type { ResolvedCredentials } from './types';
  */
 
 const OPENAI_TIMEOUT_MS = 1800 * 1000;
-const CLOUD_TIMEOUT_MS = 1200 * 1000;
 
-export interface ProviderAdapter {
+/**
+ * The longest a single cloud request may hang before it is given up on.
+ *
+ * Exported because the native Gemini SDK needs the same bound and does not
+ * carry one of its own: `new GoogleGenAI({ apiKey })` has no default timeout at
+ * all, so a connection that stops answering — not a 503, which comes back fast,
+ * but a socket that goes quiet — has nothing to end it. The OpenAI-compatible
+ * Gemini client below always had this bound; moving generation to the native
+ * SDK is where it was lost, so this restores it rather than inventing a policy.
+ *
+ * No such hang has been observed — a job that looked stuck for ten minutes
+ * turned out to be one long attempt that then succeeded. This is the missing
+ * floor under that, not a fix for it.
+ */
+export const CLOUD_TIMEOUT_MS = 1200 * 1000;
+
+export interface ProviderAdapter extends ProviderCredentialPolicy {
     /** Builds (or reuses from the pool) the SDK client for these credentials. */
     createClient(creds: ResolvedCredentials): OpenAI;
     /**
@@ -42,7 +60,7 @@ export function fingerprintOf(creds: ResolvedCredentials): string {
 
 function pooledOpenAiClient(
     creds: ResolvedCredentials,
-    options: { baseURL?: string; timeout: number; project?: string },
+    options: { baseURL?: string; timeout: number; project?: string; fetch?: typeof fetch },
 ): OpenAI {
     const cacheKey = poolCacheKey([
         creds.provider, options.baseURL, options.project, options.timeout, fingerprintOf(creds),
@@ -52,6 +70,7 @@ function pooledOpenAiClient(
         baseURL: options.baseURL,
         project: options.project,
         timeout: options.timeout,
+        fetch: options.fetch,
     }));
 }
 
@@ -67,8 +86,8 @@ function anthropicMisuseStub(): OpenAI {
             completions: {
                 create: () => {
                     throw new Error(
-                        'Anthropic non supporta l\'endpoint OpenAI-compatible: usa il percorso ' +
-                        'nativo (generateAnthropicNativeJson/Text, runAnthropicNativeAgent).',
+                        'Anthropic does not support the OpenAI-compatible endpoint: use the ' +
+                        'native path (generateAnthropicNativeJson/Text, runAnthropicNativeAgent).',
                     );
                 },
             },
@@ -87,6 +106,7 @@ async function openAiCompatProbe(client: OpenAI, model: string): Promise<void> {
 
 export const PROVIDER_ADAPTERS: Record<AIProvider, ProviderAdapter> = {
     openai: {
+        ...PROVIDER_CREDENTIAL_POLICIES.openai,
         createClient: (creds) => pooledOpenAiClient(creds, {
             timeout: OPENAI_TIMEOUT_MS,
             project: creds.projectId || undefined,
@@ -95,6 +115,7 @@ export const PROVIDER_ADAPTERS: Record<AIProvider, ProviderAdapter> = {
     },
 
     gemini: {
+        ...PROVIDER_CREDENTIAL_POLICIES.gemini,
         createClient: (creds) => pooledOpenAiClient(creds, {
             baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai/',
             timeout: CLOUD_TIMEOUT_MS,
@@ -103,6 +124,7 @@ export const PROVIDER_ADAPTERS: Record<AIProvider, ProviderAdapter> = {
     },
 
     anthropic: {
+        ...PROVIDER_CREDENTIAL_POLICIES.anthropic,
         createClient: () => anthropicMisuseStub(),
         // The only path is the native SDK: probing with the common client
         // would declare a perfectly good key invalid.
@@ -120,25 +142,32 @@ export const PROVIDER_ADAPTERS: Record<AIProvider, ProviderAdapter> = {
         },
     },
 
-    'ollama-cloud': {
-        createClient: (creds) => pooledOpenAiClient(creds, {
-            baseURL: creds.baseUrl,
-            timeout: CLOUD_TIMEOUT_MS,
-        }),
-        probe: (creds, model) => openAiCompatProbe(PROVIDER_ADAPTERS['ollama-cloud'].createClient(creds), model),
-    },
-
     ollama: {
+        ...PROVIDER_CREDENTIAL_POLICIES.ollama,
         createClient: (creds) => pooledOpenAiClient(creds, {
-            baseURL: creds.baseUrl,
+            baseURL: creds.baseUrl || loadAiConfig().ollama.remoteUrl || 'http://127.0.0.1:11434/v1',
             timeout: OPENAI_TIMEOUT_MS,
+            // The only provider whose thinking time is measured in minutes, and the only one
+            // where the declared timeout above was a lie: the SDK runs on the global `fetch`,
+            // which undici caps at 300s of silence no matter what the client asks for. See
+            // localTransport.ts. The cloud adapters keep the global one on purpose — there a
+            // socket quiet for five minutes really is a dead socket.
+            // The same fetch also carries the card lease, attached inside the
+            // transport itself. It used to be a wrapper here, which spread the
+            // SDK's headers into an object literal — and the SDK builds them as
+            // a `Headers` instance, whose spread is `{}`. So every call made
+            // while a lease was in scope reached the node stripped of its
+            // content-type, and the node, unable to parse a body it was not
+            // told was JSON, forwarded an empty one: `400 invalid input` on
+            // every embedding of a session, and only of a session.
+            fetch: fetchWithoutDeadline,
         }),
         probe: (creds, model) => openAiCompatProbe(PROVIDER_ADAPTERS.ollama.createClient(creds), model),
     },
 };
 
 export function createProviderClient(creds: ResolvedCredentials): OpenAI {
-    return PROVIDER_ADAPTERS[creds.provider].createClient(creds);
+    return protectProviderClient(PROVIDER_ADAPTERS[creds.provider].createClient(creds), creds);
 }
 
 /** Verifies that the provider accepts these credentials. Throws if it rejects them. */

@@ -77,7 +77,26 @@ describe('BardChatPage', () => {
         // BYOK: not a price of ours, but the user's provider and model.
         expect(await screen.findByText(/gemini/)).toBeInTheDocument();
         expect(screen.getByText(/gemini-3-flash-preview/)).toBeInTheDocument();
+        expect(screen.getAllByText(/charge varies with the question and answer/i)).toHaveLength(2);
         expect(screen.getByRole('button', { name: 'Ask' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'AI cost information' })).toBeInTheDocument();
+    });
+
+    it('finds a conversation without hiding the selected thread', async () => {
+        const user = userEvent.setup();
+        server.use(...baseHandlers({
+            conversations: [
+                conversation({ title: 'The Helena case' }),
+                conversation({ id: 8, title: 'The old tower' }),
+            ],
+        }));
+        renderWithProviders(<BardChatPage />, { route: ROUTE, path: PATH });
+
+        await screen.findByRole('button', { name: /the helena case/i });
+        await user.type(screen.getByRole('searchbox', { name: 'Find a conversation' }), 'tower');
+        expect(screen.queryByRole('button', { name: /the helena case/i })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /the old tower/i })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: 'The Helena case' })).toBeInTheDocument();
     });
 
     it('invia la domanda e mostra la risposta con il costo reale sostenuto', async () => {

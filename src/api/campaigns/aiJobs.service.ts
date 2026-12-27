@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import type { AuthenticatedRequest } from '../auth/types';
 import {
     aiJobRepository,
@@ -56,6 +56,34 @@ export class AiJobsService {
 
     markSeen(request: AuthenticatedRequest, ids?: string[]): void {
         aiJobRepository.markSeen(request.webSession.discordUserId, Date.now(), ids);
+    }
+
+    /** Stop a parked job without deleting its audit/cost record. */
+    cancelQueued(request: AuthenticatedRequest, jobId: string): void {
+        const job = this.requireDecidable(request, jobId);
+        if (job.status !== 'queued' || !aiJobRepository.cancelQueued(job.id)) {
+            throw new ConflictException('Only a job still waiting in the queue can be cancelled');
+        }
+        announceAiJob(job.id);
+    }
+
+    /**
+     * Runs a failed job again, because somebody asked for it.
+     *
+     * Only `failed`: a queued one is already coming back on its own, and a
+     * succeeded or reviewed one has an outcome to look at. Nothing here checks
+     * whether the provider was already paid — the card says so, and the
+     * confirmation says so, and the person pressing the button is the one whose
+     * account it lands on. Deciding for them would be the wrong kind of care:
+     * the row that most needs this button is exactly the one that died mid-call
+     * with money already gone.
+     */
+    retryFailed(request: AuthenticatedRequest, jobId: string): void {
+        const job = this.requireDecidable(request, jobId);
+        if (job.status !== 'failed' || !aiJobRepository.retryFailed(job.id)) {
+            throw new ConflictException('Only a job that failed can be run again');
+        }
+        announceAiJob(job.id);
     }
 
     /**
@@ -141,6 +169,8 @@ export function toAiJobDto(job: AiJobRow): AiJobDto {
         pricing_available: known,
         charged: job.usage_run_id !== null,
         seen_at: job.seen_at,
+        attempts: job.attempts,
+        next_attempt_at: job.next_attempt_at,
         created_at: job.created_at,
         finished_at: job.finished_at,
         expires_at: job.expires_at,

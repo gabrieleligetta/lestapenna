@@ -8,20 +8,20 @@ jest.mock('ioredis', () => {
             return 'OK';
         }),
         del: jest.fn(async (key: string) => (store.delete(key) ? 1 : 0)),
-        ttl: jest.fn(async (key: string) => (store.has(key) ? 3600 : -2)),
+        ttl: jest.fn(async (key: string) => (store.has(key) ? 3600 : -2))
     }));
 });
 
 jest.mock('../../../src/services/backup', () => ({
     ...jest.requireActual('../../../src/services/backup'),
-    cloudObjectExists: jest.fn().mockResolvedValue(false),
+    cloudObjectExists: jest.fn().mockResolvedValue(false)
 }));
 
 /** The provider itself is the one thing that must never be reached from a test. */
 const mockGenerateImage: any = jest.fn();
 jest.mock('../../../src/bard/llm/image', () => ({
     ...jest.requireActual('../../../src/bard/llm/image'),
-    generateImage: (...args: unknown[]) => mockGenerateImage(...args),
+    generateImage: (...args: unknown[]) => mockGenerateImage(...args)
 }));
 
 const mockBuildPortraitPrompt: any = jest.fn();
@@ -33,7 +33,7 @@ jest.mock('../../../src/bard/imagePrompt', () => {
         // One case deliberately falls through to the real builder — see
         // "reaches the real prompt builder…", which is the seam the first
         // production failure lived in.
-        buildPortraitPrompt: (...args: unknown[]) => mockBuildPortraitPrompt(...args),
+        buildPortraitPrompt: (...args: unknown[]) => mockBuildPortraitPrompt(...args)
     };
 });
 
@@ -41,12 +41,12 @@ jest.mock('../../../src/bard/imagePrompt', () => {
 const mockGenerateText: any = jest.fn();
 jest.mock('../../../src/bard/llm/generate', () => ({
     ...jest.requireActual('../../../src/bard/llm/generate'),
-    generateText: (...args: unknown[]) => mockGenerateText(...args),
+    generateText: (...args: unknown[]) => mockGenerateText(...args)
 }));
 
 jest.mock('../../../src/bard/rag/search', () => ({
     ...jest.requireActual('../../../src/bard/rag/search'),
-    searchKnowledge: jest.fn().mockResolvedValue([]),
+    searchKnowledge: jest.fn().mockResolvedValue([])
 }));
 
 /** Building a real client would need a real key; the route is not what is under test. */
@@ -57,7 +57,7 @@ jest.mock('../../../src/bard/config', () => ({
         model: 'imagen-4.0-generate-001',
         provider: 'gemini',
         creds: { provider: 'gemini', apiKey: null, source: 'tenant', secretKey: 'gemini.apiKey', scope: {} },
-        scope: { guildId: 'image-gen-guild' },
+        scope: { guildId: 'image-gen-guild' }
     }),
     // The real prompt builder asks for this one to write the brief.
     getMetadataClient: jest.fn().mockResolvedValue({
@@ -65,8 +65,8 @@ jest.mock('../../../src/bard/config', () => ({
         model: 'gemini-3-flash-preview',
         provider: 'gemini',
         creds: { provider: 'gemini', apiKey: null, source: 'tenant', secretKey: 'gemini.apiKey', scope: {} },
-        scope: { guildId: 'image-gen-guild' },
-    }),
+        scope: { guildId: 'image-gen-guild' }
+    })
 }));
 
 import { promises as fs } from 'fs';
@@ -85,6 +85,8 @@ import { ImageRefusedError } from '../../../src/bard/llm/image';
 import { config } from '../../../src/config';
 import { db } from '../../../src/db';
 import { AiJobRunnerProvider } from '../../../src/api/aiJobs/aiJobRunner.provider';
+import { TEMP_ROOT } from '../../tempRoot';
+import { seedNpc } from '../../fixtures/entities';
 
 const GUILD_ID = 'image-gen-guild';
 const MANAGER_ID = 'image-gen-manager';
@@ -100,7 +102,7 @@ function webSession(discordUserId: string, canManage: boolean): WebSessionData {
         refreshToken: 'irrelevant',
         tokenExpiresAt: Date.now() + 999_999_999,
         guilds: [{ id: GUILD_ID, name: 'Image Guild', icon: null, canManage }],
-        guildsFetchedAt: Date.now(),
+        guildsFetchedAt: Date.now()
     };
 }
 
@@ -126,7 +128,7 @@ describe('Entity image generation', () => {
         fastify = app.getHttpAdapter().getInstance();
 
         campaignId = campaignRepository.createCampaign(GUILD_ID, 'Image Generation Campaign');
-        npcRepository.updateNpcEntry(campaignId, `Prince ${process.pid}`, 'Heir to a cold throne');
+        seedNpc(campaignId, `Prince ${process.pid}`, 'Heir to a cold throne');
         npcShortId = (db.prepare(
             'SELECT short_id FROM npc_dossier WHERE campaign_id = ?',
         ).get(campaignId) as { short_id: string }).short_id;
@@ -140,7 +142,7 @@ describe('Entity image generation', () => {
             confidence: 'HIGH',
             provider: 'gemini',
             model: 'gemini-3-flash-preview',
-            isManual: false,
+            isManual: false
         });
 
         managerCookie = 'image-gen-manager-session';
@@ -149,13 +151,13 @@ describe('Entity image generation', () => {
         await signIn(readerCookie, webSession(READER_ID, false));
 
         drawn = await sharp({
-            create: { width: 768, height: 1024, channels: 4, background: { r: 20, g: 30, b: 60, alpha: 1 } },
+            create: { width: 768, height: 1024, channels: 4, background: { r: 20, g: 30, b: 60, alpha: 1 } }
         }).png().toBuffer();
     });
 
     afterAll(async () => {
         await app.close();
-        if (config.mediaStorage.localDirectory.includes('lestapenna_test_media_')) {
+        if (config.mediaStorage.localDirectory.startsWith(TEMP_ROOT)) {
             await fs.rm(config.mediaStorage.localDirectory, { recursive: true, force: true });
         }
     });
@@ -171,7 +173,7 @@ describe('Entity image generation', () => {
             sources: ['dossier'],
             shape: 'portrait',
             usedTextCall: false,
-            textUsage: null,
+            textUsage: null
         });
         mockGenerateImage.mockResolvedValue({
             bytes: drawn,
@@ -180,7 +182,7 @@ describe('Entity image generation', () => {
             model: 'imagen-4.0-generate-001',
             usage: { input: 0, output: 0, cached: 0 },
             imageCount: 1,
-            latencyMs: 1200,
+            latencyMs: 1200
         });
     });
 
@@ -195,7 +197,7 @@ describe('Entity image generation', () => {
             method: 'POST',
             url: `${base()}/generate`,
             headers: { ...cookieHeader(cookie), 'content-type': 'application/json' },
-            payload: body as never,
+            payload: body as never
         });
     }
 
@@ -213,7 +215,7 @@ describe('Entity image generation', () => {
         const read = await fastify.inject({
             method: 'GET',
             url: `/api/v1/campaigns/${campaignId}/ai-jobs/${accepted.json().job_id}`,
-            headers: cookieHeader(cookie),
+            headers: cookieHeader(cookie)
         });
         return { accepted, job: read.json() };
     }
@@ -222,7 +224,7 @@ describe('Entity image generation', () => {
         return fastify.inject({
             method: 'POST',
             url: `${base()}/generate/${encodeURIComponent(jobId)}/commit`,
-            headers: cookieHeader(cookie),
+            headers: cookieHeader(cookie)
         });
     }
 
@@ -230,7 +232,7 @@ describe('Entity image generation', () => {
         const auto = await fastify.inject({
             method: 'GET',
             url: `${base()}/generate/estimate?mode=auto`,
-            headers: cookieHeader(managerCookie),
+            headers: cookieHeader(managerCookie)
         });
         expect(auto.statusCode).toBe(200);
         const autoBody = auto.json();
@@ -242,7 +244,7 @@ describe('Entity image generation', () => {
         const written = await fastify.inject({
             method: 'GET',
             url: `${base()}/generate/estimate?mode=prompt`,
-            headers: cookieHeader(managerCookie),
+            headers: cookieHeader(managerCookie)
         });
         // Nobody is paid to paraphrase words the person already wrote.
         expect(written.json().text_model).toBeNull();
@@ -262,9 +264,9 @@ describe('Entity image generation', () => {
             headers: {
                 ...cookieHeader(managerCookie),
                 'content-type': 'application/json',
-                origin: 'https://attacker.example',
+                origin: 'https://attacker.example'
             },
-            payload: { mode: 'auto' } as never,
+            payload: { mode: 'auto' } as never
         });
         expect(response.statusCode).toBe(400);
         expect(mockGenerateImage).not.toHaveBeenCalled();
@@ -277,6 +279,112 @@ describe('Entity image generation', () => {
         expect(mockGenerateImage).not.toHaveBeenCalled();
     });
 
+    /**
+     * The subject nobody has analysed yet.
+     *
+     * A table that has just met an NPC has photographs of them and no dossier —
+     * which is the whole material for a first portrait. The gate used to read the
+     * dossier alone, so that table got a button that would not press and nothing
+     * on the page saying what would make it press.
+     */
+    describe('a subject with no dossier', () => {
+        let strangerId: string;
+
+        beforeEach(() => {
+            seedNpc(campaignId, `Trillo ${process.pid}`, 'Met last session');
+            strangerId = (db.prepare(
+                "SELECT short_id FROM npc_dossier WHERE campaign_id = ? AND name LIKE 'Trillo%'",
+            ).get(campaignId) as { short_id: string }).short_id;
+        });
+
+        const generateFor = (entityId: string, body: unknown) => fastify.inject({
+            method: 'POST',
+            url: `/api/v1/campaigns/${campaignId}/npc/${entityId}/image/generate`,
+            headers: { ...cookieHeader(managerCookie), 'content-type': 'application/json' },
+            payload: body as never
+        });
+
+        it('is refused with the two ways out named, when there is nothing to go on', async () => {
+            const response = await generateFor(strangerId, { mode: 'auto' });
+
+            expect(response.statusCode).toBe(400);
+            expect(response.json().message).toContain('tick a picture');
+            expect(mockGenerateImage).not.toHaveBeenCalled();
+        });
+
+        it('is drawn when a picture of the subject is ticked', async () => {
+            entityMediaRepository.add({
+                id: `media-stranger-${process.pid}`,
+                campaign_id: campaignId,
+                entity_type: 'npc',
+                entity_key: strangerId,
+                display_object_key: 'k/display.webp',
+                thumbnail_object_key: 'k/thumb.webp',
+                width: 768,
+                height: 1024,
+                size_bytes: 1234,
+                focal_x: 0.5,
+                focal_y: 0.5,
+                alt_text: 'Trillo, photographed at the table',
+                source: 'upload',
+                generation_mode: null,
+                generation_prompt: null,
+                generation_user_prompt: null,
+                uploaded_by: MANAGER_ID
+            } as never);
+
+            const response = await generateFor(strangerId, {
+                mode: 'auto',
+                references: [{
+                    id: `media-stranger-${process.pid}`.replace(/^/, 'media:'),
+                    roles: ['subject_identity'],
+                    priority: 1
+                }]
+            });
+
+            expect(response.statusCode).toBe(202);
+            // Let the drawing finish, whatever it finds in storage: a job still
+            // running would keep the suite's app from closing.
+            await app.get(AiJobRunnerProvider).instance.waitForIdle();
+        });
+
+        it('takes any picture from the subject\'s own gallery as its likeness', async () => {
+            // However it was labelled: a picture filed under this NPC is a record
+            // of this NPC, and the table no longer tags its gallery by hand.
+            entityMediaRepository.add({
+                id: `media-palette-${process.pid}`,
+                campaign_id: campaignId,
+                entity_type: 'npc',
+                entity_key: strangerId,
+                display_object_key: 'k/display.webp',
+                thumbnail_object_key: 'k/thumb.webp',
+                width: 768,
+                height: 1024,
+                size_bytes: 1234,
+                focal_x: 0.5,
+                focal_y: 0.5,
+                alt_text: 'A colour study',
+                source: 'upload',
+                generation_mode: null,
+                generation_prompt: null,
+                generation_user_prompt: null,
+                uploaded_by: MANAGER_ID
+            } as never);
+
+            const response = await generateFor(strangerId, {
+                mode: 'auto',
+                references: [{
+                    id: `media-palette-${process.pid}`.replace(/^/, 'media:'),
+                    roles: ['palette'],
+                    priority: 1
+                }]
+            });
+
+            expect(response.statusCode).toBe(202);
+            await app.get(AiJobRunnerProvider).instance.waitForIdle();
+        });
+    });
+
     it('rejects a missing selected reference before enqueueing or calling the provider', async () => {
         const response = await generate({
             mode: 'auto',
@@ -284,8 +392,8 @@ describe('Entity image generation', () => {
                 id: 'media:no-such-picture',
                 roles: ['subject_identity', 'face'],
                 instruction: 'Keep the same face.',
-                priority: 1,
-            }],
+                priority: 1
+            }]
         });
 
         expect(response.statusCode).toBe(400);
@@ -312,7 +420,7 @@ describe('Entity image generation', () => {
         const preview = await fastify.inject({
             method: 'GET',
             url: `${base()}/generate/${encodeURIComponent(job.id)}/preview`,
-            headers: cookieHeader(managerCookie),
+            headers: cookieHeader(managerCookie)
         });
         expect(preview.statusCode).toBe(200);
         expect(preview.rawPayload.length).toBeGreaterThan(0);
@@ -320,6 +428,14 @@ describe('Entity image generation', () => {
         const committed = await commit(job.id);
         expect(committed.statusCode).toBe(201);
         expect(committed.json().source).toBe('ai');
+        expect(committed.json().referenceRoles).toEqual([
+            'subject_identity',
+            'face',
+            'body',
+            'hair',
+            'clothing',
+            'armor_equipment',
+        ]);
     });
 
     it('is still there after the process that drew it is gone', async () => {
@@ -333,14 +449,14 @@ describe('Entity image generation', () => {
             const read = await second.getHttpAdapter().getInstance().inject({
                 method: 'GET',
                 url: `/api/v1/campaigns/${campaignId}/ai-jobs/${job.id}`,
-                headers: cookieHeader(managerCookie),
+                headers: cookieHeader(managerCookie)
             });
             expect(read.json().status).toBe('awaiting_review');
 
             const committed = await second.getHttpAdapter().getInstance().inject({
                 method: 'POST',
                 url: `${base()}/generate/${encodeURIComponent(job.id)}/commit`,
-                headers: cookieHeader(managerCookie),
+                headers: cookieHeader(managerCookie)
             });
             expect(committed.statusCode).toBe(201);
         } finally {
@@ -360,8 +476,32 @@ describe('Entity image generation', () => {
         expect(image.generationRequest).toMatchObject({
             mode: 'mixed',
             prompt: 'make him much older',
-            references: [],
+            references: []
         });
+    });
+
+    it('files a reference sheet as one, and gives it the larger canvas', async () => {
+        // A sheet attaches one identity, so the crowd rule would drop it to the
+        // smaller canvas — but it puts three figures in that frame, and at 1K
+        // each of them gets a third of the pixels a face needs.
+        const { job } = await generateAndRun({
+            mode: 'prompt',
+            prompt: 'the fungal beast',
+            shot: { framing: 'sheet' }
+        });
+        expect(job.status).toBe('awaiting_review');
+        // The prompt builder is stubbed here; that a sheet is landscape is
+        // asserted against the real one in `tests/unit/bard/imagePrompt.test.ts`.
+        expect(mockGenerateImage).toHaveBeenCalledWith(expect.objectContaining({
+            quality: 'high'
+        }));
+
+        const committed = await commit(job.id);
+        expect(committed.statusCode).toBe(201);
+        const row = db.prepare('SELECT is_reference_sheet FROM entity_media WHERE id = ?')
+            .get(committed.json().id) as { is_reference_sheet: number };
+        // What a scene draws this subject from; the card keeps its portrait.
+        expect(row.is_reference_sheet).toBe(1);
     });
 
     it('writes the image spend to the ledger without inventing a text call', async () => {
@@ -386,7 +526,7 @@ describe('Entity image generation', () => {
             model: 'some-model-released-last-week',
             usage: { input: 0, output: 0, cached: 0 },
             imageCount: 1,
-            latencyMs: 900,
+            latencyMs: 900
         });
 
         const { job } = await generateAndRun({ mode: 'prompt', prompt: 'a knight' });
@@ -396,13 +536,23 @@ describe('Entity image generation', () => {
         // The provider still answered, and the register says so: without this
         // the only paid call that leaves no ledger row would leave no trace at all.
         expect(job.charged).toBe(true);
-        // The picture's rate is unknown, so no row claims a spend for it — a
-        // zero there would read as free. Dossier assembly made no other call.
+        // The row is written even so, and this is the part that was wrong: while it
+        // was skipped, a picture whose price we could not state left **no trace at
+        // all** in the table's own ledger — every image generated since 11 August
+        // was in that hole, because a reference attached makes the input non-zero
+        // and the input rate was unreachable. `cost_usd` is NOT NULL, so an unknown
+        // is 0 with the source saying so; the euro total refuses to state itself
+        // rather than quietly counting the picture as free.
         const rows = db.prepare(
-            'SELECT phase FROM ai_usage_log WHERE campaign_id = ?',
-        ).all(campaignId) as Array<{ phase: string }>;
-        expect(rows.map(r => r.phase)).toEqual([]);
+            'SELECT phase, cost_usd, cost_eur, pricing_source FROM ai_usage_log WHERE campaign_id = ?',
+        ).all(campaignId) as Array<{ phase: string; cost_usd: number; cost_eur: number | null; pricing_source: string }>;
+        expect(rows).toHaveLength(1);
+        expect(rows[0].phase).toBe('image');
+        expect(rows[0].pricing_source).toBe('unknown');
+        expect(rows[0].cost_usd).toBe(0);
+        expect(rows[0].cost_eur).toBeNull();
     });
+
 
     it('reports a provider refusal as something to change, not a broken key', async () => {
         mockGenerateImage.mockRejectedValue(new ImageRefusedError('blocked by the safety filter'));
@@ -414,25 +564,30 @@ describe('Entity image generation', () => {
         expect(job.error_message).toContain('refused');
     });
 
-    it('reports an overloaded provider as an upstream failure, not as a bug of ours', async () => {
+    it('parks an overloaded provider instead of failing what never happened', async () => {
         // Verbatim from production: this is what a table saw as «internal
         // server error», and it was Google having a busy minute.
         const overloaded: any = new Error(JSON.stringify({
             error: {
                 code: 503,
                 message: 'This model is currently experiencing high demand. Please try again later.',
-                status: 'UNAVAILABLE',
-            },
+                status: 'UNAVAILABLE'
+            }
         }));
         overloaded.status = 503;
         mockGenerateImage.mockRejectedValue(overloaded);
 
         const { job } = await generateAndRun({ mode: 'prompt', prompt: 'a knight' });
 
-        // Classified as the provider's bad minute, not as a bug of ours: the
-        // difference between «try again» and «something is broken here».
-        expect(job.status).toBe('failed');
-        expect(job.error_kind).toBe('provider');
+        // Classified as the provider's bad minute, not as a bug of ours — and since
+        // it is the provider's minute, the job waits it out rather than dying. This
+        // asserted `failed` until a day when the image model answered 503 to
+        // everything: a portrait was then impossible, failing at attempt zero, while
+        // a scene that differs in nothing that touches money waited the same outage
+        // out. Both paid stages of a portrait are safe to meet twice — the appearance
+        // analysis is skipped once its dossier exists, and the picture is last.
+        expect(job.status).toBe('queued');
+        expect(job.error_kind).toBeNull();
         // Nothing was drawn, so nothing may claim a spend for a picture.
         const rows = db.prepare(
             "SELECT phase FROM ai_usage_log WHERE campaign_id = ? AND phase = 'image'",
@@ -453,7 +608,7 @@ describe('Entity image generation', () => {
         const discarded = await fastify.inject({
             method: 'DELETE',
             url: `${base()}/generate/${encodeURIComponent(other.id)}`,
-            headers: cookieHeader(managerCookie),
+            headers: cookieHeader(managerCookie)
         });
         expect(discarded.statusCode).toBe(204);
         expect((await commit(other.id)).statusCode).toBe(404);
@@ -530,10 +685,79 @@ describe('Entity image generation', () => {
             model: 'imagen-4.0-generate-001',
             usage: { input: 0, output: 0, cached: 0 },
             imageCount: 1,
-            latencyMs: 10,
+            latencyMs: 10
         });
         await app.get(AiJobRunnerProvider).instance.waitForIdle();
         // One request, one call: the refused second one never reached a provider.
         expect(mockGenerateImage).toHaveBeenCalledTimes(1);
+    });
+    /**
+     * A variant is one picture and a note.
+     *
+     * Several pictures under one name were several independently phrased designs
+     * for one subject, and the model drew the average of them.
+     */
+    describe('variants', () => {
+        const presets = () => `/api/v1/campaigns/${campaignId}/reference-presets`;
+
+        const picture = (suffix: string) => {
+            const id = `media-variant-${suffix}-${process.pid}`;
+            entityMediaRepository.add({
+                id,
+                campaign_id: campaignId,
+                entity_type: 'npc',
+                entity_key: npcShortId,
+                display_object_key: `${id}/display.webp`,
+                thumbnail_object_key: `${id}/thumb.webp`,
+                width: 768,
+                height: 1024,
+                size_bytes: 1234,
+                focal_x: 0.5,
+                focal_y: 0.5,
+                alt_text: suffix,
+                source: 'upload',
+                generation_mode: null,
+                generation_prompt: null,
+                generation_user_prompt: null,
+                uploaded_by: MANAGER_ID
+            } as never);
+            return `media:${id}`;
+        };
+
+        const save = (entries: unknown[]) => fastify.inject({
+            method: 'POST',
+            url: presets(),
+            headers: { ...cookieHeader(managerCookie), 'content-type': 'application/json' },
+            payload: {
+                name: `variant-${process.pid}`,
+                entity_type: 'npc',
+                entity_key: npcShortId,
+                entries
+            } as never
+        });
+
+        it('refuses a second picture, and keeps the note on the one it takes', async () => {
+            const first = picture('a');
+            const second = picture('b');
+
+            const tooMany = await save([{ id: first, priority: 1 }, { id: second, priority: 2 }]);
+            expect(tooMany.statusCode).toBe(400);
+            expect(tooMany.json().message).toContain('exactly one');
+
+            const saved = await save([{ id: first, instruction: 'striped', priority: 1 }]);
+            expect(saved.statusCode).toBe(201);
+
+            const listed = await fastify.inject({
+                method: 'GET',
+                url: presets(),
+                headers: cookieHeader(managerCookie)
+            });
+            const variant = listed.json().find((item: { id: string }) => item.id === saved.json().id);
+            expect(variant.entries).toHaveLength(1);
+            expect(variant.entries[0].instruction).toBe('striped');
+            // Tags are the server's business now: the table never typed these.
+            expect(variant.entries[0].roles)
+                .toEqual(['subject_identity', 'face', 'body', 'hair', 'clothing', 'armor_equipment']);
+        });
     });
 });

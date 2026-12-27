@@ -1,25 +1,60 @@
-import { TextChannel, EmbedBuilder, Client } from 'discord.js';
+import { TextChannel, EmbedBuilder, Client, MessageCreateOptions } from 'discord.js';
 import {
     getExplicitSessionNumber,
     setSessionNumber,
     getSessionAuthor,
     getSessionCampaignId,
+    getCampaignById,
     getUserName,
     getSessionStartTime,
     getCampaigns,
     getGuildConfig,
-    getSessionEncounteredNPCs,
-    getNextSessionNumber,
-    updateLastSessionNumber,
-    getAudioMixWarning
+    getAudioMixWarning,
+    sessionLifecycleRepository,
 } from '../db';
 import { fetchSessionInfoFromHistory, truncate } from './formatters';
-import { safeSend } from '../utils/discordHelper';
+import { splitMessage } from '../utils/discordHelper';
 import { config } from '../config';
 import { t, getCampaignLocale, getGuildLocale, dateLocale } from '../i18n';
 
-// No fallback - each server must configure its own summary channel, or it uses the command channel
-const getSummaryChannelId = (guildId: string) => getGuildConfig(guildId, 'summary_channel_id') || null;
+/**
+ * Where this campaign's recap goes.
+ *
+ * The campaign's own channel first, then the server's, then nothing — and
+ * «nothing» means the caller's channel, which is wherever the command was
+ * typed. Same shape as `getCampaignLocale ?? getGuildLocale` a few lines below,
+ * and for the same reason: two tables on one server want their chronicles in two
+ * places, and until now they got one.
+ */
+export const recapChannelFor = (campaignId: number | null | undefined, guildId: string): string | null => {
+    const campaign = campaignId === null || campaignId === undefined ? undefined : getCampaignById(campaignId);
+    return campaign?.summary_channel_id || getGuildConfig(guildId, 'summary_channel_id') || null;
+};
+
+/**
+ * The same block, already on the channel? Compared on what Discord echoes back:
+ * the text, or the first embed's title and description. Never throws — failing
+ * to look is a reason to send, not to abort the publication.
+ */
+async function findPublishedBlock(
+    channel: TextChannel,
+    payload: MessageCreateOptions,
+): Promise<string | null> {
+    const embed = (payload.embeds?.[0] ?? null) as { title?: string; description?: string } | null;
+    if (!payload.content && !embed) return null;
+    try {
+        const recent = await channel.messages.fetch({ limit: 50 });
+        const match = recent.find(message => (
+            payload.content
+                ? message.content === payload.content
+                : message.embeds[0]?.title === embed?.title
+                    && message.embeds[0]?.description === (embed?.description ?? null)
+        ));
+        return match?.id ?? null;
+    } catch {
+        return null;
+    }
+}
 
 export async function publishSummary(
     client: Client,
@@ -42,7 +77,10 @@ export async function publishSummary(
     npcEvents?: Array<{ name: string; event: string; type: string }>,
     worldEvents?: Array<{ event: string; type: string }>
 ) {
-    const summaryChannelId = getSummaryChannelId(defaultChannel.guild.id);
+    // Resolved from the session, like the language and the session number below:
+    // the channel the caller passed in belongs to whoever typed `$termina`, not
+    // to the campaign being published.
+    const summaryChannelId = recapChannelFor(getSessionCampaignId(sessionId), defaultChannel.guild.id);
     let targetChannel: TextChannel = defaultChannel;
     let discordSummaryChannel: TextChannel | null = null;
 
@@ -58,6 +96,54 @@ export async function publishSummary(
         }
     }
 
+    let blockSequence = 0;
+    const sendBlock = async (key: string, value: string | MessageCreateOptions) => {
+        const raw = typeof value === 'string' ? { content: value } : value;
+        const payload = {
+            ...raw,
+            embeds: raw.embeds?.map(embed => 'toJSON' in embed ? embed.toJSON() : embed),
+        } as MessageCreateOptions;
+        const blockKey = `${String(blockSequence++).padStart(3, '0')}-${key}`;
+        const prepared = sessionLifecycleRepository.preparePublicationMessage(
+            sessionId,
+            blockKey,
+            targetChannel.id,
+            JSON.stringify(payload),
+        );
+        if (prepared.status === 'SENT') return;
+        const durablePayload = JSON.parse(prepared.payloadJson) as MessageCreateOptions;
+        // SENDING means the previous attempt died between Discord accepting the
+        // message and SQLite recording it. `enforceNonce` only deduplicates for
+        // a few minutes, and a finalization retry can land hours later, so look
+        // for the message before writing it a second time.
+        if (prepared.status === 'SENDING') {
+            const alreadyThere = await findPublishedBlock(targetChannel, durablePayload);
+            if (alreadyThere) {
+                sessionLifecycleRepository.markPublicationSent(sessionId, blockKey, alreadyThere);
+                return;
+            }
+        }
+        sessionLifecycleRepository.markPublicationSending(sessionId, blockKey);
+        try {
+            const sent = await targetChannel.send({
+                ...durablePayload,
+                nonce: prepared.nonce,
+                enforceNonce: true,
+            });
+            sessionLifecycleRepository.markPublicationSent(sessionId, blockKey, sent.id || prepared.nonce);
+        } catch (error) {
+            sessionLifecycleRepository.markPublicationFailed(sessionId, blockKey, error);
+            throw error;
+        }
+    };
+
+    const sendLongText = async (key: string, content: string) => {
+        const chunks = splitMessage(content, 1950).filter(chunk => chunk.trim().length > 0);
+        for (let index = 0; index < chunks.length; index++) {
+            await sendBlock(`${key}-${index}`, chunks[index]);
+        }
+    };
+
     // 1. Check for manually set session number
     let sessionNum = getExplicitSessionNumber(sessionId);
     if (sessionNum !== null) {
@@ -67,9 +153,11 @@ export async function publishSummary(
     // 2. If replay, try to find original number from history
     if (sessionNum === null && isReplay && discordSummaryChannel) {
         const info = await fetchSessionInfoFromHistory(discordSummaryChannel, sessionId);
-        if (info.sessionNumber) {
+        // The number read off an old recap may already belong to another
+        // session: adopting it would give the campaign two twelfths. Refused,
+        // the auto-assignment below takes over.
+        if (info.sessionNumber && setSessionNumber(sessionId, info.sessionNumber).ok) {
             sessionNum = info.sessionNumber;
-            setSessionNumber(sessionId, sessionNum);
         }
     }
 
@@ -77,11 +165,10 @@ export async function publishSummary(
     if (sessionNum === null) {
         const campaignId = getSessionCampaignId(sessionId);
         if (campaignId) {
-            sessionNum = getNextSessionNumber(campaignId);
-            setSessionNumber(sessionId, sessionNum);
-            updateLastSessionNumber(campaignId, sessionNum);
+            sessionNum = sessionLifecycleRepository.assignSessionNumber(sessionId, campaignId);
             console.log(`[Publish] Sessione ${sessionId}: Auto-assegnato numero ${sessionNum} per campagna ${campaignId}`);
         } else {
+            // No campaign to number within: nothing else can collide with it.
             sessionNum = 1;
             setSessionNumber(sessionId, sessionNum);
         }
@@ -113,29 +200,29 @@ export async function publishSummary(
         }
     }
 
-    await targetChannel.send(`\`\`\`diff\n${header}\n\`\`\``);
+    await sendBlock('header', `\`\`\`diff\n${header}\n\`\`\``);
 
     if (title) {
-        await targetChannel.send(`## 📜 ${title}`);
+        await sendBlock('title', `## 📜 ${title}`);
     }
 
-    await targetChannel.send(`**${authorName}** — ${dateShort}, ${timeStr}`);
+    await sendBlock('author', `**${authorName}** — ${dateShort}, ${timeStr}`);
 
     // --- SHORT NARRATIVE RECAP ---
     // A single text (any split into acts has already been reabsorbed
     // upstream), broken into messages only for the Discord limit (safeSend).
     if (narrativeBrief && narrativeBrief.length > 10) {
-        await targetChannel.send(t(locale, 'publish.story'));
-        await safeSend(targetChannel, narrativeBrief);
-        await targetChannel.send(`---`); // Separatore
+        await sendBlock('story-heading', t(locale, 'publish.story'));
+        await sendLongText('story', narrativeBrief);
+        await sendBlock('story-separator', `---`); // Separatore
     }
     // ---------------------------------
 
     // --- EVENT SUMMARY (LOG) ---
     if (log && log.length > 0) {
-        await targetChannel.send(t(locale, 'publish.eventLog'));
+        await sendBlock('event-heading', t(locale, 'publish.eventLog'));
         const logText = log.map(entry => `• ${entry}`).join('\n');
-        await safeSend(targetChannel, logText);
+        await sendLongText('event-log', logText);
     }
 
     // --- EMBED 1: the session's core ---
@@ -215,13 +302,15 @@ export async function publishSummary(
     // only moment asking is fair.
     // COMMUNITY_NUDGES=false silences this too: «no message volunteers it» has
     // to mean every message, or the setting is a half-promise.
+    // The AI line is not a nudge and ignores COMMUNITY_NUDGES: the AI Act
+    // (Art. 50) wants generated text labelled where people read it.
+    const footer = [t(locale, 'publish.aiFooter')];
     if (config.links.nudgesEnabled && config.links.webAppUrl) {
-        embed1.setFooter({
-            text: t(locale, 'community.summaryFooter', { url: config.links.webAppUrl }),
-        });
+        footer.push(t(locale, 'community.summaryFooter', { url: config.links.webAppUrl }));
     }
+    embed1.setFooter({ text: footer.join('\n') });
 
-    await targetChannel.send({ embeds: [embed1] });
+    await sendBlock('core', { embeds: [embed1] });
 
     // --- EMBED 2: developments (only if there is at least one field) ---
     const embed2 = new EmbedBuilder()
@@ -313,7 +402,7 @@ export async function publishSummary(
     }
 
     if (embed2HasFields) {
-        await targetChannel.send({ embeds: [embed2] });
+        await sendBlock('developments', { embeds: [embed2] });
     }
     // ------------------------------------
 

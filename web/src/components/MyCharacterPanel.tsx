@@ -1,188 +1,94 @@
-import { useEffect, useState } from 'react';
-import { useCharacterActions, useCharacterSheet, useMe } from '../api/hooks';
-import type { BioRegenEstimate } from '../api/types';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
+import {
+    useCampaignMembership,
+    useCharacterActions,
+    useMembershipActions,
+    useMyCharacters,
+} from '../api/hooks';
 import { useT } from '../i18n';
-import { AiCostConfirmationModal, type AiCostConfirmation } from './AiCostConfirmationModal';
-import { AiCostIndicator } from './AiCostIndicator';
 import { Badge } from './Badge';
-import { Empty } from './StateViews';
+import { CharacterForm } from './CharacterForm';
 import { FormFeedback } from './FormFeedback';
+import { Loading } from './StateViews';
 
-/**
- * One's own character sheet, writable.
- *
- * The web counterpart of `$iam` and `$bio`: filling it in is also the gesture of
- * sitting down at the table, so it does not require already being a member.
- *
- * Regenerating the biography is the only costly action here, and it is single
- * and deliberate: the confirmation modal with the estimate is the right pattern
- * — unlike the chat, where the price sits in a fixed line.
- */
-export function MyCharacterPanel({ campaignId }: { campaignId: string }) {
+/** Setup only: join, recap preference, then the complete first character. */
+export function MyCharacterPanel({ campaignId, base }: { campaignId: string; base?: string }) {
     const t = useT();
-    const { data: me } = useMe();
-    const sheet = useCharacterSheet(campaignId, me?.id ?? null);
-    const actions = useCharacterActions(campaignId);
+    const membership = useCampaignMembership(campaignId);
+    const membershipActions = useMembershipActions(campaignId);
+    const mine = useMyCharacters(campaignId);
+    const characterActions = useCharacterActions(campaignId);
+    const [email, setEmail] = useState('');
 
-    const [name, setName] = useState('');
-    const [race, setRace] = useState('');
-    const [characterClass, setCharacterClass] = useState('');
-    const [description, setDescription] = useState('');
-    const [saved, setSaved] = useState(false);
-    const [notice, setNotice] = useState<string | null>(null);
-    const [confirmation, setConfirmation] = useState<AiCostConfirmation | null>(null);
+    useEffect(() => setEmail(membership.data?.recap_email ?? ''), [membership.data?.recap_email]);
 
-    useEffect(() => {
-        if (!sheet.data) return;
-        setName(sheet.data.character_name ?? '');
-        setRace(sheet.data.race ?? '');
-        setCharacterClass(sheet.data.class ?? '');
-        setDescription(sheet.data.description ?? '');
-    }, [sheet.data]);
+    if (membership.isLoading) return <Loading />;
 
-    if (!me) return null;
-
-    const exists = Boolean(sheet.data);
-
-    async function save(event: React.FormEvent) {
-        event.preventDefault();
-        setSaved(false);
-        setNotice(null);
-        const result = await actions.saveOwnSheet({
-            character_name: name.trim(),
-            ...(race.trim() ? { race: race.trim() } : {}),
-            ...(characterClass.trim() ? { class: characterClass.trim() } : {}),
-            ...(description.trim() ? { description: description.trim() } : {}),
-        });
-        if (result) {
-            setSaved(true);
-            await sheet.refetch();
-        }
+    if (!membership.data?.enrolled) {
+        return (
+            <section className="my-character">
+                <h2>{t.characterSheet.title}</h2>
+                <p className="settings-hint">{t.characterSheet.none}</p>
+                <FormFeedback error={membershipActions.error} />
+                <button type="button" className="primary" disabled={membershipActions.busy}
+                    onClick={() => void membershipActions.join()}>
+                    {t.campaignAdmin.enroll}
+                </button>
+            </section>
+        );
     }
 
-    /** Free preview: the model is not invoked until the user confirms. */
-    async function previewBio() {
-        setNotice(null);
-        let estimate: BioRegenEstimate;
-        try {
-            estimate = await actions.estimateBio(me!.id);
-        } catch {
-            actions.setError(t.aiCost.loadingEstimate);
-            return;
-        }
+    const active = mine.data?.find((character) => character.status === 'ACTIVE');
+    const isDm = membership.data.role === 'MASTER';
 
-        // With no history there is nothing to rebuild: say so, rather than opening
-        // a spend confirmation for an action that spends nothing and does nothing.
-        if (!estimate.will_invoke_ai) {
-            setNotice(t.characterSheet.noHistory);
-            return;
-        }
+    // Do not briefly offer a new-character form while the existing sheet is
+    // still on its way. A DM never needs that request to decide this panel.
+    if (!isDm && mine.isLoading) return <Loading />;
 
-        setConfirmation({
-            action: t.characterSheet.regenerate,
-            scope: name.trim() || (sheet.data?.character_name ?? ''),
-            provider: estimate.provider,
-            model: estimate.model,
-            tokens: null,
-            // The monetary estimate for the bio will come from the cost layer: until
-            // it does, the modal honestly declares "price unknown" instead of
-            // inventing a number.
-            billable: true,
-            estimatedCostEur: null,
-            estimatedCostUsd: null,
-        });
+    function saveEmail(event: FormEvent) {
+        event.preventDefault();
+        void membershipActions.join(email.trim());
     }
 
     return (
         <section className="my-character">
             <div className="page-heading">
-                <h2>{t.characterSheet.title}</h2>
-                {sheet.data?.is_manual && <Badge tone="neutral">{t.characterSheet.manualBadge}</Badge>}
+                <h2>{isDm ? t.characterSheet.masterTitle : t.characterSheet.title}</h2>
+                <Badge tone={isDm ? 'success' : 'neutral'}>
+                    {isDm ? t.campaignAdmin.roleMaster : t.campaignAdmin.rolePlayer}
+                </Badge>
             </div>
 
-            {!exists && <Empty message={t.characterSheet.none} />}
-
-            <form className="settings-form" onSubmit={save}>
+            <form className="settings-form membership-form" onSubmit={saveEmail}>
                 <label>
-                    <span>{t.characterSheet.name}</span>
-                    <input
-                        value={name}
-                        maxLength={80}
-                        required
-                        disabled={actions.busy}
-                        onChange={(event) => setName(event.target.value)}
-                    />
+                    <span>{t.characterSheet.email}</span>
+                    <input type="email" value={email} maxLength={320} disabled={membershipActions.busy}
+                        onChange={(event) => setEmail(event.currentTarget.value)} />
+                    <small>{t.characterSheet.emailHint}</small>
                 </label>
-
-                <label>
-                    <span>{t.characterSheet.race}</span>
-                    <input
-                        value={race}
-                        maxLength={80}
-                        disabled={actions.busy}
-                        onChange={(event) => setRace(event.target.value)}
-                    />
-                </label>
-
-                <label>
-                    <span>{t.characterSheet.class}</span>
-                    <input
-                        value={characterClass}
-                        maxLength={80}
-                        disabled={actions.busy}
-                        onChange={(event) => setCharacterClass(event.target.value)}
-                    />
-                </label>
-
-                <label>
-                    <span>{t.characterSheet.biography}</span>
-                    <textarea
-                        value={description}
-                        maxLength={4000}
-                        rows={6}
-                        disabled={actions.busy}
-                        onChange={(event) => setDescription(event.target.value)}
-                    />
-                    <small>{t.characterSheet.biographyHint}</small>
-                </label>
-
-                <FormFeedback error={actions.error} />
-                {notice && <p className="status" role="status">{notice}</p>}
-                <FormFeedback saved={saved} savedLabel={t.campaignAdmin.saved} />
-
-                <div className="modal-actions">
-                    <button type="submit" className="primary" disabled={actions.busy || name.trim().length === 0}>
-                        {exists ? t.characterSheet.save : t.characterSheet.create}
-                    </button>
-                    {exists && (
-                        <span className="my-character__regen">
-                            <AiCostIndicator
-                                label={t.aiCost.indicatorLabel}
-                                description={t.aiCost.indicatorDescription}
-                            />
-                            <button type="button" onClick={() => void previewBio()} disabled={actions.busy}>
-                                {t.characterSheet.regenerate}
-                            </button>
-                        </span>
-                    )}
-                </div>
-                {exists && <small className="my-character__hint">{t.characterSheet.regenerateHint}</small>}
+                <FormFeedback error={membershipActions.error} />
+                <button type="submit" disabled={membershipActions.busy}>{t.crud.save}</button>
             </form>
 
-            <AiCostConfirmationModal
-                open={confirmation !== null}
-                estimate={confirmation}
-                busy={actions.busy}
-                onClose={() => setConfirmation(null)}
-                onConfirm={async () => {
-                    const result = await actions.regenerateBio(me!.id);
-                    setConfirmation(null);
-                    if (result) {
-                        setNotice(t.characterSheet.regenerated);
-                        await sheet.refetch();
-                    }
-                }}
-            />
+            {isDm ? (
+                <p className="settings-hint">{t.characterSheet.masterHint}</p>
+            ) : active ? (
+                <p className="inline-feedback inline-feedback--success" role="status">
+                    {active.character_name}
+                    {base && active.short_id && <>{' · '}<Link to={`${base}/characters/${active.short_id}`}>{t.crud.edit}</Link></>}
+                </p>
+            ) : !active ? (
+                <CharacterForm
+                    busy={characterActions.busy}
+                    error={characterActions.error}
+                    submitLabel={t.characterSheet.create}
+                    onSubmit={async (value) => {
+                        const created = await characterActions.createOwn(value);
+                        if (created) await mine.refetch();
+                    }}
+                />
+            ) : null}
         </section>
     );
 }

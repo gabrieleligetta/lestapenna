@@ -1,12 +1,15 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { CampaignsController } from './campaigns.controller';
+import { CampaignSessionsController } from './campaignSessions.controller';
 import { PartyController } from './party.controller';
 import { CampaignAccessGuard } from './campaignAccess.guard';
 import { CampaignWriteGuard } from './campaignWrite.guard';
 import { EntityMediaController } from './entityMedia.controller';
 import { EntityMediaService } from './entityMedia.service';
 import { ImageGenerationService } from './imageGeneration.service';
+import { ScenesService } from './scenes.service';
+import { ScenesController } from './scenes.controller';
 import { EntityProfileService } from './entityProfile.service';
 import { ReferenceImagesService } from './referenceImages.service';
 import { CampaignCoverService } from './campaignCover.service';
@@ -20,10 +23,14 @@ import { CampaignMasterGuard } from './campaignMaster.guard';
 import { CharactersController } from './characters.controller';
 import { CharacterBioService } from './characterBio.service';
 import { QuestAuditService } from './questAudit.service';
+import { FactionRebuildService } from './factionRebuild.service';
+import { FactionRebuildController } from './factionRebuild.controller';
 import { AiJobsController } from './aiJobs.controller';
 import { MyAiJobsController } from './myAiJobs.controller';
 import { AiJobsService } from './aiJobs.service';
 import { AiJobRunnerProvider } from '../aiJobs/aiJobRunner.provider';
+import { EmbeddingReindexService } from '../aiSettings/embeddingReindex.service';
+import { RagSweepService } from './ragSweep.service';
 
 @Module({
     imports: [AuthModule],
@@ -34,6 +41,8 @@ import { AiJobRunnerProvider } from '../aiJobs/aiJobRunner.provider';
     // would otherwise be read as `:entityType = 'ask'`.
     controllers: [
         CampaignsController,
+        CampaignSessionsController,
+        FactionRebuildController,
         PartyController,
         EntityMediaController,
         AskController,
@@ -42,6 +51,8 @@ import { AiJobRunnerProvider } from '../aiJobs/aiJobRunner.provider';
         // AskController sits where it does.
         AiJobsController,
         MyAiJobsController,
+        // Same reason: `:campaignId/scenes` must not be read as an entity type.
+        ScenesController,
         CampaignTableController,
         CharactersController,
         EntityCrudController,
@@ -52,6 +63,7 @@ import { AiJobRunnerProvider } from '../aiJobs/aiJobRunner.provider';
         CampaignMasterGuard,
         EntityMediaService,
         ImageGenerationService,
+        ScenesService,
         EntityProfileService,
         ReferenceImagesService,
         CampaignCoverService,
@@ -60,9 +72,12 @@ import { AiJobRunnerProvider } from '../aiJobs/aiJobRunner.provider';
         AskService,
         AiJobsService,
         QuestAuditService,
+        FactionRebuildService,
         CharacterBioService,
+        EmbeddingReindexService,
+        RagSweepService,
         AiJobRunnerProvider,
     ],
-    exports: [EntityMediaService, MergeService],
+    exports: [EntityMediaService, MergeService, EmbeddingReindexService, RagSweepService],
 })
 export class CampaignsModule {}

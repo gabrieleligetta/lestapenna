@@ -27,7 +27,11 @@ const defaultAppInfo = http.get('/api/v1/app-info', () =>
         license: 'AGPL-3.0',
     }));
 
-export const server = setupServer(emptyAiJobs, defaultAppInfo);
+// The protection notice is mounted by the shell on every guild page.
+const healthyResources = http.get('/api/v1/guilds/:guildId/resource-status', () =>
+    HttpResponse.json({ state: 'healthy', incidents: [], changes: [] }));
+
+export const server = setupServer(emptyAiJobs, defaultAppInfo, healthyResources);
 
 /** Every list endpoint answers with this envelope — see src/api/common/pagination.ts. */
 export function pageOf<T>(items: T[], total = items.length, limit = 25, offset = 0): Page<T> {

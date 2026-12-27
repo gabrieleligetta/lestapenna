@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
-import { useDialogBehaviour } from './useDialogBehaviour';
+import { createPortal } from 'react-dom';
+import { useBackdropDismiss, useDialogBehaviour } from './useDialogBehaviour';
+import { useRegisterModal } from './modalStack';
 import { useT } from '../i18n';
+import { Icon } from './icons';
 
 export interface LightboxImage {
     src: string;
@@ -19,6 +22,14 @@ export interface LightboxImage {
  * It borrows the modal's keyboard contract (Escape, focus trap, focus returned)
  * but none of its chrome — a frame with padding around a picture defeats the
  * point of enlarging it.
+ *
+ * **It portals to `document.body`, for the same reason `Modal` does.** Rendered
+ * where it was called from, it inherited whatever that place says about
+ * pictures: a faction's reference panel sizes its own `img` at 9rem square, and
+ * that rule — equally specific and written later — beat the lightbox's, so
+ * enlarging a reference produced a 144px thumbnail in the middle of a black
+ * screen. A dialog that covers the window has no business being a descendant of
+ * the thing that opened it.
  */
 export function ImageLightbox({
     src,
@@ -40,6 +51,8 @@ export function ImageLightbox({
 }) {
     const t = useT();
     const dialogRef = useDialogBehaviour(open, onClose);
+    const backdrop = useBackdropDismiss(onClose);
+    useRegisterModal(open);
     const all = images && images.length > 0 ? images : [{ src, alt }];
     const opened = Math.max(0, all.findIndex((image) => image.src === src));
     const [index, setIndex] = useState(opened);
@@ -65,8 +78,8 @@ export function ImageLightbox({
     const current = all[Math.min(index, all.length - 1)];
     const many = all.length > 1;
 
-    return (
-        <div className="image-lightbox" onClick={onClose}>
+    return createPortal(
+        <div className="image-lightbox" {...backdrop}>
             <div
                 ref={dialogRef}
                 className="image-lightbox__frame"
@@ -81,9 +94,7 @@ export function ImageLightbox({
                     onClick={onClose}
                     aria-label={t.common.close}
                 >
-                    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">
-                        <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                    </svg>
+                    <Icon name="close" />
                 </button>
 
                 {many && (
@@ -132,6 +143,7 @@ export function ImageLightbox({
                     </div>
                 )}
             </div>
-        </div>
+        </div>,
+        document.body,
     );
 }

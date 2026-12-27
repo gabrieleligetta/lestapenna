@@ -28,8 +28,21 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: '22'
-          cache: npm
+          node-version-file: .nvmrc
+          check-latest: true
+
+      - name: FFmpeg
+        # Tre suite scrivono un Ogg Opus vero e lo rileggono con ffprobe: sono
+        # l'unico posto dove «il file che il registratore produce è leggibile»
+        # è una misura invece di una speranza. Il runner Linux non porta
+        # ffmpeg; quello macOS lo ha già installato.
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Audit bot and web
+        run: |
+          npm audit --audit-level=high
+          npm audit --prefix web --audit-level=high
 
       - run: npm ci
 
@@ -39,7 +52,10 @@ jobs:
       - name: Test
         # --forceExit: qualche handle resta aperto a fine suite (Redis finto,
         # timer del monitor) e senza questo il job resterebbe appeso.
-        run: npx jest --silent --forceExit
+        env:
+          DB_PATH: ':memory:'
+          NODE_ENV: test
+        run: npm test -- --silent --forceExit
 
       - name: Build
         run: npm run build
@@ -53,12 +69,33 @@ jobs:
         run: |
           cd web
           npm ci
-          npx tsc --noEmit
+          # `npm run typecheck`, non `tsc --noEmit`: questo tsconfig.json è un
+          # file soluzione con `files: []` e solo riferimenti a progetti, quindi
+          # `--noEmit` qui non controlla niente e riporta successo. Sette file di
+          # traduzione con una chiave nel blocco sbagliato sono passati di qui
+          # senza che nessuno se ne accorgesse.
+          npm run typecheck
           npm run lint
           npm test
           npm run build
 
+      - name: Browser Playwright
+        working-directory: web
+        # The ordinary suite intercepts APIs. The CRUD suite starts an isolated
+        # API, a temporary SQLite database and a fake local Ollama endpoint.
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            npx playwright install --with-deps chromium
+          else
+            npx playwright install chromium
+          fi
+          npm run test:e2e
+          npm run test:e2e:crud
+
       - name: OpenAPI allineato
         # Se una rotta cambia senza rigenerare la spec, il client tipizzato
         # della web app descrive un'API che non esiste più.
+        env:
+          DB_PATH: ':memory:'
+          DB_SKIP_INIT: 'true'
         run: npm run openapi:check

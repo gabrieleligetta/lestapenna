@@ -3,17 +3,66 @@
  * Single card builder + shared batch loop (see entitySync.ts).
  */
 
-import { getNpcEntry, updateNpcEntry, clearNpcDirtyFlag, getDirtyNpcs, deleteNpcRagSummary, getNpcHistory } from '../../db';
-import { ingestEntitySnapshot, ingestGenericEvent } from '../rag';
-import { generateBio } from '../bio';
-import { syncDirtyInBatches, formatHistoryEvents, RAG_PRIORITY_FOOTER } from './entitySync';
+import { getNpc, updateNpcDossier, clearNpcDirtyFlag, getDirtyNpcs, deleteEntityCards, getNpcHistory } from '../../db';
+import type { NpcEntry } from '../../db/types';
+import { ingestEntitySnapshot } from '../rag';
+import { syncDirtyInBatches, formatHistoryEvents, manualBioOverride, RAG_PRIORITY_FOOTER } from './entitySync';
+import { officialNpcHeader } from '../rag/cardHeaders';
+import { createEntityRef } from '../../db/utils';
+import { logger } from '../../utils/logger';
+
+const log = logger('Sync/NPC');
 
 function buildNpcRagContent(npcName: string, role: string, status: string, bio: string): string {
-    return `[[SCHEDA UFFICIALE: ${npcName}]]
-RUOLO: ${role}
-STATO: ${status}
-BIOGRAFIA COMPLETA: ${bio}
+    return `${officialNpcHeader(npcName)}
+ROLE: ${role}
+STATUS: ${status}
+FULL BIOGRAPHY: ${bio}
 ${RAG_PRIORITY_FOOTER}`;
+}
+
+/** The dossier's card, by its ref — by its header when it was written before cards had one. */
+function dropNpcCard(campaignId: number, npc: { id: number; name: string }): void {
+    deleteEntityCards(campaignId, {
+        snapshotSessionId: 'DOSSIER_UPDATE', entityRef: createEntityRef('npc', npc.id), headerNeedle: officialNpcHeader(npc.name),
+    });
+}
+
+/**
+ * The dossier's card, written from what is already stored.
+ *
+ * No model is asked anything, which is what makes it usable on a rename: the biography does
+ * not change when the name does, but the card carries the name in its header and in its
+ * embedding, so it has to be written again or the Bard keeps answering under the old one.
+ * Measured in production: «Pier» was renamed to «Vierre» and its card kept the old name.
+ */
+export async function rebuildNpcCard(campaignId: number, npcId: number, minBioLength = 0): Promise<boolean> {
+    const npc = getNpc(npcId);
+    if (!npc) return false;
+    const bio = npc.description ?? '';
+    if (bio.length <= minBioLength) {
+        dropNpcCard(campaignId, npc);
+        return false;
+    }
+
+    const written = await ingestEntitySnapshot(
+        campaignId,
+        'DOSSIER_UPDATE',
+        buildNpcRagContent(npc.name, npc.role ?? '', npc.status ?? '', bio),
+        [npc.name],
+        undefined,
+        createEntityRef('npc', npc.id),
+    );
+    // The card is written, so the entity is no longer waiting for one. Without this the
+    // hourly sweep finds it again every hour and pays for the same embedding for ever —
+    // measured in production the first time it ran: eight cards written, eight still
+    // flagged, and every pass would have rewritten the same eight.
+    //
+    // Only if it really was written, though. An embedding failure is swallowed further down,
+    // so this used to lower the flag for a card that did not exist, and the sweep — the one
+    // thing that would have come back for it — never saw it again.
+    if (written) clearNpcDirtyFlag(npc.id);
+    return written;
 }
 
 /**
@@ -22,70 +71,31 @@ ${RAG_PRIORITY_FOOTER}`;
  */
 async function finalizeNpcSync(
     campaignId: number,
-    npcName: string,
+    npc: NpcEntry,
     role: string,
     status: string,
     description: string,
     minBioLength: number
 ): Promise<void> {
-    updateNpcEntry(campaignId, npcName, description, role);
+    updateNpcDossier(npc.id, { description, role });
 
+    let settled = true;
     if (description.length > minBioLength) {
-        await ingestEntitySnapshot(
+        settled = await ingestEntitySnapshot(
             campaignId,
             'DOSSIER_UPDATE',
-            buildNpcRagContent(npcName, role, status, description),
-            [npcName],
-            'DOSSIER'
+            buildNpcRagContent(npc.name, role, status, description),
+            [npc.name],
+            undefined,
+            createEntityRef('npc', npc.id),
         );
     } else {
-        deleteNpcRagSummary(campaignId, npcName);
+        dropNpcCard(campaignId, npc);
     }
 
-    clearNpcDirtyFlag(campaignId, npcName);
-}
-
-/**
- * Syncs the NPC dossier (LAZY - only when needed).
- */
-export async function syncNpcDossierIfNeeded(
-    campaignId: number,
-    npcName: string,
-    force: boolean = false
-): Promise<string | null> {
-    const npc = getNpcEntry(campaignId, npcName);
-    if (!npc) return null;
-
-    const needsSync = (npc as any).rag_sync_needed === 1;
-    if (!force && !needsSync) {
-        console.log(`[Sync] ${npcName} gia sincronizzato, skip.`);
-        return npc.description;
-    }
-
-    console.log(`[Sync] Avvio sync per ${npcName}...`);
-
-    const history = getNpcHistory(campaignId, npcName);
-
-    // When a manual_description exists, use it directly (even when empty) instead of the AI:
-    // the DM's manual data must never be rewritten by regeneration.
-    const manualDesc = (npc as any).manual_description;
-    let finalBio: string;
-    if (manualDesc !== null && manualDesc !== undefined) {
-        finalBio = manualDesc;
-        console.log(`[Sync] ${npcName}: Usando manual_description (${finalBio.length} chars)`);
-    } else {
-        finalBio = await generateBio('NPC', {
-            name: npcName,
-            role: npc.role || 'Sconosciuto',
-            currentDesc: npc.description || ''
-        }, history);
-    }
-
-    // Historical threshold of the single path: 100 chars (the batch uses 50)
-    await finalizeNpcSync(campaignId, npcName, npc.role || 'Sconosciuto', npc.status || 'Sconosciuto', finalBio, 100);
-
-    console.log(`[Sync] ${npcName} sincronizzato.`);
-    return finalBio;
+    // A card written, or a card deliberately not written: either way the dossier is no
+    // longer waiting. An embedding that could not be bought is neither, and keeps the flag.
+    if (settled) clearNpcDirtyFlag(npc.id);
 }
 
 /**
@@ -95,11 +105,13 @@ export async function syncAllDirtyNpcs(campaignId: number): Promise<number> {
     const dirtyNpcs = getDirtyNpcs(campaignId);
 
     if (dirtyNpcs.length === 0) {
-        console.log('[Sync] Nessun NPC da sincronizzare.');
+        log.info(`Campaign ${campaignId}: no dossier is waiting.`);
         return 0;
     }
 
-    console.log(`[Sync] 📥 Inizio sync per ${dirtyNpcs.length} NPC...`);
+    log.info(`Campaign ${campaignId}: ${dirtyNpcs.length} dossiers to sync`, {
+        entities: dirtyNpcs.map((npc: any) => npc.name).join(', '),
+    });
 
     return syncDirtyInBatches(dirtyNpcs, 'NPC',
         (npc: any) => ({
@@ -109,22 +121,15 @@ export async function syncAllDirtyNpcs(campaignId: number): Promise<number> {
                 name: npc.name,
                 role: npc.role || 'Sconosciuto',
                 currentDesc: npc.description || '',
-                manualDescription: npc.manual_description || undefined
+                // Through the shared reader, never a truthiness check: `''` is a DM who
+                // deliberately blanked the bio, and `|| undefined` used to turn that into
+                // «nobody wrote one» — handing the entity straight back to the model.
+                manualDescription: manualBioOverride(npc) ?? undefined,
             },
-            history: formatHistoryEvents(getNpcHistory(campaignId, npc.name) as any)
+            history: formatHistoryEvents(getNpcHistory(npc.id) as any)
         }),
         async (npc: any, newDesc: string) => {
-            await finalizeNpcSync(campaignId, npc.name, npc.role || 'Sconosciuto', npc.status || 'Sconosciuto', newDesc, 50);
-            console.log(`[Sync] ✅ ${npc.name} sincronizzato.`);
+            await finalizeNpcSync(campaignId, npc, npc.role || 'Sconosciuto', npc.status || 'Sconosciuto', newDesc, 50);
         }
     );
-}
-
-/**
- * Sync manuale di un dossier NPC specifico (Compatibilità Legacy).
- */
-export async function syncNpcDossier(campaignId: number, npcName: string, description: string, role: string | null, status: string | null) {
-    const content = `DOSSIER NPC: ${npcName}. RUOLO: ${role || 'Sconosciuto'}. STATO: ${status || 'Sconosciuto'}. DESCRIZIONE: ${description}`;
-    console.log(`[RAG] 🔄 Sync Dossier per ${npcName}...`);
-    await ingestGenericEvent(campaignId, 'DOSSIER_SYNC', content, [npcName], 'DOSSIER');
 }

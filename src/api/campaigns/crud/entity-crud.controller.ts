@@ -37,15 +37,30 @@ import {
 import { EntityCrudService } from './entity-crud.service';
 import {
     CRUD_ENTITY_TYPES,
+    EVENT_EDITABLE_TYPES,
     CrudEntityType,
     CrudRow,
     isCrudEntityType,
+    isEventEditableType,
+    type EventEditableType,
 } from './entity-crud.registry';
 import { projectEntity } from './entity-crud.projection';
 
 function parseEntityType(value: unknown): CrudEntityType {
     if (!isCrudEntityType(value)) {
         throw new BadRequestException(`entityType must be one of: ${CRUD_ENTITY_TYPES.join(', ')}`);
+    }
+    return value;
+}
+
+/**
+ * Wider than `parseEntityType`, and only the two event routes use it: a player character cannot be
+ * created or deleted here — that is an account operation — but the line in the chronicle that says
+ * they did something they did not do is a correction like any other.
+ */
+function parseEventEntityType(value: unknown): EventEditableType {
+    if (!isEventEditableType(value)) {
+        throw new BadRequestException(`entityType must be one of: ${EVENT_EDITABLE_TYPES.join(', ')}`);
     }
     return value;
 }
@@ -96,11 +111,11 @@ export class EntityCrudController {
         @Req() request: AuthenticatedRequest,
         @Param('entityType') rawType: string,
         @Body() body: unknown,
-    ): EntityMutationResultDto {
+    ): Promise<EntityMutationResultDto> {
         assertMutationOrigin(request);
         const entityType = parseEntityType(rawType);
-        const created = this.crud.create(entityType, request.campaignId!, body);
-        return this.toMutationResult(entityType, created);
+        return this.crud.create(entityType, request.campaignId!, body)
+            .then(created => this.toMutationResult(entityType, created));
     }
 
     @Patch(':campaignId/:entityType/:shortId')
@@ -114,11 +129,11 @@ export class EntityCrudController {
         @Param('entityType') rawType: string,
         @Param('shortId') shortId: string,
         @Body() body: unknown,
-    ): EntityMutationResultDto {
+    ): Promise<EntityMutationResultDto> {
         assertMutationOrigin(request);
         const entityType = parseEntityType(rawType);
-        const updated = this.crud.update(entityType, request.campaignId!, shortId, body);
-        return this.toMutationResult(entityType, updated);
+        return this.crud.update(entityType, request.campaignId!, shortId, body)
+            .then(updated => this.toMutationResult(entityType, updated));
     }
 
     /**
@@ -175,9 +190,9 @@ export class EntityCrudController {
         @Body() body: EventMutationDto,
     ): void {
         assertMutationOrigin(request);
-        const entityType = parseEntityType(rawType);
+        const entityType = parseEventEntityType(rawType);
         const campaignId = request.campaignId!;
-        const entity = this.crud.require(entityType, campaignId, shortId);
+        const entity = this.crud.requireForEvents(entityType, campaignId, shortId);
         const { table, row } = this.crud.requireEvent(
             entityType, campaignId, entity, parseEventId(rawEventId),
         );
@@ -196,9 +211,9 @@ export class EntityCrudController {
         @Param('eventId') rawEventId: string,
     ): void {
         assertMutationOrigin(request);
-        const entityType = parseEntityType(rawType);
+        const entityType = parseEventEntityType(rawType);
         const campaignId = request.campaignId!;
-        const entity = this.crud.require(entityType, campaignId, shortId);
+        const entity = this.crud.requireForEvents(entityType, campaignId, shortId);
         const { table, row } = this.crud.requireEvent(
             entityType, campaignId, entity, parseEventId(rawEventId),
         );
@@ -237,7 +252,7 @@ export class EntityCrudController {
             created_at: row.created_at ?? row.start_timestamp ?? null,
             macro_location: row.macro_location,
             micro_location: row.micro_location,
-            is_entity_snapshot: Boolean(snapshotSessionId) && row.session_id === snapshotSessionId,
+            is_entity_snapshot: Boolean(snapshotSessionId) && row.card_kind === snapshotSessionId,
         }));
         return page(items, rows.length, pagination);
     }

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { MEDIA } from '../breakpoints';
@@ -26,6 +26,8 @@ interface Props<T> {
     /** Row key, and the detail URL when `href` is given. */
     rowKey: (row: T) => string;
     href?: (row: T) => string;
+    /** Prose for each row. Given, the rows are cards at every width: prose has no column to live in. */
+    body?: (row: T) => ReactNode;
     caption?: string;
     sort?: SortState;
     /** Optional row selection (e.g. merge flow): when `onToggleSelect` is provided,
@@ -48,13 +50,24 @@ interface Props<T> {
  * whole page sideways.
  *
  * The first cell is a real <Link>, not a row onClick: a click handler cannot be
- * opened in a new tab, copied, or reached by keyboard.
+ * opened in a new tab, copied, or reached by keyboard. The rest of the row only
+ * forwards its click to that link.
  */
+function followRowLink(event: MouseEvent<HTMLTableRowElement>) {
+    // A control in the row answers for itself, and so does a sentence being selected.
+    if ((event.target as HTMLElement).closest('a, button, input, label') || window.getSelection()?.toString()) return;
+    const { metaKey, ctrlKey, shiftKey } = event;
+    event.currentTarget.querySelector('a')?.dispatchEvent(
+        new window.MouseEvent('click', { bubbles: true, cancelable: true, metaKey, ctrlKey, shiftKey }),
+    );
+}
+
 export function DataTable<T>({
     columns,
     rows,
     rowKey,
     href,
+    body,
     caption,
     sort,
     selected,
@@ -91,7 +104,7 @@ export function DataTable<T>({
         );
     }
 
-    if (!isWide) {
+    if (!isWide || body) {
         const sortableColumns = sort ? columns.filter((column) => column.sortKey) : [];
         const directionLabel = sort?.direction === 'desc' ? sort.descendingLabel : sort?.ascendingLabel;
         return (
@@ -123,7 +136,7 @@ export function DataTable<T>({
                     </button>
                 </div>
             )}
-            <ul className="data-cards">
+            <ul className={`data-cards${body ? ' data-cards--grid' : ''}`}>
                 {rows.map((row, rowIndex) => {
                     const [first, ...rest] = columns;
                     const title = cell(row, first);
@@ -138,6 +151,7 @@ export function DataTable<T>({
                                 {selectable && <span className="data-card-select">{checkbox(row, key)}</span>}
                                 {url ? <Link to={url}>{title}</Link> : title}
                             </div>
+                            {body?.(row) && <p className="data-card-body">{body(row)}</p>}
                             <dl className="data-card-fields">
                                 {rest.map((column) => (
                                     <div key={column.key}>
@@ -206,7 +220,11 @@ export function DataTable<T>({
                         const url = href?.(row);
                         const key = rowKey(row);
                         return (
-                            <tr key={`${key}-${rowIndex}`} className={selected?.has(key) ? 'is-selected' : undefined}>
+                            <tr
+                                key={`${key}-${rowIndex}`}
+                                className={[url && 'is-link', selected?.has(key) && 'is-selected'].filter(Boolean).join(' ') || undefined}
+                                onClick={url ? followRowLink : undefined}
+                            >
                                 {selectable && <td className="td-select">{checkbox(row, key)}</td>}
                                 {columns.map((column, i) => (
                                     <td key={column.key}>

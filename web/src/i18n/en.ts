@@ -305,7 +305,7 @@ export const en = {
         tokens: (formatted: string) => `${formatted} tokens`,
         pageNavigation: 'Pages of this chronicle',
         jumpToSection: 'Jump to a part of the evening',
-        turnHint: 'Click a page to turn it, drag it across, or use the \u2190 and \u2192 keys.',
+        turnHint: 'Click a page to turn it, drag it across, or use the mouse wheel or the \u2190 and \u2192 keys.',
         previousPageHint: 'Previous page (\u2190)',
         nextPageHint: 'Next page (\u2192)',
         previousPage: 'Previous page',

@@ -959,12 +959,16 @@
 }
 
 @media (min-width: 640px) {
-  .breadcrumbs__up {
+  .breadcrumbs__up:not(.breadcrumbs__up--detail) {
     display: none;
   }
 
   .breadcrumbs ol {
     display: flex;
+  }
+
+  .breadcrumbs ol:has(+ .breadcrumbs__up--detail) {
+    margin-bottom: var(--space-1);
   }
 }
 
@@ -2039,14 +2043,18 @@
   text-decoration: none;
 }
 
-.member-head .card-title::after {
+.member-head .card-title::after,
+.data-card-title > a::after,
+.world-timeline__description a::after {
   position: absolute;
   inset: 0;
   border-radius: inherit;
   content: '';
 }
 
-.member-card .entity-thumbnail--zoomable {
+.member-card .entity-thumbnail--zoomable,
+.data-card :is(input, button),
+.world-timeline__meta .session-link {
   position: relative;
   z-index: 1;
 }
@@ -2217,6 +2225,14 @@
   font-weight: 600;
 }
 
+.entity-table tr.is-link {
+  cursor: pointer;
+}
+
+.entity-table tr.is-link:hover td {
+  background: color-mix(in srgb, var(--spell) 5%, var(--surface));
+}
+
 .entity-name-cell {
   display: inline-flex;
   align-items: center;
@@ -2321,7 +2337,35 @@
   white-space: nowrap;
 }
 
+.data-cards--grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+}
+
+.data-cards--grid .data-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.data-cards--grid .data-card-fields {
+  margin-top: auto;
+}
+
+.data-card-body {
+  display: -webkit-box;
+  margin: 0 0 var(--space-4);
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+}
+
+.data-card:has(.data-card-title > a):hover,
+.world-timeline__card:has(.world-timeline__description a):hover {
+  border-color: color-mix(in srgb, var(--spell) 32%, var(--border));
+  box-shadow: var(--shadow-md);
+}
+
 .data-card {
+  position: relative;
   border: 1px solid var(--border);
   border-radius: var(--radius-4);
   background: var(--surface);
@@ -4068,6 +4112,7 @@
 }
 
 .world-timeline__card {
+  position: relative;
   margin-bottom: var(--space-5);
   padding: var(--space-4) var(--space-5);
   border: 1px solid var(--border);

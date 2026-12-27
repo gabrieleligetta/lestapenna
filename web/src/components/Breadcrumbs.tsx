@@ -93,16 +93,11 @@ export function Breadcrumbs() {
     // On a phone the full trail was six wrapped lines of names the scope seal
     // already carries, pushing the page itself past half the screen. One step
     // up is the whole of what a trail is used for there.
+    // Inside a single sheet or chronicle it stays on every screen, under the trail.
     const parent = [...crumbs].reverse().find((crumb) => crumb.to);
 
     return (
         <nav className="breadcrumbs" aria-label={t.nav.breadcrumbs}>
-            {parent && (
-                <Link className="breadcrumbs__up" to={parent.to!}>
-                    <Icon name="arrowLeft" />
-                    <span>{parent.label}</span>
-                </Link>
-            )}
             <ol>
                 {crumbs.map((crumb, i) => {
                     const isLast = i === crumbs.length - 1;
@@ -120,6 +115,12 @@ export function Breadcrumbs() {
                     );
                 })}
             </ol>
+            {parent && (
+                <Link className={`breadcrumbs__up${entityId || sessionId ? ' breadcrumbs__up--detail' : ''}`} to={parent.to!}>
+                    <Icon name="arrowLeft" />
+                    <span>{parent.label}</span>
+                </Link>
+            )}
         </nav>
     );
 }

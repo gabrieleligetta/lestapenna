@@ -44,6 +44,25 @@ describe('DataTable', () => {
         expect(screen.getByRole('link', { name: 'Corvo' })).toHaveAttribute('href', '/npcs/de34f');
     });
 
+    it('follows the link from anywhere on the row', async () => {
+        render(1024);
+        const link = screen.getByRole('link', { name: 'Helena' });
+        const followed = vi.fn((event: Event) => event.preventDefault());
+        link.addEventListener('click', followed);
+
+        await userEvent.click(screen.getByText('Innkeeper'));
+        expect(followed).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows rows with prose as cards at every width', () => {
+        setViewportWidth(1024);
+        renderWithProviders(
+            <DataTable columns={COLUMNS} rows={ROWS} rowKey={(row) => row.id} body={(row) => `About ${row.name}`} />,
+        );
+        expect(screen.queryByRole('table')).toBeNull();
+        expect(screen.getByText('About Helena')).toBeInTheDocument();
+    });
+
     it('renders a real table above the 640px breakpoint', () => {
         render(1024);
 

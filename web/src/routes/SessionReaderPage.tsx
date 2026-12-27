@@ -94,6 +94,9 @@ type TurnDirection = 'previous' | 'next';
 
 const DRAG_COMMIT_THRESHOLD = 0.32;
 const DRAG_MOVE_THRESHOLD = 6;
+/** Silence that ends a gesture of the wheel, and the travel that makes one a page. */
+const WHEEL_QUIET_MS = 150;
+const WHEEL_TURN_PX = 30;
 /** Must match the `transition: transform` duration of .session-diary-leaf. The
  *  spread underneath is swapped at half of it, while the turning sheet stands
  *  edge-on and hides the change. Paper has weight: under about half a second
@@ -579,7 +582,9 @@ function SessionDiary({
     const t = useT();
     const title = session.title ?? t.sessions.untitled;
 
+    const pagesRef = useRef<HTMLDivElement>(null);
     const columnsRef = useRef<HTMLDivElement>(null);
+    const wheelRef = useRef({ at: 0, travel: 0, turning: false });
     const leafRef = useRef<HTMLDivElement>(null);
     const frontRef = useRef<HTMLDivElement>(null);
     const backRef = useRef<HTMLDivElement>(null);
@@ -907,6 +912,36 @@ function SessionDiary({
         return () => window.removeEventListener('keydown', onKeyDown);
     });
 
+    /** One gesture of the wheel, one page — but only once the page itself has
+     *  nowhere left to scroll that way, and never while it is still scrolling:
+     *  what a gesture is for is settled by its first event. A gesture ends when
+     *  the wheel has been quiet, which is what a trackpad's glide needs.
+     *  Not `onWheel`: React listens passively, and this has to stop the scroll. */
+    useEffect(() => {
+        const pages = pagesRef.current;
+        if (!pages) return;
+        const onWheel = (event: WheelEvent) => {
+            if (event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+            const forward = event.deltaY > 0;
+            const gesture = wheelRef.current;
+            if (event.timeStamp - gesture.at > WHEEL_QUIET_MS) {
+                const reader = (pages.closest('.session-reader') ?? pages).getBoundingClientRect();
+                const inView = forward ? reader.bottom <= window.innerHeight + 1 : reader.top >= -1;
+                gesture.turning = inView && (forward ? canNext : canPrevious);
+                gesture.travel = 0;
+            }
+            gesture.at = event.timeStamp;
+            if (!gesture.turning) return;
+            event.preventDefault();
+            const before = Math.abs(gesture.travel);
+            // Firefox counts a mouse wheel in lines.
+            gesture.travel += event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
+            if (before < WHEEL_TURN_PX && Math.abs(gesture.travel) >= WHEEL_TURN_PX) beginTurn(forward ? 'next' : 'previous');
+        };
+        pages.addEventListener('wheel', onWheel, { passive: false });
+        return () => pages.removeEventListener('wheel', onWheel);
+    });
+
     const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
         // A sheet already in the air is not a reason to ignore the hand: it is
         // the reader asking for the page after this one. beginTurn lands it.
@@ -1076,6 +1111,7 @@ function SessionDiary({
                     columns, and the column gap doubling as the spine. */}
                 <div
                     className="session-diary-pages"
+                    ref={pagesRef}
                     onPointerDown={onPointerDown}
                     onPointerMove={onPointerMove}
                     onPointerUp={endDrag}
@@ -1250,10 +1286,35 @@ export function SessionReaderPage() {
                     {t.common.loading}
                 </span>
             )}
+            <div className="session-book-stage">
+                <div className="session-book-frame">
+                    <SessionDiary
+                        session={session}
+                        campaignId={campaignId}
+                        base={base}
+                        reducedMotion={reducedMotion}
+                        titleRef={headingRef}
+                        indexUrl={indexUrl}
+                        onFollowNext={(event, target) => void navigateWithTurn(event, target, 'next')}
+                    />
+                    {!next && (
+                        <span className="session-book__closing-edge">
+                            <span className="visually-hidden">{t.sessions.endOfChronicle}</span>
+                        </span>
+                    )}
+                    {turning && (
+                        <div className={`session-turning-page session-turning-page--${turning}`} aria-hidden="true">
+                            <span className="session-turning-page__front" />
+                            <span className="session-turning-page__back" />
+                        </div>
+                    )}
+                </div>
+            </div>
+
             {/* Which chronicle you are reading is a different question from which
                 page of it you are on, so the two answers never share a shape:
-                named links on a shelf above the book, an unnamed page counter
-                below it. Two bare arrows on either side of the spine could only
+                named links on a shelf below the book, an unnamed page counter
+                under its pages. Above it, an arrow is only ever the way back. Two bare arrows on either side of the spine could only
                 be told apart by guessing. */}
             <nav className="session-shelf" aria-label={t.sessions.readerNavigation}>
                 {previous ? (
@@ -1286,31 +1347,6 @@ export function SessionReaderPage() {
                     <span className="session-shelf__step" aria-hidden="true" />
                 )}
             </nav>
-
-            <div className="session-book-stage">
-                <div className="session-book-frame">
-                    <SessionDiary
-                        session={session}
-                        campaignId={campaignId}
-                        base={base}
-                        reducedMotion={reducedMotion}
-                        titleRef={headingRef}
-                        indexUrl={indexUrl}
-                        onFollowNext={(event, target) => void navigateWithTurn(event, target, 'next')}
-                    />
-                    {!next && (
-                        <span className="session-book__closing-edge">
-                            <span className="visually-hidden">{t.sessions.endOfChronicle}</span>
-                        </span>
-                    )}
-                    {turning && (
-                        <div className={`session-turning-page session-turning-page--${turning}`} aria-hidden="true">
-                            <span className="session-turning-page__front" />
-                            <span className="session-turning-page__back" />
-                        </div>
-                    )}
-                </div>
-            </div>
         </div>
     );
 }

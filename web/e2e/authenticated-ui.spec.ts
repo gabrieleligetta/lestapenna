@@ -442,3 +442,47 @@ test('the transcript tools stay inside their own panel at every width', async ({
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
         .toBe(true);
 });
+
+test('the wheel turns one page per gesture, once the page has nowhere left to scroll', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop-chromium', 'A wheel is a desktop thing.');
+    await page.setViewportSize({ width: 1440, height: 1400 });
+    await page.goto('/app/guilds/g1/campaigns/1/sessions/s1');
+    const count = page.locator('.session-diary-page-count');
+    await expect(count).toBeVisible();
+    const opening = await count.textContent();
+
+    await page.locator('.session-diary-pages').hover();
+    await page.mouse.wheel(0, 100);
+    await expect.poll(() => count.textContent()).not.toBe(opening);
+    await page.waitForTimeout(300);
+    await page.mouse.wheel(0, -100);
+    await expect.poll(() => count.textContent()).toBe(opening);
+
+    // Too short to hold the book: the wheel scrolls, and the page stays.
+    await page.setViewportSize({ width: 1440, height: 500 });
+    await page.waitForTimeout(300);
+    const settled = await count.textContent();
+    await page.locator('.session-diary-pages').hover({ position: { x: 300, y: 40 } });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.mouse.wheel(0, 100);
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+    expect(await count.textContent()).toBe(settled);
+});
+
+test('a chronicle and a sheet both carry the way back, under the trail', async ({ page }) => {
+    await page.goto('/app/guilds/g1/campaigns/1/sessions/s1');
+    const back = page.locator('.breadcrumbs__up');
+    await expect(back).toBeVisible();
+    await back.click();
+    await expect(page).toHaveURL(/\/campaigns\/1\/sessions$/);
+});
+
+test('a row, or its card on a phone, opens the sheet from anywhere but its controls', async ({ page }) => {
+    await page.goto('/app/guilds/g1/campaigns/1/npcs');
+    await page.getByRole('checkbox', { name: /Ilyra/ }).click();
+    await expect(page).toHaveURL(/\/npcs$/);
+    // By position, because on a phone it is the title's link that covers the card.
+    const role = (await page.getByText('Keeper of the Glass Tower').boundingBox())!;
+    await page.mouse.click(role.x + role.width / 2, role.y + role.height / 2);
+    await expect(page).toHaveURL(/\/npcs\/ilyra$/);
+});

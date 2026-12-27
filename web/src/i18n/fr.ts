@@ -305,7 +305,7 @@ export const fr = {
         tokens: (formatted: string) => `${formatted} jetons`,
         pageNavigation: 'Pages de cette chronique',
         jumpToSection: "Aller \u00e0 une partie de la soir\u00e9e",
-        turnHint: 'Cliquez sur une page pour la tourner, faites-la glisser, ou utilisez les touches \u2190 et \u2192.',
+        turnHint: 'Cliquez sur une page pour la tourner, faites-la glisser, ou utilisez la molette ou les touches \u2190 et \u2192.',
         previousPageHint: 'Page pr\u00e9c\u00e9dente (\u2190)',
         nextPageHint: 'Page suivante (\u2192)',
         previousPage: 'Page précédente',

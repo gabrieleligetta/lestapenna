@@ -259,7 +259,7 @@ describe('what a retry line is allowed to hide', () => {
     it('still strips a key, on the strength of its one long random run', () => {
         const key = ['sk', 'proj', 'example', 'AbC123XyZ789def'].join('-');
         expect(redactKeyLike(`Incorrect API key provided: ${key}`)).not.toContain(key);
-        expect(redactKeyLike('AIzaSyB1cD3fG5hJ7kL9mN0pQ2rS4tU6vW8xY0z')).toBe('***'); // gitleaks:allow — synthetic pattern
+        expect(redactKeyLike(['AIza', 'SyB1cD3fG5hJ7kL9mN0pQ2rS4tU6vW8xY0z'].join(''))).toBe('***');
         // Every part short, and still a credential: the shape rule alone let this one
         // through, and an existing test on the key-verification endpoint caught it.
         expect(redactKeyLike('Incorrect API key provided: sk-da-provare-9999'))

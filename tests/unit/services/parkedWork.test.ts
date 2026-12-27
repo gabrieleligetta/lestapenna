@@ -8,6 +8,9 @@ import { ownerWaitExpired } from '../../../src/services/sessionProcessing';
 import { guildArchiveBacklog, sessionNextArchiveAttemptAt } from '../../../src/services/archiveUploadOutbox';
 import { config } from '../../../src/config';
 
+/** Assembled here, so that no scanner takes the example for a real key. */
+const FAKE_KEY = ['sk', 'abc123def456ghi789jkl'].join('-');
+
 const GUILD = 'guild-1';
 const OTHER_GUILD = 'guild-2';
 
@@ -95,8 +98,8 @@ describe('what a stopped session remembers', () => {
         seedSession('session-1', GUILD);
         // Providers echo the key back inside their own refusal, and this is the
         // string that reaches the settings page and the session card.
-        sessionPhaseManager.markFailed('session-1', 'Incorrect API key provided: sk-abc123def456ghi789jkl'); // gitleaks:allow
-        expect(sessionPhaseManager.getPhase('session-1')?.lastError).not.toContain('sk-abc123def456ghi789jkl');
+        sessionPhaseManager.markFailed('session-1', 'Incorrect API key provided: ' + FAKE_KEY);
+        expect(sessionPhaseManager.getPhase('session-1')?.lastError).not.toContain(FAKE_KEY);
     });
 });
 

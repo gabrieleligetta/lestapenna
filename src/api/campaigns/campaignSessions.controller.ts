@@ -50,7 +50,7 @@ import {
 } from '../../services/backup';
 import { analystEntryShortId } from '../../services/entityResolver';
 import { recoverSession } from '../../services/sessionRecovery';
-import { campaignSpeaker } from '../../services/worldReadiness';
+import { campaignSpeaker, campaignSpeakerName } from '../../services/worldReadiness';
 import { sessionPhaseManager } from '../../services/SessionPhaseManager';
 import { sessionResourceWait } from '../../services/sessionResourceWait';
 import { indexedRecordingNames } from '../../services/storageInventory';
@@ -185,7 +185,8 @@ export class CampaignSessionsController {
             lostFragments: recordingRepository.getSessionLostFragments(sessionId).map((fragment) => ({
                 filename: fragment.filename,
                 userId: fragment.user_id,
-                characterName: fragment.character_name_snapshot,
+                characterName: fragment.character_name_snapshot
+                    ?? (fragment.user_id ? campaignSpeakerName(request.campaignId!, fragment.user_id) : null),
                 timestamp: fragment.timestamp,
                 macroLocation: fragment.macro_location,
                 microLocation: fragment.micro_location,
@@ -347,7 +348,8 @@ export class CampaignSessionsController {
         // It refuses when the named phrase is not in the fragment, rather than
         // overwrite the ones that are. Saying so beats a silent no-op that looks
         // like a save.
-        const saved = recordingRepository.saveManualTranscription(filename, text, body?.offsetStart ?? null);
+        const speaker = recording.user_id ? campaignSpeaker(request.campaignId!, recording.user_id) : undefined;
+        const saved = recordingRepository.saveManualTranscription(filename, text, body?.offsetStart ?? null, speaker);
         if (!saved) throw new BadRequestException('Questa battuta non esiste più in questo frammento');
         // A corrected line is a labelled example too: its audio joins the dataset.
         void copyToHallucinationDataset(filename, sessionId);
@@ -659,7 +661,9 @@ export class CampaignSessionsController {
             participants: sessionParticipants.map((participant) => ({
                 userId: participant.user_id,
                 characterShortId: participant.character_short_id,
-                characterName: participant.character_name,
+                // The name is stamped on a recording when it is transcribed: before that, or when
+                // it never was, the seat still says who it is.
+                characterName: participant.character_name ?? campaignSpeakerName(request.campaignId!, participant.user_id),
                 image: participant.character_id === null
                     ? null
                     : this.entityMedia.imageFromMap(referenceImages, 'character', String(participant.character_id)),

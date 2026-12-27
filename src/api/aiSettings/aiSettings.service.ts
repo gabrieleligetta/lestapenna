@@ -109,7 +109,7 @@ import {
     type ResourceStatusDto,
     type ResourceChangeDto,
 } from './aiSettings.dto';
-import { aiResource, OBJECT_STORAGE_RESOURCE, resourceProtection } from '../../services/resourceProtection';
+import { aiResource, neverWorked, OBJECT_STORAGE_RESOURCE, resourceProtection, wasInUse } from '../../services/resourceProtection';
 import {
     emergencyDisableCredential as disableCredentialNow,
     cancelCredentialChange,
@@ -324,7 +324,7 @@ export class AiSettingsService extends StorageSettingsService {
 
         if (tenantSecretsRepository.getMeta({
             scope: 'guild', scopeId: guildId, secretKey,
-        })) {
+        }) && !neverWorked(guildId, secretKey, aiResource(provider))) {
             throw new ConflictException({
                 code: 'CREDENTIAL_ROTATION_REQUIRED',
                 message: `Use verify-and-schedule to replace an active ${provider} credential safely.`,
@@ -446,11 +446,12 @@ export class AiSettingsService extends StorageSettingsService {
             || resourceProtection.activeChanges(guildId).some(change => change.resource === aiResource(provider))) {
             throw new ConflictException('The credential changed during verification. Verify the current credential again.');
         }
+        const inUse = wasInUse(guildId, secretKey, aiResource(provider));
         tenantSecretsRepository.markVerification(identity, probe.status, probe.detail ?? '');
         if (probe.status === 'OK') {
             resourceProtection.resolveIncident(guildId, aiResource(provider));
-        } else if (probe.status === 'AUTH_FAILED' || probe.status === 'QUOTA_EXHAUSTED'
-            || probe.status === 'UNDECRYPTABLE') {
+        } else if (inUse && (probe.status === 'AUTH_FAILED' || probe.status === 'QUOTA_EXHAUSTED'
+            || probe.status === 'UNDECRYPTABLE')) {
             resourceProtection.openIncident(guildId, aiResource(provider), probe.status, probe.detail);
         }
         invalidateTenant(guildId);

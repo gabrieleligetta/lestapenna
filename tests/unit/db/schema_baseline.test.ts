@@ -58,7 +58,7 @@ describe('Schema baseline', () => {
         ).all();
         const digest = createHash('sha256').update(JSON.stringify(objects)).digest('hex');
 
-        expect(digest).toBe('be74fbdc9c2979bed00ba2a4697adcb5b2d13fdbeaced2188d26491b76cdb3f6');
+        expect(digest).toBe('cc74930a6a08312256034090512ba45f354f7dd4d60d16f287f68f20bc0d11f9');
     });
 
     it('ends at the last migration: user_version records every step applied', () => {

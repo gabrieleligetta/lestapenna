@@ -60,6 +60,17 @@ describe('lost fragments', () => {
         expect(recordingRepository.getSessionLostFragments('session-1')).toEqual([]);
     });
 
+    it('stamps who was speaking on a hole, and never over a name already there', () => {
+        seed('nameless.ogg', 'ERROR', 'x');
+        db.prepare("UPDATE recordings SET character_name_snapshot = NULL WHERE filename = 'nameless.ogg'").run();
+        seed('named.ogg', 'ERROR', 'x');
+        for (const file of ['nameless.ogg', 'named.ogg']) {
+            recordingRepository.saveManualTranscription(file, 'Parole.', null, { name: 'Dungeon Master', characterId: null });
+        }
+        expect(recordingRepository.getRecording('nameless.ogg')!.character_name_snapshot).toBe('Dungeon Master');
+        expect(recordingRepository.getRecording('named.ogg')!.character_name_snapshot).toBe('Alia');
+    });
+
     it('closes the hole as a transcription like any other, and marks it manual', () => {
         seed('lost.ogg', 'ERROR', 'GEMINI_BATCH_UNRECOVERED_RESULT: lost.ogg');
 

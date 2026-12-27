@@ -139,7 +139,7 @@ describe('a session stopped with nothing of its own in error', () => {
 
     it('still offers to pick the evening up again', () => {
         render(stuck);
-        expect(screen.getByRole('button', { name: /retry|try again/i })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /resume/i })).toBeInTheDocument();
     });
 
     it('points at the words, so the holes can be read and typed out', () => {

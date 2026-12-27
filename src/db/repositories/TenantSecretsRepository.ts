@@ -52,6 +52,8 @@ export interface TenantSecretMeta {
     lastVerifiedAt: number | null;
     verifyStatus: SecretVerifyStatus | null;
     verifyError: string | null;
+    /** When a check last succeeded. A later failure does not clear it. */
+    workedAt: number | null;
 }
 
 interface SecretRow {
@@ -70,6 +72,7 @@ interface SecretRow {
     last_verified_at: number | null;
     verify_status: SecretVerifyStatus | null;
     verify_error: string | null;
+    worked_at: number | null;
 }
 
 function toMeta(row: SecretRow): TenantSecretMeta {
@@ -85,13 +88,14 @@ function toMeta(row: SecretRow): TenantSecretMeta {
         lastVerifiedAt: row.last_verified_at,
         verifyStatus: row.verify_status,
         verifyError: row.verify_error,
+        workedAt: row.worked_at,
     };
 }
 
 const SELECT_META = `
     SELECT scope, scope_id, secret_key, key_version, fingerprint, hint,
            created_at, updated_at, updated_by,
-           last_verified_at, verify_status, verify_error
+           last_verified_at, verify_status, verify_error, worked_at
     FROM tenant_secrets
 `;
 
@@ -165,6 +169,9 @@ export const tenantSecretsRepository = {
         if (!candidate) return false;
         const promote = db.transaction(() => {
             tenantSecretsRepository.put(target, candidate.reveal(), updatedBy);
+            // Only a candidate that passed its check is promoted.
+            db.prepare('UPDATE tenant_secrets SET worked_at = ? WHERE scope = ? AND scope_id = ? AND secret_key = ?')
+                .run(Date.now(), target.scope, target.scopeId, target.secretKey);
             tenantSecretsRepository.remove(source);
         });
         promote();
@@ -221,9 +228,9 @@ export const tenantSecretsRepository = {
     ): void {
         db.prepare(`
             UPDATE tenant_secrets
-            SET last_verified_at = ?, verify_status = ?, verify_error = ?
+            SET last_verified_at = ?, verify_status = ?, verify_error = ?, worked_at = COALESCE(?, worked_at)
             WHERE scope = ? AND scope_id = ? AND secret_key = ?
-        `).run(Date.now(), status, error, identity.scope, identity.scopeId, identity.secretKey);
+        `).run(Date.now(), status, error, status === 'OK' ? Date.now() : null, identity.scope, identity.scopeId, identity.secretKey);
     },
 
     /**

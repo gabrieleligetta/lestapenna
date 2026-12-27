@@ -314,7 +314,9 @@ function DmSetupPanel({ campaignId, mayNominate, masters }: {
             ) : mayNominate ? (
                 <>
                     <p className="form-error" role="status">{t.setup.masterMissing}</p>
-                    <p className="settings-hint">{t.setup.masterNominationHint}</p>
+                    <p className="settings-hint">
+                        {candidates.length === 0 ? t.setup.masterNominationEmpty : t.setup.masterNominationHint}
+                    </p>
                     <ul className="my-character__past-list">
                         {candidates.map((member) => (
                             <li key={member.user_id}>

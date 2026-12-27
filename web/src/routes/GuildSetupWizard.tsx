@@ -18,7 +18,7 @@ import { ErrorState, Loading } from '../components/StateViews';
 import { FormFeedback } from '../components/FormFeedback';
 import { Stepper } from '../components/Stepper';
 import { PROVIDER_CONSOLE, providerName } from '../components/aiLabels';
-import { verifiedProviders } from '../components/aiProviders';
+import { OFFERED_PROVIDERS, verifiedProviders } from '../components/aiProviders';
 import { TierPicker } from './GuildAiSettingsPage';
 import { TranscriptionSettings } from './TranscriptionSettings';
 import { StorageSettings } from './StorageSettings';
@@ -34,10 +34,10 @@ import { ReadOnlyNotice } from '../components/ReadOnlyNotice';
  * second configuration, chosen per phase at the step below once a key exists —
  * and only when the machine actually answers, which `TierPicker` asks it.
  */
-const KEY_PROVIDERS: AiProvider[] = ['openai', 'gemini'];
+const KEY_PROVIDERS: AiProvider[] = OFFERED_PROVIDERS.filter((provider) => provider !== 'ollama');
 
 /** What the model step may point a phase at, the table's own machine included. */
-const MODEL_PROVIDERS: AiProvider[] = ['openai', 'gemini', 'ollama'];
+const MODEL_PROVIDERS = OFFERED_PROVIDERS;
 
 /**
  * The guided first configuration of a server.
@@ -380,7 +380,8 @@ function StorageWizard({
         if (positioned.current || !stored.data) return;
         positioned.current = true;
         if (!stored.data.provider || !stored.data.bucket) setStep(0);
-        else if (!stored.data.secret_configured) setStep(1);
+        // Not «is there a key»: one the provider refused is still this step's business.
+        else if (!stored.data.usable) setStep(1);
         else setStep(2);
     }, [stored.data]);
 

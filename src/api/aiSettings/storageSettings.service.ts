@@ -10,8 +10,10 @@ import { tenantAiSettingsRepository } from '../../db/repositories/TenantAiSettin
 import { tenantSecretsRepository } from '../../db/repositories/TenantSecretsRepository';
 import { guildArchiveBacklog, resumeGuildArchiveUploads } from '../../services/archiveUploadOutbox';
 import {
+    neverWorked,
     OBJECT_STORAGE_RESOURCE,
     resourceProtection,
+    wasInUse,
 } from '../../services/resourceProtection';
 import { secretVault } from '../../services/secretVault';
 import {
@@ -142,8 +144,9 @@ export class StorageSettingsService {
             access_key_id: stored?.accessKeyId || null,
             endpoint,
             secret_configured: meta !== undefined,
-            managed_change_required: meta !== undefined || storageProfiles.byStatus(guildId, 'active').length > 0
-                || storageProfiles.byStatus(guildId, 'fallback').length > 0,
+            managed_change_required: !neverWorked(guildId, STORAGE_SECRET_KEY, OBJECT_STORAGE_RESOURCE)
+                && (meta !== undefined || storageProfiles.byStatus(guildId, 'active').length > 0
+                    || storageProfiles.byStatus(guildId, 'fallback').length > 0),
             active_profile_id: storageProfiles.byStatus(guildId, 'active')[0]?.id ?? null,
             secret_hint: meta?.hint ?? null,
             verify_status: meta?.verifyStatus ?? null,
@@ -246,13 +249,14 @@ export class StorageSettingsService {
             || current.storage.accessKeyId !== accessKeyId
             || JSON.stringify(current.storage.endpointFields ?? {}) !== JSON.stringify(endpointFields)
         );
-        const activeStorageEstablished = storageProfiles.byStatus(guildId, 'active').length > 0
+        const unused = neverWorked(guildId, STORAGE_SECRET_KEY, OBJECT_STORAGE_RESOURCE);
+        const activeStorageEstablished = !unused && (storageProfiles.byStatus(guildId, 'active').length > 0
             || storageProfiles.byStatus(guildId, 'fallback').length > 0
             || (!!current.storage?.bucket
             && !!current.storage.accessKeyId
             && tenantSecretsRepository.getMeta({
                 scope: 'guild', scopeId: guildId, secretKey: STORAGE_SECRET_KEY,
-            }) !== undefined);
+            }) !== undefined));
         if (activeStorageEstablished && locationChanged) {
             throw new ConflictException({
                 code: 'STORAGE_MIGRATION_REQUIRED',
@@ -261,6 +265,7 @@ export class StorageSettingsService {
         }
         const janitor = this.validateJanitor(body.janitor, current.storage?.janitor, actorUserId);
 
+        if (unused) storageProfiles.forgetUnused(guildId);
         tenantAiSettingsRepository.put('guild', guildId, {
             ...current,
             storage: { provider: provider.id, endpointFields, bucket, accessKeyId, janitor },
@@ -352,7 +357,11 @@ export class StorageSettingsService {
                 code: 'QUOTA_INVALID',
             });
         }
-        if (enabled && quotaGb === undefined) {
+        // A first draft carries the default switch, which nobody has decided on yet: refusing it
+        // would refuse the bucket typed beside it, two steps before the quota is even asked for.
+        const undecidedDraft = !patch.decided && enabled && current?.enabled !== false
+            && current?.decidedAt === undefined && current?.quotaGb === undefined;
+        if (enabled && quotaGb === undefined && !undecidedDraft) {
             // The pressure pass has nothing to aim below without it, and asking
             // for it here is what makes «turn it on» a considered answer.
             throw new BadRequestException({
@@ -402,7 +411,8 @@ export class StorageSettingsService {
         const trimmed = value?.trim();
         if (!trimmed) throw new BadRequestException('The value must not be empty');
 
-        if (tenantSecretsRepository.getMeta({
+        const unused = neverWorked(guildId, STORAGE_SECRET_KEY, OBJECT_STORAGE_RESOURCE);
+        if (!unused && tenantSecretsRepository.getMeta({
             scope: 'guild', scopeId: guildId, secretKey: STORAGE_SECRET_KEY,
         })) {
             throw new ConflictException({
@@ -411,6 +421,7 @@ export class StorageSettingsService {
             });
         }
 
+        if (unused) storageProfiles.forgetUnused(guildId);
         tenantSecretsRepository.put(
             { scope: 'guild', scopeId: guildId, secretKey: STORAGE_SECRET_KEY }, trimmed, actorUserId,
         );
@@ -441,6 +452,7 @@ export class StorageSettingsService {
             || resourceProtection.activeChanges(guildId).some(change => change.resource === OBJECT_STORAGE_RESOURCE)) {
             throw new ConflictException('The archive changed during verification. Verify the current archive again.');
         }
+        const inUse = wasInUse(guildId, STORAGE_SECRET_KEY, OBJECT_STORAGE_RESOURCE);
         if (tenantSecretsRepository.getMeta(identity)) {
             // Persisted so the page still says it after a reload, exactly as the
             // provider keys do.
@@ -449,7 +461,7 @@ export class StorageSettingsService {
         if (outcome.status === 'OK') {
             resourceProtection.resolveIncident(guildId, OBJECT_STORAGE_RESOURCE);
             resumeGuildArchiveUploads(guildId);
-        } else if (outcome.status !== 'UNREACHABLE') {
+        } else if (inUse && outcome.status !== 'UNREACHABLE') {
             resourceProtection.openIncident(guildId, OBJECT_STORAGE_RESOURCE, outcome.status, outcome.detail);
         }
         invalidateTenant(guildId);

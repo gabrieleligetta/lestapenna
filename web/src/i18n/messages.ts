@@ -1880,6 +1880,8 @@ export interface Messages {
         masterMissing: string;
         masterReady: string;
         masterNominationHint: string;
+        /** Nobody to choose yet: says how the person reading becomes choosable. */
+        masterNominationEmpty: string;
         nominateMaster: string;
         masterTwice: (count: string) => string;
         /** The dialog that closes the setup: the last thing to do is not on this site. */

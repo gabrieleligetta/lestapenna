@@ -600,7 +600,10 @@ export const recordingRepository = {
      * correcting the words and declaring the line settled are two decisions,
      * and the second one is the reader's to make separately.
      */
-    saveManualTranscription: (filename: string, text: string, offsetStart?: number | null): boolean => {
+    saveManualTranscription: (
+        filename: string, text: string, offsetStart?: number | null,
+        speaker?: { name: string | null; characterId: number | null },
+    ): boolean => {
         let stored: string = text;
         if (offsetStart !== undefined && offsetStart !== null) {
             const current = db.prepare('SELECT transcription_text FROM recordings WHERE filename = ?')
@@ -639,6 +642,11 @@ export const recordingRepository = {
                 SET transcription_text = ?, status = 'PROCESSED', is_manual = 1, error_log = NULL
                 WHERE filename = ?
             `).run(stored, filename);
+            // A hole was never transcribed, so nobody has stamped who was speaking.
+            if (row?.status === 'ERROR' && !row.character_name_snapshot && speaker?.name) {
+                db.prepare('UPDATE recordings SET character_name_snapshot = ?, character_id = ? WHERE filename = ?')
+                    .run(speaker.name, speaker.characterId, filename);
+            }
             return result.changes > 0;
         })();
     },

@@ -11,6 +11,7 @@ import { historyRequiresKey } from './1009_history_requires_key';
 import { travelLogRequiresPlace } from './1010_travel_log_requires_place';
 import { recordingCharacterId } from './1011_recording_character_id';
 import { pendingErasure } from './1012_pending_erasure';
+import { secretWorkedAt } from './1013_secret_worked_at';
 
 /**
  * Every schema step after the baseline (1000, in `../schema.ts`), in order.
@@ -29,4 +30,5 @@ export const MIGRATIONS: Migration[] = [
     travelLogRequiresPlace,
     recordingCharacterId,
     pendingErasure,
+    secretWorkedAt,
 ];

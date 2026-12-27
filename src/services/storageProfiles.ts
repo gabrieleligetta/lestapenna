@@ -123,6 +123,14 @@ export const storageProfiles = {
             .run(status, Date.now(), id);
     },
 
+    /** Drops what a bucket that never answered left behind: nothing was ever written there. */
+    forgetUnused(guildId: string): void {
+        for (const { id } of storageProfiles.byStatus(guildId, 'active')) {
+            tenantSecretsRepository.remove({ scope: 'guild', scopeId: guildId, secretKey: storageProfileSecretKey(id) });
+            db.prepare('DELETE FROM storage_profile WHERE id = ?').run(id);
+        }
+    },
+
     markVerification(id: string, status: string, error: string | null): void {
         db.prepare('UPDATE storage_profile SET verify_status = ?, verify_error = ?, updated_at = ? WHERE id = ?')
             .run(status, error, Date.now(), id);

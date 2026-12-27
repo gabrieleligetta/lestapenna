@@ -68,7 +68,8 @@ const GROUNDS = TAROT_GROUNDS.length;
 
 /** One printing, as the custom properties a card is drawn from. */
 export function paletteStyle(ground: number, metal: TarotMetal = 'gold'): CSSProperties {
-    const paper = TAROT_GROUNDS[((ground % GROUNDS) + GROUNDS) % GROUNDS];
+    // An address with no number in it must cost the colour, not the whole page.
+    const paper = TAROT_GROUNDS[((ground % GROUNDS) + GROUNDS) % GROUNDS] ?? TAROT_GROUNDS[0];
     const ink = TAROT_METALS[metal];
     return {
         '--tarot-cover': paper.cover,

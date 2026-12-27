@@ -1,4 +1,5 @@
 import { Link, useParams } from 'react-router-dom';
+import { useGuildAiSettings } from '../api/aiSettingsHooks';
 import { useGuild, useGuildCampaigns } from '../api/hooks';
 import { useT } from '../i18n';
 import { Empty, ErrorState, Loading } from '../components/StateViews';
@@ -17,6 +18,7 @@ export function CampaignsPage() {
     const { guildId = '' } = useParams();
     const { data: guild } = useGuild(guildId);
     const { data: campaigns, isLoading, isError, error, refetch } = useGuildCampaigns(guildId);
+    const settings = useGuildAiSettings(guildId).data;
     const t = useT();
 
     if (isLoading) return <Loading />;
@@ -25,6 +27,7 @@ export function CampaignsPage() {
     const createHref = `/guilds/${guildId}/campaigns/new/setup`;
 
     if (!campaigns || campaigns.length === 0) {
+        const serverReady = !!settings?.can_transcribe && settings.can_store && settings.missing_providers.length === 0;
         return (
             <div>
                 <h1>
@@ -37,14 +40,17 @@ export function CampaignsPage() {
                   * transcription engine either: creating a campaign here used to
                   * produce a table that still could not record, and nothing said
                   * so. The guided path is the primary action; creating just the
-                  * campaign stays available for whoever already knows.
+                  * campaign stays available for whoever already knows. Once the
+                  * server is ready the campaign is the only thing left to do.
                   */}
-                <p>
-                    <Link className="arcane-button" to={`/guilds/${guildId}/setup`}>{t.setup.nav}</Link>
-                </p>
+                {!serverReady && (
+                    <p>
+                        <Link className="arcane-button" to={`/guilds/${guildId}/setup`}>{t.setup.nav}</Link>
+                    </p>
+                )}
 
                 <p>
-                    <Link to={createHref}>{t.campaignAdmin.emptyCta}</Link>
+                    <Link className={serverReady ? 'arcane-button' : undefined} to={createHref}>{t.campaignAdmin.emptyCta}</Link>
                 </p>
             </div>
         );

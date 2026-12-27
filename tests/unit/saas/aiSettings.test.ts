@@ -33,6 +33,7 @@ import { ensureMembership } from '../../../src/services/campaignAccess';
 import { pinEmbeddingModel } from '../../../src/bard/ai/embeddings';
 import { configuredTranscription, remoteAsrCapacity } from '../../../src/bard/ai/transcription';
 import { db } from '../../../src/db';
+import { resourceProtection } from '../../../src/services/resourceProtection';
 import { WebSessionData } from '../../../src/api/auth/webSession.store';
 import { signIn } from '../../fixtures/signIn';
 import { SESSION_COOKIE_NAME } from '../../../src/api/auth/session.guard';
@@ -376,6 +377,24 @@ describe('The table\'s AI settings (web)', () => {
 
             const response = await mutate('POST', `${base}/credentials/gemini/test`);
             expect(JSON.parse(response.payload).status).toBe('AUTH_FAILED');
+        });
+
+        it('lets a first key that never worked be typed again, without calling it an outage', async () => {
+            const refused = Object.assign(new Error('Incorrect API key provided'), { status: 401, code: 'invalid_api_key' });
+            probeMock.mockRejectedValueOnce(refused);
+            await mutate('POST', `${base}/credentials/gemini/test`);
+            expect(resourceProtection.openIncidents(GUILD)).toHaveLength(0);
+
+            const again = await mutate('PUT', `${base}/credentials/gemini`, { api_key: 'sk-quella-giusta' });
+            expect(again.statusCode).toBeLessThan(300);
+            probeMock.mockResolvedValueOnce(undefined);
+            expect(JSON.parse((await mutate('POST', `${base}/credentials/gemini/test`)).payload).status).toBe('OK');
+
+            // From here on it is in use: losing it is an outage, and it is not overwritten in place.
+            probeMock.mockRejectedValueOnce(refused);
+            await mutate('POST', `${base}/credentials/gemini/test`);
+            expect(resourceProtection.openIncidents(GUILD)).toHaveLength(1);
+            expect((await mutate('PUT', `${base}/credentials/gemini`, { api_key: 'sk-un-altra' })).statusCode).toBe(409);
         });
 
         it('does not leak the key in the error detail', async () => {

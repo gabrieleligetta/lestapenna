@@ -1,4 +1,5 @@
-import { Link, NavLink, useLocation, useParams } from 'react-router-dom';
+import { Link, NavLink, useLocation } from 'react-router-dom';
+import { useScopeParams } from '../hooks/useScopeParams';
 import { useCampaignOverview, useCampaignPermissions, useGuild, useGuilds, useResourceStatus } from '../api/hooks';
 import { useT } from '../i18n';
 import type { EntityType } from '../api/types';
@@ -25,7 +26,7 @@ interface Props {
 }
 
 export function Sidebar({ open, isDesktop, onClose, onDismiss }: Props) {
-    const { guildId = '', campaignId = '' } = useParams();
+    const { guildId = '', campaignId = '' } = useScopeParams();
     const t = useT();
     // Below `lg` the sidebar is a dialog, and gets the dialog contract: Escape
     // closes, Tab stays inside, focus goes back to the toggle. Above it, it is a

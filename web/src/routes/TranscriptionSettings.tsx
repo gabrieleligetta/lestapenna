@@ -156,7 +156,10 @@ export function TranscriptionSettings({
         if (result) setSaved(true);
     }
 
-    const perMinute = data.cloud_usd_per_minute;
+    // The price of the model on screen; the server's figure is about the saved one,
+    // and before the first save there is none.
+    const perMinute = cloudOptions.find((option) => option.id === cloudModel)?.per_minute_usd
+        ?? data.cloud_usd_per_minute;
 
     // The `id` is named so a campaign — which can only *report* the engine —
     // can send whoever wants to change it to the exact place where it changes.
@@ -197,7 +200,7 @@ export function TranscriptionSettings({
                                         there leaves the reader to find the page
                                         that fixes it. A model is installed from
                                         the machine's own page. */}
-                                    {t.transcription.destRemoteNoAsr}{' '}
+                                    {data.remote.url ? t.transcription.destRemoteNoAsr : t.transcription.destRemoteHint}{' '}
                                     <Link to={`/guilds/${guildId}/remote`}>
                                         {t.transcription.configureRemote}
                                     </Link>

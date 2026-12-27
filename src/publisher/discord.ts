@@ -5,7 +5,6 @@ import {
     getSessionAuthor,
     getSessionCampaignId,
     getCampaignById,
-    getUserName,
     getSessionStartTime,
     getCampaigns,
     getGuildConfig,
@@ -15,6 +14,7 @@ import {
 import { fetchSessionInfoFromHistory, truncate } from './formatters';
 import { splitMessage } from '../utils/discordHelper';
 import { config } from '../config';
+import { campaignSpeakerName } from '../services/worldReadiness';
 import { t, getCampaignLocale, getGuildLocale, dateLocale } from '../i18n';
 
 /**
@@ -178,7 +178,7 @@ export async function publishSummary(
     const campaignId = getSessionCampaignId(sessionId);
     // Published content = the table's language (campaign); falls back to the guild's.
     const locale = campaignId ? getCampaignLocale(campaignId) : getGuildLocale(defaultChannel.guild.id);
-    const authorName = (authorId && campaignId ? getUserName(authorId, campaignId) : null) || t(locale, 'publish.wanderer');
+    const authorName = (authorId && campaignId ? campaignSpeakerName(campaignId, authorId) : null) || t(locale, 'publish.wanderer');
     const sessionStartTime = getSessionStartTime(sessionId);
     const sessionDate = new Date(sessionStartTime || Date.now());
 

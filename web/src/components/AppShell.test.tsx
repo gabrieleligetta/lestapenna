@@ -38,6 +38,7 @@ function renderShell(route = ROUTE) {
                 path="/guilds/:guildId/campaigns/:campaignId/sessions/:sessionId/transcript"
                 element={<p>transcript page</p>}
             />
+            <Route path="/guilds/:guildId/campaigns/:campaignId/setup" element={<p>server page</p>} />
             {/* Any server-level page (ai/settings/privacy/…): no :campaignId in
                 the match, which is exactly the condition the sidebar keys off. */}
             <Route path="/guilds/:guildId/*" element={<p>server page</p>} />
@@ -75,6 +76,14 @@ beforeAll(() => {
 
 afterEach(() => localStorage.clear());
 afterAll(() => server.close());
+
+it('frames a campaign that does not exist yet as the server, instead of going blank', async () => {
+    renderShell('/guilds/g1/campaigns/new/setup');
+
+    expect(await screen.findByText('server page')).toBeInTheDocument();
+    expect(within(await trail()).getByText('The Long Rest')).toBeInTheDocument();
+    expect(within(await trail()).queryByText('…')).not.toBeInTheDocument();
+});
 
 describe('AppShell', () => {
     it('uses the Lestapenna mark in the application header', () => {

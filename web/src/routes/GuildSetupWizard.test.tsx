@@ -396,21 +396,14 @@ describe('GuildSetupWizard', () => {
             expect(screen.queryByRole('radio', { name: /hardware/i })).not.toBeInTheDocument();
         });
 
-        it('opens on the provider the table already uses, not on the default one', async () => {
-            // Reported from a real table: one OpenAI key stored, and the step came
-            // up on Gemini with an empty field — which reads as «my key did not
-            // take», about a key that is there. Not verified yet, so this is still
-            // the first unfinished step.
-            server.use(...handlers(settings({
-                credentials: [{
-                    provider: 'openai', secret_key: 'openai.apiKey', configured: true, hint: 'sk-Q',
-                    verify_status: null, verify_error: null, last_verified_at: null, updated_at: 1,
-                }],
-            })));
+        it('never offers a provider the server would store and then ignore', async () => {
+            // OpenAI was still here after the server had dropped it: the key was
+            // accepted, and the next step said there was none.
+            server.use(...handlers());
             renderWithProviders(<GuildSetupWizard />, { route: KEYS_ROUTE, path: PATH });
 
-            expect(await screen.findByRole('radio', { name: /openai/i })).toBeChecked();
-            expect(screen.getByRole('radio', { name: /gemini/i })).not.toBeChecked();
+            expect(await screen.findByRole('radio', { name: /gemini/i })).toBeChecked();
+            expect(screen.queryByRole('radio', { name: /openai/i })).not.toBeInTheDocument();
         });
 
         it('opens where the table stopped, not back at a key it already has', async () => {

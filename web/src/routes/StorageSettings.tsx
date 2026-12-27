@@ -347,9 +347,13 @@ export function StorageSettings({
                                     type="button"
                                     disabled={disabled || secretDraft.trim() === ''}
                                     onClick={async () => {
-                                        await actions.saveSecret(secretDraft.trim());
-                                        setSecretDraft(''); // not kept in the page longer than needed
                                         setTestResult(null);
+                                        const saved = await actions.saveSecret(secretDraft.trim());
+                                        if (saved === null) return;
+                                        setSecretDraft(''); // not kept in the page longer than needed
+                                        // Tried at once, like the AI key: the alternative is finding out
+                                        // it was wrong from a recording that has nowhere to go.
+                                        if (missing === null) setTestResult(await actions.test());
                                     }}
                                 >
                                     {t.storage.saveSecret}

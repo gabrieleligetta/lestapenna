@@ -34,7 +34,7 @@ the tabletop community, and the model is designed so that it stays that way:
 
 - **no subscription, no credits, no payment to us.** There is no company behind
   this, and there is nothing to buy;
-- **the AI runs on your keys** (OpenAI or Google Gemini), so whatever it costs
+- **the AI runs on your keys** (Google Gemini), so whatever it costs
   you pay directly to them. A four-hour session usually lands around a couple of
   euros, and **you see the estimate before you press "listen"**;
 - **or it costs nothing at all**: with Ollama and your own computer doing the
@@ -67,7 +67,7 @@ nobody's way.
 ## Trying it without installing anything
 
 [Add the bot to your server](https://discord.com/oauth2/authorize?client_id=1452746443772268615),
-open the settings, paste an OpenAI or Gemini key.
+open the settings, paste a Gemini key.
 The bot refuses to record until you have a transcription route configured — a
 recording with no engine behind it is audio nobody will ever be able to read,
 and it is better to say so beforehand than after four hours.
@@ -118,7 +118,7 @@ in the very backup it protects.
 To configure a table without going through the web app:
 
 ```bash
-npm run secrets:set -- --guild <guildId> --key openai.apiKey
+npm run secrets:set -- --guild <guildId> --key gemini.apiKey
 ```
 
 You type the value when prompted rather than passing it as an argument: an
@@ -140,7 +140,7 @@ adding one means writing one file.
 
 |  | transcription | text | memory (embeddings) |
 |---|---|---|---|
-| **OpenAI** | yes | yes | yes |
+| **OpenAI** (self-hosters, from `ai.config.json`) | yes | yes | yes |
 | **Google Gemini** | yes | yes | yes |
 | **Ollama** (your hardware) | with your own PC | yes | yes |
 

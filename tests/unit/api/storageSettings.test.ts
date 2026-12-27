@@ -16,7 +16,7 @@ import { tenantSecretsRepository } from '../../../src/db/repositories/TenantSecr
 import { db } from '../../../src/db/client';
 import { AiSettingsService } from '../../../src/api/aiSettings/aiSettings.service';
 import { STORAGE_SECRET_KEY } from '../../../src/services/storageProviders';
-import { storageProfiles } from '../../../src/services/storageProfiles';
+import { ensureActiveStorageProfile, storageProfiles } from '../../../src/services/storageProfiles';
 import {
     belongsToGuild,
     normalizedObjectKey,
@@ -150,6 +150,34 @@ describe('connecting a bucket', () => {
     });
 });
 
+it('lets a first bucket that never answered be corrected in place', () => {
+    configure();
+    const identity = { scope: 'guild' as const, scopeId: GUILD, secretKey: STORAGE_SECRET_KEY };
+    tenantSecretsRepository.markVerification(identity, 'BUCKET_INVALID', 'NoSuchBucket');
+    const wrong = ensureActiveStorageProfile(GUILD)!;
+    expect(service.readStorage(GUILD).managed_change_required).toBe(false);
+
+    service.putStorage(GUILD, { ...VALID, bucket: 'il-bucket-giusto' }, DM);
+    service.putStorageSecret(GUILD, 'un-altra-secret-access-key', DM);
+
+    expect(resolveTenantStorage(GUILD).bucket).toBe('il-bucket-giusto');
+    expect(ensureActiveStorageProfile(GUILD)).toMatchObject({ bucket: 'il-bucket-giusto' });
+    expect(storageProfiles.get(wrong.id)).toBeNull();
+});
+
+it('does not mistake an archive in use for an unused one when a check finds no network', () => {
+    configure();
+    const identity = { scope: 'guild' as const, scopeId: GUILD, secretKey: STORAGE_SECRET_KEY };
+    tenantSecretsRepository.markVerification(identity, 'OK');
+    const active = ensureActiveStorageProfile(GUILD)!;
+    tenantSecretsRepository.markVerification(identity, 'UNREACHABLE', 'timeout');
+
+    expect(service.readStorage(GUILD).managed_change_required).toBe(true);
+    expect(() => service.putStorage(GUILD, { ...VALID, bucket: 'un-altro-bucket' }, DM)).toThrow();
+    expect(() => service.putStorageSecret(GUILD, 'un-altra-secret-access-key', DM)).toThrow(/managed archive change/);
+    expect(storageProfiles.get(active.id)).not.toBeNull();
+});
+
 describe('changing an established archive', () => {
     it('requires an explicit decision for the old bucket', async () => {
         configure();
@@ -251,8 +279,19 @@ describe('the janitor switch is a decision, not a preference', () => {
         // is what makes «yes, delete for me» a considered answer.
         expect(() => service.putStorage(GUILD, {
             ...VALID,
-            janitor: { enabled: true },
+            janitor: { enabled: true, decided: true },
         }, DM)).toThrow();
+    });
+
+    it('does not refuse the bucket of a first draft over a cleanup nobody was asked about', () => {
+        // A provider with no free plan prefills no quota: the whole draft was turned away and
+        // the page said it was saved.
+        const draft = service.putStorage(GUILD, { ...VALID, janitor: { enabled: true, quota_gb: null } }, DM);
+        expect(draft.bucket).toBe(VALID.bucket);
+        expect(draft.janitor.decided_at).toBeNull();
+
+        service.putStorage(GUILD, VALID, DM);
+        expect(() => service.putStorage(GUILD, { ...VALID, janitor: { enabled: true, quota_gb: null } }, DM)).toThrow();
     });
 
     it('records who switched deletion off, and when', () => {

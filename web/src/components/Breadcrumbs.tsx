@@ -1,5 +1,6 @@
 import { Fragment } from 'react';
-import { Link, useLocation, useParams } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
+import { useScopeParams } from '../hooks/useScopeParams';
 import {
     useCampaignOverview,
     useEntityDetail,
@@ -22,7 +23,7 @@ interface Crumb {
  * left no way to jump from a detail view straight back to the campaign.
  */
 export function Breadcrumbs() {
-    const { guildId = '', campaignId = '', entityType = '', entityId = '', sessionId = '' } = useParams();
+    const { guildId = '', campaignId = '', entityType = '', entityId = '', sessionId = '' } = useScopeParams();
     const { pathname } = useLocation();
     const t = useT();
     const isTranscript = pathname.endsWith('/transcript');

@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { db } from '../db/client';
+import { tenantSecretsRepository } from '../db/repositories/TenantSecretsRepository';
 import { redactKeyLike } from '../bard/ai/providerErrors';
 import { ProviderCallError } from '../bard/ai/providerErrors';
 import type { AIProvider } from '../config';
@@ -177,6 +178,27 @@ function changeFrom(row: ChangeRow): ResourceChange {
         completedAt: row.completed_at,
         createdBy: row.created_by,
     };
+}
+
+/**
+ * A credential whose every check has failed: nothing was ever done with it.
+ *
+ * A first key pasted wrong is a typo, not an outage. Nothing depends on it, so it can be
+ * overwritten in place and nobody is told that a system has degraded. One that did work and
+ * stopped goes through the managed change, whatever its latest check said.
+ */
+export function neverWorked(guildId: string, secretKey: string, resource: ProtectedResource): boolean {
+    const status = tenantSecretsRepository.getMeta({ scope: 'guild', scopeId: guildId, secretKey })?.verifyStatus;
+    return !!status && status !== 'OK' && !wasInUse(guildId, secretKey, resource);
+}
+
+/** Whether a check that just failed is news: the credential worked before, or is known to be broken. */
+export function wasInUse(guildId: string, secretKey: string, resource: ProtectedResource): boolean {
+    return !!tenantSecretsRepository.getMeta({ scope: 'guild', scopeId: guildId, secretKey })?.workedAt
+        || resourceProtection.openIncidents(guildId).some(incident => incident.resource === resource)
+        // An upload that landed proves the archive better than any check.
+        || (resource === OBJECT_STORAGE_RESOURCE && !!db.prepare(
+            "SELECT 1 FROM archive_upload WHERE guild_id = ? AND status = 'completed' LIMIT 1").get(guildId));
 }
 
 export const resourceProtection = {

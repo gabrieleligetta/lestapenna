@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
-import { Link, useLocation, useParams } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
+import { useScopeParams } from '../hooks/useScopeParams';
 import { useGuildCampaigns, useGuilds } from '../api/hooks';
 import { useT } from '../i18n';
 import { Icon } from './icons';
@@ -28,7 +29,7 @@ const SEARCH_FROM = 8;
  * than in a menu over the page.
  */
 export function ScopeSeal({ onNavigate }: { onNavigate: () => void }) {
-    const { guildId = '', campaignId = '' } = useParams();
+    const { guildId = '', campaignId = '' } = useScopeParams();
     const { pathname } = useLocation();
     const t = useT();
     const panelId = useId();

@@ -132,7 +132,8 @@ export const listenCommand: Command = {
         const proceedWithSessionStart = async (pendingLocation?: { macro: string | null; micro: string | null }) => {
             const voiceChannel = member!.voice.channel!; // We checked this earlier
             const humanMembers = voiceChannel.members.filter(m => !m.user.bot);
-            const botMembers = voiceChannel.members.filter(m => m.user.bot);
+            // Not itself: after a restart it can still be sitting in the channel.
+            const botMembers = voiceChannel.members.filter(m => m.user.bot && m.id !== client.user?.id);
 
             /**
              * 2b. ARE THESE THE PLAYERS OF THIS CAMPAIGN?

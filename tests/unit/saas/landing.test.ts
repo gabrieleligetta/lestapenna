@@ -55,12 +55,24 @@ describe('Landing Pages', () => {
         expect(response.payload).not.toContain('AggregateOffer');
         expect(response.payload).not.toMatch(/Stripe/i);
 
+        // The way in: the navigation and the hero both lead to Discord's own install page.
+        expect(response.payload.match(/discord\.com\/oauth2\/authorize\?client_id=\d+"/g)).toHaveLength(2);
+
         // And the presence of what takes their place.
         expect(response.payload).toContain('"price": "0"');
         expect(response.payload).toContain('"isAccessibleForFree": true');
         expect(response.payload).toContain('agpl-3.0');
         expect(response.payload).toContain('github.com/gabrieleligetta/lestapenna');
-        expect(response.payload).toContain('github.com/sponsors/gabrieleligetta');
+
+        // The landing used to link GitHub Sponsors unconditionally, which the
+        // rest of the product does not: config.ts defaults `donationActive` to
+        // false and the web app hides the link while it is, because the
+        // Sponsors profile is not activated. A static page cannot read that
+        // flag, so the choice is between advertising a dead end and leaving it
+        // out. Ko-fi stays; it is live. Put this back as a positive assertion
+        // the day DONATION_ACTIVE turns true.
+        expect(response.payload).not.toContain('github.com/sponsors/gabrieleligetta');
+        expect(response.payload).toContain('ko-fi.com/gabrieleligetta');
     });
 
     it('serves the licence page, because AGPL is a promise and not a footnote', async () => {

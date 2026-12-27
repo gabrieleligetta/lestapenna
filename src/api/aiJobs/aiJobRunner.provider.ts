@@ -2,9 +2,14 @@ import { Injectable, OnApplicationBootstrap, OnApplicationShutdown } from '@nest
 import { AiJobRunner } from '../../services/aiJobs/runner';
 import { registerAiJobSweeper } from '../../services/aiJobs/janitor';
 import { ImageGenerationService } from '../campaigns/imageGeneration.service';
+import { ScenesService } from '../campaigns/scenes.service';
 import { EntityProfileService } from '../campaigns/entityProfile.service';
 import { QuestAuditService } from '../campaigns/questAudit.service';
+import { FactionRebuildService } from '../campaigns/factionRebuild.service';
 import { CharacterBioService } from '../campaigns/characterBio.service';
+import { AskService } from '../campaigns/ask/ask.service';
+import { EmbeddingReindexService } from '../aiSettings/embeddingReindex.service';
+import { RagSweepService } from '../campaigns/ragSweep.service';
 
 /**
  * The runner, wired to the services that know how to do each kind of work.
@@ -27,13 +32,23 @@ export class AiJobRunnerProvider implements OnApplicationBootstrap, OnApplicatio
         images: ImageGenerationService,
         profiles: EntityProfileService,
         quests: QuestAuditService,
+        factions: FactionRebuildService,
         bios: CharacterBioService,
+        scenes: ScenesService,
+        ask: AskService,
+        reindex: EmbeddingReindexService,
+        ragSweep: RagSweepService,
     ) {
         this.runner = new AiJobRunner({
             'image': images,
+            'scene': scenes,
             'appearance': profiles,
             'quest-audit': quests,
+            'faction-rebuild': factions,
             'character-bio': bios,
+            'ask': ask,
+            'embedding-reindex': reindex,
+            'rag-sweep': ragSweep,
         });
     }
 

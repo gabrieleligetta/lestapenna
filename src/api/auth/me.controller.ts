@@ -5,14 +5,49 @@ import { SessionAccessService } from './sessionAccess.service';
 import { AuthenticatedRequest } from './types';
 import { getDiscordClient } from '../../discordClient';
 import { campaignRepository } from '../../db';
+import { getDeckAppearance } from '../../services/deckAppearance';
+import { setupIncomplete, setupProgress } from '../../services/setupProgress';
+import { isGuildServed } from '../../utils/guildAccess';
 import { assertMutationOrigin } from '../common/mutationOrigin';
 import { exportUserData } from '../../services/dataExport';
 import { eraseUserData } from '../../services/dataErasure';
+import { resourceProtection } from '../../services/resourceProtection';
 import {
+    LEGAL_VERSIONS,
     legalStatusFor,
     recordLegalAcceptance,
     type LegalDocument,
 } from '../../services/legalAcceptance';
+
+/**
+ * What a server still owes before it can be used, in the two halves it is asked
+ * for.
+ *
+ * The same `checkAiReadiness` the bot consults before refusing `$listen`, so the
+ * site and the bot cannot disagree about what is missing. It touches no network
+ * — it resolves the phases and looks in the vault — which is what makes it
+ * affordable once per server in a list.
+ *
+ * Two flags rather than one because there are two wizards, and «not ready» is
+ * not an instruction: a table that pasted a key and stopped needs to be sent to
+ * the other one, not back to the start.
+ */
+function setupState(guildId: string): {
+    needsKeys: boolean;
+    needsStorage: boolean;
+    needsSetup: boolean;
+} {
+    const progress = setupProgress(guildId);
+    return {
+        needsKeys: !progress.keys,
+        needsStorage: !progress.storage,
+        // All four, not two. The gate used to open the moment a key and a bucket
+        // existed, while the setup page still had the channels, the campaign's
+        // world and the characters on it — the site letting somebody in and its
+        // own setup page telling them they were not ready, at the same moment.
+        needsSetup: setupIncomplete(progress, guildId),
+    };
+}
 
 @Controller('api/v1/me')
 @UseGuards(SessionGuard)
@@ -28,7 +63,8 @@ export class MeController {
     /**
      * State of the legal documents for this user.
      *
-     * Two distinct entries: the terms are **accepted** (they are a contract),
+     * Three distinct entries: being 18 or older is **declared**, the terms are **accepted**
+     * (they are a contract),
      * the privacy notice is **acknowledged** (it is an information duty, not a
      * contract — «I accept the notice» confuses transparency with consent, and
      * the authorities consider that unfair).
@@ -60,7 +96,7 @@ export class MeController {
         assertMutationOrigin(request);
         const requested = Array.isArray(body?.documents) ? body.documents : [];
         const documents = requested.filter(
-            (d): d is LegalDocument => d === 'terms' || d === 'privacy',
+            (d): d is LegalDocument => Object.keys(LEGAL_VERSIONS).includes(d),
         );
         if (documents.length === 0) {
             throw new BadRequestException('No known document to record');
@@ -124,11 +160,37 @@ export class MeController {
         // the isolated production snapshot is the installation signal. OAuth
         // membership is still mandatory because we start from session.guilds.
         return session.guilds
+            // A server the bot is told to ignore is not offered here either.
+            // The bot is a member of it — that is what installs it in the list —
+            // but it answers nothing there, so leaving it visible invites
+            // somebody to paste a key and a bucket into a table that will never
+            // record. Same list the dispatcher refuses on.
+            .filter((g) => isGuildServed(g.id))
             .filter((g) =>
                 standalonePreview
                     ? campaignRepository.getCampaigns(g.id).length > 0
                     : (client?.guilds.cache.has(g.id) ?? false),
             )
-            .map((g) => ({ id: g.id, name: g.name, icon: g.icon, canManage: g.canManage }));
+            .map((g) => ({
+                id: g.id,
+                name: g.name,
+                icon: g.icon,
+                canManage: g.canManage,
+                resourceState: resourceProtection.state(g.id),
+                /**
+                 * How many campaigns this server holds.
+                 *
+                 * The site draws a server as a deck of cards and, when one is
+                 * chosen, deals exactly this many — so the number has to be
+                 * known before the campaigns themselves are asked for. It is
+                 * the same count `GET /guilds/:id/campaigns` will return: that
+                 * endpoint filters by nothing.
+                 */
+                campaignCount: campaignRepository.getCampaigns(g.id).length,
+                /** Which of the two setups this server still owes. */
+                ...setupState(g.id),
+                /** What this server chose its deck to look like, if it chose. */
+                deck: getDeckAppearance(g.id),
+            }));
     }
 }

@@ -1,6 +1,6 @@
 import type { AIProvider } from '../config';
 import { isPaidCloudProvider } from '../bard/agent/runtime';
-import { calculateCost, resolvePricing } from '../monitor/costs';
+import { countTokens, tokensForChars } from '../bard/ai/tokenEstimate';
 import {
     costUsdFor,
     hasKnownPrice,
@@ -14,7 +14,6 @@ const ECB_FETCH_TIMEOUT_MS = 3_000;
 const ECB_REFRESH_MS = 24 * 60 * 60 * 1000;
 const ECB_MAX_STALE_MS = 7 * 24 * 60 * 60 * 1000;
 const ECB_RETRY_BACKOFF_MS = 5 * 60 * 1000;
-const APPROX_CHARS_PER_TOKEN = 4;
 
 export type FxSource = 'ECB' | 'STALE_ECB' | 'UNAVAILABLE';
 
@@ -172,27 +171,39 @@ export function usdRangeToEur(range: MoneyRange | null, rate: UsdEurRate): Money
 
 /**
  * Conservative local estimate for a bounded tool-calling agent. It makes no
- * provider request: prompt/tool character counts are converted with the usual
- * 4 chars/token approximation and expanded across the possible agent turns.
+ * provider request: `systemPrompt`/`userPrompt`/`toolSchema` are tokenized
+ * for real via `countTokens` (tiktoken, see `bard/ai/tokenEstimate.ts`) since
+ * the caller always has the actual prompt text on hand. `expectedToolResultChars`
+ * is what a tool answer typically weighs — no text exists yet to tokenize, so it
+ * goes through the measured chars/token ratio (`tokensForChars`) instead.
+ *
+ * It used to be a worst-case *cap*, and the runtime enforced it. The caps are gone —
+ * a tool answers with what it found — so this is now an expectation, and it has to
+ * track what tools really return or the price shown to the user is wrong. Measured on
+ * production material: `search_session_rag` ~11.000 chars, `search_historical_rag`
+ * ~10.500, `find_entities` ~4.200, the register lookups a few hundred.
  */
 export function estimateAgentCost(input: {
     provider: AIProvider;
     model: string;
-    systemPromptChars: number;
-    userPromptChars: number;
-    toolSchemaChars: number;
+    systemPrompt: string;
+    userPrompt: string;
+    toolSchema: string;
     subjectCount: number;
     maxTurns: number;
     maxToolCalls: number;
-    maxToolResultChars: number;
+    expectedToolResultChars: number;
+    /**
+     * The table this runs for. Optional only because an estimate can be asked for
+     * outside one; without it the quote silently prices the standard capacity tier
+     * for a request that will go out on another, and the figure shown before the
+     * button disagrees with the row written after it.
+     */
+    scope?: AiScope;
 }): AgentCostEstimate {
-    const baseTokens = Math.ceil(
-        (input.systemPromptChars + input.userPromptChars + input.toolSchemaChars) /
-        APPROX_CHARS_PER_TOKEN,
-    );
-    const maxToolTokens = Math.ceil(
-        (input.maxToolCalls * input.maxToolResultChars) / APPROX_CHARS_PER_TOKEN,
-    );
+    const baseTokens =
+        countTokens(input.systemPrompt) + countTokens(input.userPrompt) + countTokens(input.toolSchema);
+    const maxToolTokens = tokensForChars(input.maxToolCalls * input.expectedToolResultChars);
     const inputMin = Math.max(1, baseTokens * 2);
     const inputMax = Math.max(
         inputMin,
@@ -214,18 +225,21 @@ export function estimateAgentCost(input: {
         };
     }
 
-    const pricing = resolvePricing(input.model);
-    if (!pricing) {
+    // Same layer the final tally uses, so an estimate and the row that follows it
+    // cannot disagree about whether the rate is known: reading the committed table
+    // alone made this answer "we don't know" for models the nightly catalogue
+    // prices perfectly well.
+    const resolved = resolvePricingFor(input.provider, input.model, input.scope);
+    const min = costUsdFor(resolved, { input: inputMin, output: outputMin });
+    const max = costUsdFor(resolved, { input: inputMax, output: outputMax });
+    if (min === null || max === null) {
         return { billable: true, pricingAvailable: false, tokens, costUsd: null };
     }
     return {
         billable: true,
         pricingAvailable: true,
         tokens,
-        costUsd: {
-            min: calculateCost(input.model, inputMin, outputMin),
-            max: calculateCost(input.model, inputMax, outputMax),
-        },
+        costUsd: { min, max },
     };
 }
 

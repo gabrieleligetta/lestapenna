@@ -10,6 +10,7 @@ import { DocumentBuilder, OpenAPIObject, SwaggerModule } from '@nestjs/swagger';
 import { SESSION_COOKIE_NAME } from './auth/session.guard';
 import { AppModule } from './app.module';
 import { logger } from '../utils/logger';
+import { UnhandledErrorFilter } from './common/unhandledError.filter';
 
 const log = logger('NestJS');
 
@@ -27,7 +28,15 @@ export function buildOpenApiDocument(app: INestApplication): OpenAPIObject {
         .setVersion('v1')
         .addCookieAuth(SESSION_COOKIE_NAME)
         .build();
-    return SwaggerModule.createDocument(app, config);
+    return SwaggerModule.createDocument(app, config, {
+        // Controller extraction must not rename generated client methods.
+        operationIdFactory: (controller, method) => {
+            const stableController = controller === 'CampaignSessionsController'
+                ? 'CampaignsController'
+                : controller;
+            return `${stableController}_${method}`;
+        },
+    });
 }
 
 export async function createNestApp(): Promise<NestFastifyApplication> {
@@ -67,6 +76,11 @@ export async function createNestApp(): Promise<NestFastifyApplication> {
             }
         },
     );
+
+    // Nothing else logs what a handler throws: `logger: false` above turns
+    // Nest's own logging off, and without this an unexpected error is a 500 in
+    // the browser and silence in the log.
+    app.useGlobalFilters(new UnhandledErrorFilter());
 
     await app.register(fastifyMultipart, {
         limits: {

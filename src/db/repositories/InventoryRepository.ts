@@ -1,8 +1,30 @@
 import { db } from '../client';
-import { getByShortId, resolveEntityId, getHistoryByEntity } from './shared';
+import { getByShortId, getById, findByName, historyOf, clearDirty, EntityNameConflictError, NO_LIMIT } from './shared';
 import { INVENTORY_CATEGORIES, InventoryCategory, InventoryItem } from '../types';
-import { generateShortId } from '../utils/idGenerator';
+import { withShortIdRetry } from '../utils/idGenerator';
 import { guessInventoryCategory } from '../../utils/inventoryCategory';
+import { likePattern } from '../utils';
+
+/** The list filters, shared by the page and its count so the pagination footer cannot lie. */
+function inventoryFilters(
+    alias: string,
+    category?: InventoryCategory,
+    sessionId?: string,
+    includeDepleted: boolean = false,
+    search?: string,
+): { clause: string; params: string[] } {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (!includeDepleted) clauses.push(`${alias}quantity > 0`);
+    if (category) { clauses.push(`${alias}category = ?`); params.push(category); }
+    if (sessionId) { clauses.push(`${alias}session_id = ?`); params.push(sessionId); }
+    if (search) {
+        const pattern = likePattern(search);
+        clauses.push(`(${alias}item_name LIKE ? ESCAPE '\\' OR ${alias}description LIKE ? ESCAPE '\\')`);
+        params.push(pattern, pattern);
+    }
+    return { clause: clauses.map((clause) => ` AND ${clause}`).join(''), params };
+}
 
 export type InventoryWithArtifactInfo = InventoryItem & {
     is_artifact: boolean;
@@ -23,13 +45,16 @@ function mapInventoryWithArtifactInfo(item: any): InventoryWithArtifactInfo {
 }
 
 export const inventoryRepository = {
-    addLoot: (campaignId: number, itemName: string, qty: number = 1, sessionId?: string, description?: string, isManual: boolean = false, timestamp?: number, aiCategory?: InventoryCategory) => {
-        // Normalizing name
+    /**
+     * The party gains `qty` of an item, named as the narrator named it: the boundary write by
+     * name. Find-or-create in one immediate transaction — the bot and the worker both write —
+     * and answers the id of the row it added to.
+     */
+    addLoot: (campaignId: number, itemName: string, qty: number = 1, sessionId?: string, description?: string, isManual: boolean = false, timestamp?: number, aiCategory?: InventoryCategory): number => db.transaction((): number => {
         const cleanName = itemName.trim();
 
         // Check if exists
-        const existing = db.prepare('SELECT id, quantity, description FROM inventory WHERE campaign_id = ? AND lower(item_name) = lower(?)')
-            .get(campaignId, cleanName) as { id: number, quantity: number, description: string | null } | undefined;
+        const existing = findByName<InventoryItem>('inventory', campaignId, [cleanName]);
 
         if (existing) {
             const finalDesc = description ? (existing.description ? existing.description + '\n' + description : description) : existing.description;
@@ -53,15 +78,16 @@ export const inventoryRepository = {
                 id: existing.id,
                 isManual: isManual ? 1 : 0
             });
+            return existing.id;
         } else {
-            const shortId = generateShortId('inventory');
             const category = aiCategory && (INVENTORY_CATEGORIES as readonly string[]).includes(aiCategory)
                 ? aiCategory
                 : guessInventoryCategory(cleanName, description);
-            db.prepare(`
+            const insert = db.prepare(`
                 INSERT INTO inventory (campaign_id, item_name, quantity, acquired_at, last_updated, session_id, description, rag_sync_needed, is_manual, short_id, manual_description, category)
                 VALUES ($campaignId, $name, $qty, $timestamp, $timestamp, $sessionId, $desc, 1, $isManual, $shortId, CASE WHEN $isManual = 1 THEN $desc ELSE NULL END, $category)
-            `).run({
+            `);
+            const baseParams = {
                 campaignId,
                 name: cleanName,
                 qty,
@@ -69,61 +95,65 @@ export const inventoryRepository = {
                 sessionId: sessionId || null,
                 desc: description || null,
                 isManual: isManual ? 1 : 0,
-                shortId,
                 category
+            };
+            // The DB unique index on (campaign_id, lower(short_id)) guarantees
+            // uniqueness; retry recovers the rare insert race.
+            let id = 0;
+            const shortId = withShortIdRetry('inventory', sid => {
+                id = Number(insert.run({ ...baseParams, shortId: sid }).lastInsertRowid);
             });
             console.log(`[Inventory] 📦 Nuovo oggetto: ${cleanName} [#${shortId}]`);
+            return id;
         }
-    },
+    }).immediate(),
 
-    removeLoot: (campaignId: number, itemName: string, qty: number = 1): boolean => {
+    /**
+     * Spends an item. The row is never deleted, not even at zero: the party used
+     * the thing, it did not stop having existed, and `inventory_history` keeps the
+     * occasion. A depleted item is `quantity = 0` and is hidden from the lists
+     * unless they are asked for it (`includeDepleted`).
+     *
+     * Outright removal is `deleteInventoryItem`.
+     *
+     * A boundary by name, like `addLoot`: answers the id of the item it spent, or null when the
+     * party never had it.
+     */
+    removeLoot: (campaignId: number, itemName: string, qty: number = 1): number | null => db.transaction((): number | null => {
         // Legacy Parity: Use LIKE for looser matching (e.g. "pozione" matches "Pozione di Guarigione")
         const existing = db.prepare('SELECT id, quantity FROM inventory WHERE campaign_id = ? AND lower(item_name) LIKE lower(?)')
             .get(campaignId, `%${itemName}%`) as { id: number, quantity: number } | undefined;
 
-        if (existing) {
-            const newQty = Math.max(0, existing.quantity - qty);
-            if (newQty === 0) {
-                db.prepare('DELETE FROM inventory WHERE id = ?').run(existing.id);
-            } else {
-                db.prepare('UPDATE inventory SET quantity = ?, last_updated = ?, rag_sync_needed = 1 WHERE id = ?')
-                    .run(newQty, Date.now(), existing.id);
-            }
-            return true;
-        }
-        return false;
-    },
+        if (!existing) return null;
+
+        db.prepare('UPDATE inventory SET quantity = MAX(0, quantity - ?), last_updated = ?, rag_sync_needed = 1 WHERE id = ?')
+            .run(qty, Date.now(), existing.id);
+        return existing.id;
+    }).immediate(),
 
     /**
-     * Deletes the item by exact name, whatever its quantity.
+     * Deletes the item, whatever its quantity, with its history.
      *
-     * Different from `removeLoot`, which is the game's "consumption": LIKE match
-     * and quantity decrement. Here we need the outright deletion of the entity,
-     * used by the web CRUD where the user is deleting the record, not spending
-     * the item.
+     * Different from `removeLoot`, which is the game's "consumption": quantity decrement.
+     * This is the outright deletion of the entity — the web CRUD, or an artifact leaving
+     * the party's hands.
      */
-    deleteInventoryItem: (campaignId: number, itemName: string): boolean => {
+    deleteInventoryItem: (id: number): boolean => db.transaction(() => {
+        db.prepare('DELETE FROM inventory_history WHERE entity_id = ?').run(id);
+        return db.prepare('DELETE FROM inventory WHERE id = ?').run(id).changes > 0;
+    })(),
+
+    getInventory: (campaignId: number, limit: number = NO_LIMIT, offset: number = 0, includeDepleted: boolean = false): InventoryItem[] => {
+        return db.prepare(
+            `SELECT * FROM inventory WHERE campaign_id = ?${includeDepleted ? '' : ' AND quantity > 0'} ORDER BY item_name LIMIT ? OFFSET ?`,
+        ).all(campaignId, limit, offset) as InventoryItem[];
+    },
+
+    countInventory: (campaignId: number, category?: InventoryCategory, sessionId?: string, includeDepleted: boolean = false, search?: string): number => {
+        const { clause, params } = inventoryFilters('', category, sessionId, includeDepleted, search);
         const result = db.prepare(
-            'DELETE FROM inventory WHERE campaign_id = ? AND lower(item_name) = lower(?)'
-        ).run(campaignId, itemName);
-        return result.changes > 0;
-    },
-
-    deleteInventoryHistory: (campaignId: number, itemName: string): boolean => {
-        const result = db.prepare('DELETE FROM inventory_history WHERE campaign_id = ? AND lower(item_name) = lower(?)').run(campaignId, itemName);
-        return result.changes > 0;
-    },
-
-    getInventory: (campaignId: number, limit: number = 20, offset: number = 0): InventoryItem[] => {
-        return db.prepare('SELECT * FROM inventory WHERE campaign_id = ? AND quantity > 0 ORDER BY item_name LIMIT ? OFFSET ?').all(campaignId, limit, offset) as InventoryItem[];
-    },
-
-    countInventory: (campaignId: number, category?: InventoryCategory): number => {
-        const categoryClause = category ? ' AND category = ?' : '';
-        const params = category ? [campaignId, category] : [campaignId];
-        const result = db.prepare(
-            `SELECT COUNT(*) as count FROM inventory WHERE campaign_id = ? AND quantity > 0${categoryClause}`,
-        ).get(...params) as { count: number };
+            `SELECT COUNT(*) as count FROM inventory WHERE campaign_id = ?${clause}`,
+        ).get(campaignId, ...params) as { count: number };
         return result.count;
     },
 
@@ -142,8 +172,7 @@ export const inventoryRepository = {
                 a.is_cursed,
                 a.description as artifact_description
             FROM inventory i
-            LEFT JOIN artifacts a ON i.campaign_id = a.campaign_id
-                AND lower(i.item_name) = lower(a.name)
+            LEFT JOIN artifacts a ON a.id = i.artifact_id
             WHERE i.session_id = ?
             ORDER BY i.item_name
         `).all(sessionId);
@@ -154,9 +183,18 @@ export const inventoryRepository = {
         return db.prepare('SELECT * FROM inventory WHERE campaign_id = ? ORDER BY item_name').all(campaignId) as InventoryItem[];
     },
 
-    getInventoryItemByName: (campaignId: number, itemName: string): InventoryItem | null => {
-        return db.prepare('SELECT * FROM inventory WHERE campaign_id = ? AND lower(item_name) = lower(?)').get(campaignId, itemName) as InventoryItem | null;
-    },
+    getInventoryItem: (id: number): InventoryItem | null => getById<InventoryItem>('inventory', id),
+
+    /** Exact, case-insensitive. For what a model wrote or a person typed — never as a key. */
+    findInventoryItemByName: (campaignId: number, itemName: string): InventoryItem | null =>
+        findByName<InventoryItem>('inventory', campaignId, [itemName]),
+
+    /**
+     * The inventory row that is this artifact in the party's hands. Paired by key: the
+     * triggers of migration 1008 link the two by exact name whenever either is written.
+     */
+    getArtifactTwin: (artifactId: number): InventoryItem | null =>
+        (db.prepare('SELECT * FROM inventory WHERE artifact_id = ?').get(artifactId) as InventoryItem | undefined) ?? null,
 
     getInventoryItemByShortId: (campaignId: number, shortId: string): InventoryItem | null =>
         getByShortId<InventoryItem>('inventory', campaignId, shortId),
@@ -168,106 +206,103 @@ export const inventoryRepository = {
     ): boolean => {
         const item = inventoryRepository.getInventoryItemByShortId(campaignId, shortId);
         if (!item) return false;
+        // The category is on the card, so the card is stale until something rewrites it.
+        // No `is_manual` here, deliberately: reconciliation assigns a category too, and
+        // raising the manual flag for a dropdown would freeze the item's whole description
+        // against the AI as a side effect.
         const result = db.prepare(`
             UPDATE inventory
-            SET category = ?, last_updated = ?
+            SET category = ?, last_updated = ?, rag_sync_needed = 1
             WHERE id = ?
         `).run(category, Date.now(), item.id);
         return result.changes > 0;
     },
 
-    mergeInventoryItems: (
-        campaignId: number,
-        oldName: string,
-        newName: string
-    ): boolean => {
-        const source = inventoryRepository.getInventoryItemByName(campaignId, oldName);
-        if (!source) return false;
-
-        const target = inventoryRepository.getInventoryItemByName(campaignId, newName);
+    /** Folds `sourceId` into `targetId` — a stack split in two: quantities add, history follows. */
+    mergeInventoryItems: (sourceId: number, targetId: number): boolean => {
+        const source = getById<InventoryItem>('inventory', sourceId);
+        const target = getById<InventoryItem>('inventory', targetId);
+        if (!source || !target || source.id === target.id) return false;
 
         db.transaction(() => {
-            if (target) {
-                // Merge quantities
-                const totalQty = source.quantity + target.quantity;
-                const newDesc = (target.description ? target.description + '\n' : '') + (source.description || '');
-                const newNotes = (target.notes ? target.notes + '\n' : '') + (source.notes || '');
-                // Preserve an explicit classification when the merge target is
-                // still on the default bucket.
-                const category = target.category === 'OTHER' ? source.category : target.category;
+            const newDesc = (target.description ? target.description + '\n' : '') + (source.description || '');
+            const newNotes = (target.notes ? target.notes + '\n' : '') + (source.notes || '');
+            // Preserve an explicit classification when the merge target is
+            // still on the default bucket.
+            const category = target.category === 'OTHER' ? source.category : target.category;
 
-                db.prepare(`
-                    UPDATE inventory 
-                    SET quantity = ?, description = ?, notes = ?, category = ?, last_updated = ?, rag_sync_needed = 1
-                    WHERE id = ?
-                `).run(totalQty, newDesc.trim() || null, newNotes.trim() || null, category, Date.now(), target.id);
-
-                db.prepare('DELETE FROM inventory WHERE id = ?').run(source.id);
-            } else {
-                // Rename
-                db.prepare('UPDATE inventory SET item_name = ?, last_updated = ?, rag_sync_needed = 1 WHERE id = ?')
-                    .run(newName, Date.now(), source.id);
-            }
-
-            // History follows the merge/rename (it used to be orphaned on the old name)
-            const historyTargetId = target ? target.id : source.id;
             db.prepare(`
-                UPDATE inventory_history
-                SET item_name = ?, entity_id = ?
-                WHERE campaign_id = ?
-                  AND (entity_id = ? OR (entity_id IS NULL AND lower(item_name) = lower(?)))
-            `).run(newName, historyTargetId, campaignId, source.id, oldName);
+                UPDATE inventory
+                SET quantity = ?, description = ?, notes = ?, category = ?, last_updated = ?, rag_sync_needed = 1
+                WHERE id = ?
+            `).run(source.quantity + target.quantity, newDesc.trim() || null, newNotes.trim() || null, category, Date.now(), target.id);
+
+            db.prepare('UPDATE inventory_history SET item_name = ?, entity_id = ? WHERE entity_id = ?')
+                .run(target.item_name, target.id, source.id);
+            db.prepare('DELETE FROM inventory WHERE id = ?').run(source.id);
         })();
 
-        console.log(`[Inventory] 🔀 Merged: ${oldName} -> ${newName}`);
+        console.log(`[Inventory] 🔀 Merged: ${source.item_name} -> ${target.item_name}`);
         return true;
     },
 
-    addInventoryEvent: (campaignId: number, itemName: string, sessionId: string, description: string, type: string, isManual: boolean = false, timestamp?: number) => {
-        const entityId = resolveEntityId('inventory', 'item_name', campaignId, itemName);
-        db.prepare(`
-            INSERT INTO inventory_history (campaign_id, item_name, session_id, description, event_type, timestamp, is_manual, entity_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(campaignId, itemName, sessionId, description, type, timestamp || Date.now(), isManual ? 1 : 0, entityId);
+    /**
+     * `item` is the item's id — or, for an item the party spent without it ever being declared,
+     * the name the narrator used: the inventory is the one family whose history may hold a row
+     * with no key (migration 1009 holds every other one to it).
+     */
+    addInventoryEvent: (campaignId: number, item: number | string, sessionId: string, description: string, type: string, isManual: boolean = false, timestamp?: number) => {
+        const values = [sessionId || null, description, type, timestamp || Date.now(), isManual ? 1 : 0];
+        if (typeof item === 'number') {
+            db.prepare(`
+                INSERT INTO inventory_history (campaign_id, entity_id, item_name, session_id, description, event_type, timestamp, is_manual)
+                SELECT campaign_id, id, item_name, ?, ?, ?, ?, ? FROM inventory WHERE id = ?
+            `).run(...values, item);
+        } else {
+            db.prepare(`
+                INSERT INTO inventory_history (campaign_id, entity_id, item_name, session_id, description, event_type, timestamp, is_manual)
+                VALUES (?, NULL, ?, ?, ?, ?, ?, ?)
+            `).run(campaignId, item, ...values);
+        }
     },
 
-    getInventoryHistory: (campaignId: number, itemName: string): any[] => {
-        return getHistoryByEntity('inventory_history', 'item_name', 'inventory', 'item_name', campaignId, itemName);
-    },
+    getInventoryHistory: (itemId: number): any[] => historyOf('inventory', itemId),
 
-    updateInventoryDescription: (campaignId: number, itemName: string, description: string) => {
+    updateInventoryDescription: (id: number, description: string) => {
+        // "AND is_manual = 0" is the guarantee, not the convention: every caller of this helper is
+        // the AI bio pipeline, and a row the DM wrote by hand must survive regeneration even when a
+        // future call site forgets to check first.
         db.prepare(`
-            UPDATE inventory 
+            UPDATE inventory
             SET description = ?, rag_sync_needed = 1
-            WHERE campaign_id = ? AND lower(item_name) = lower(?)
-        `).run(description, campaignId, itemName);
-    },
-
-    markInventoryDirty: (campaignId: number, itemName: string) => {
-        db.prepare('UPDATE inventory SET rag_sync_needed = 1 WHERE campaign_id = ? AND lower(item_name) = lower(?)').run(campaignId, itemName);
+            WHERE id = ? AND is_manual = 0
+        `).run(description, id);
     },
 
     getDirtyInventoryItems: (campaignId: number): InventoryItem[] => {
         return db.prepare('SELECT * FROM inventory WHERE campaign_id = ? AND rag_sync_needed = 1').all(campaignId) as InventoryItem[];
     },
 
-    clearInventoryDirtyFlag: (campaignId: number, itemName: string) => {
-        db.prepare('UPDATE inventory SET rag_sync_needed = 0 WHERE campaign_id = ? AND lower(item_name) = lower(?)').run(campaignId, itemName);
-    },
+    clearInventoryDirtyFlag: (id: number): void => clearDirty('inventory', id),
 
+    /** A rename refuses a name another item has: two stacks become one only through a merge. */
     updateInventoryFields: (
-        campaignId: number,
-        itemName: string,
+        id: number,
         fields: Partial<{
             quantity: number;
             description: string;
             notes: string;
             item_name: string;
+            session_id: string | null;
         }>,
         isManual: boolean = false
-    ): boolean => {
-        const item = inventoryRepository.getInventoryItemByName(campaignId, itemName);
+    ): boolean => db.transaction((): boolean => {
+        const item = getById<InventoryItem>('inventory', id);
         if (!item) return false;
+        if (fields.item_name !== undefined) {
+            const other = findByName<InventoryItem>('inventory', item.campaign_id, [fields.item_name]);
+            if (other && other.id !== id) throw new EntityNameConflictError('inventory', fields.item_name);
+        }
 
         const updates: string[] = [];
         const params: any = { id: item.id };
@@ -288,6 +323,10 @@ export const inventoryRepository = {
             updates.push('item_name = $itemName');
             params.itemName = fields.item_name;
         }
+        if (fields.session_id !== undefined) {
+            updates.push('session_id = $sessionId');
+            params.sessionId = fields.session_id;
+        }
 
         if (updates.length === 0) return false;
 
@@ -301,7 +340,7 @@ export const inventoryRepository = {
 
         db.prepare(`UPDATE inventory SET ${updates.join(', ')} WHERE id = $id`).run(params);
         return true;
-    },
+    }).immediate(),
 
     /**
      * Returns the inventory with information about linked artifacts
@@ -309,14 +348,18 @@ export const inventoryRepository = {
      */
     getInventoryWithArtifactInfo: (
         campaignId: number,
-        limit: number = 20,
+        limit: number = NO_LIMIT,
         offset: number = 0,
         category?: InventoryCategory,
+        /** The session an item was picked up in — `inventory.session_id`. */
+        sessionId?: string,
+        /** Also list what the party has used up (`quantity = 0`). */
+        includeDepleted: boolean = false,
+        /** Matched against name and description. */
+        search?: string,
     ): InventoryWithArtifactInfo[] => {
-        const categoryClause = category ? ' AND i.category = ?' : '';
-        const params: Array<number | string> = category
-            ? [campaignId, category, limit, offset]
-            : [campaignId, limit, offset];
+        const { clause: filterClause, params: filterParams } = inventoryFilters('i.', category, sessionId, includeDepleted, search);
+        const params: Array<number | string> = [campaignId, ...filterParams, limit, offset];
         const items = db.prepare(`
             SELECT
                 i.*,
@@ -327,61 +370,13 @@ export const inventoryRepository = {
                 a.is_cursed,
                 a.description as artifact_description
             FROM inventory i
-            LEFT JOIN artifacts a ON i.campaign_id = a.campaign_id
-                AND lower(i.item_name) = lower(a.name)
-            WHERE i.campaign_id = ? AND i.quantity > 0${categoryClause}
-            ORDER BY i.item_name
+            LEFT JOIN artifacts a ON a.id = i.artifact_id
+            WHERE i.campaign_id = ?${filterClause}
+            ORDER BY i.quantity > 0 DESC, i.last_updated DESC, i.id DESC
             LIMIT ? OFFSET ?
         `).all(...params);
 
         return items.map(mapInventoryWithArtifactInfo);
-    },
-
-    /**
-     * The full inventory list, with the artifact info
-     */
-    listAllInventoryWithArtifacts: (campaignId: number): InventoryWithArtifactInfo[] => {
-        const items = db.prepare(`
-            SELECT
-                i.*,
-                CASE WHEN a.id IS NOT NULL THEN 1 ELSE 0 END as is_artifact,
-                a.id as artifact_id,
-                a.status as artifact_status,
-                a.short_id as artifact_short_id,
-                a.is_cursed,
-                a.description as artifact_description
-            FROM inventory i
-            LEFT JOIN artifacts a ON i.campaign_id = a.campaign_id
-                AND lower(i.item_name) = lower(a.name)
-            WHERE i.campaign_id = ?
-            ORDER BY i.item_name
-        `).all(campaignId);
-
-        return items.map(mapInventoryWithArtifactInfo);
-    },
-
-    /**
-     * Returns a single item with its artifact information
-     */
-    getInventoryItemWithArtifactInfo: (campaignId: number, itemName: string): InventoryWithArtifactInfo | null => {
-        const item = db.prepare(`
-            SELECT
-                i.*,
-                CASE WHEN a.id IS NOT NULL THEN 1 ELSE 0 END as is_artifact,
-                a.id as artifact_id,
-                a.status as artifact_status,
-                a.short_id as artifact_short_id,
-                a.is_cursed,
-                a.description as artifact_description
-            FROM inventory i
-            LEFT JOIN artifacts a ON i.campaign_id = a.campaign_id
-                AND lower(i.item_name) = lower(a.name)
-            WHERE i.campaign_id = ? AND lower(i.item_name) = lower(?)
-        `).get(campaignId, itemName) as any;
-
-        if (!item) return null;
-
-        return mapInventoryWithArtifactInfo(item);
     },
 
     getInventoryItemWithArtifactInfoByShortId: (
@@ -399,8 +394,7 @@ export const inventoryRepository = {
                 a.is_cursed,
                 a.description as artifact_description
             FROM inventory i
-            LEFT JOIN artifacts a ON i.campaign_id = a.campaign_id
-                AND lower(i.item_name) = lower(a.name)
+            LEFT JOIN artifacts a ON a.id = i.artifact_id
             WHERE i.campaign_id = ? AND lower(i.short_id) = ?
             LIMIT 1
         `).get(campaignId, cleanId);

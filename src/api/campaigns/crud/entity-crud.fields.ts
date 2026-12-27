@@ -67,8 +67,11 @@ function parseStringList(spec: CrudFieldSpec, raw: unknown): string[] {
         fail(spec.key, 'must be a list of strings');
     }
 
-    const values = items
-        .map((item) => (typeof item === 'string' ? item.trim() : String(item ?? '').trim()))
+    if (items.some((item) => typeof item !== 'string')) {
+        fail(spec.key, 'must be a list of strings');
+    }
+    const values = (items as string[])
+        .map((item) => item.trim())
         .filter((item) => item.length > 0);
     const max = spec.maxLength ?? DEFAULT_TEXT_MAX;
     if (values.some((item) => item.length > max)) {
@@ -95,7 +98,10 @@ function parseValue(spec: CrudFieldSpec, raw: unknown): CrudFieldValue {
         }
 
         case 'int': {
-            const value = typeof raw === 'number' ? raw : Number(raw);
+            if (typeof raw !== 'number' && (typeof raw !== 'string' || !/^-?\d+$/.test(raw.trim()))) {
+                fail(spec.key, 'must be an integer');
+            }
+            const value = Number(raw);
             if (!Number.isFinite(value) || !Number.isInteger(value)) {
                 fail(spec.key, 'must be an integer');
             }

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { useLocale, useT } from '../i18n';
 import { formatAiMoneyRange } from './aiCostFormatting';
 import { Modal } from './Modal';
@@ -16,6 +17,15 @@ export interface AiCostConfirmation {
     /** Estimated spend on the user's own provider account; null when the model has no known price. */
     estimatedCostEur?: { min: number; max: number } | null;
     estimatedCostUsd?: { min: number; max: number } | null;
+    /**
+     * What the confirm button says while the work is being asked for.
+     *
+     * Optional, and the default is deliberately generic. This modal is shared by
+     * five callers and its busy label used to read «Audit IA in corso…» for all
+     * of them — a string from the quest audit, which is where the modal was born,
+     * shown to somebody who had just pressed «Disegna la scena».
+     */
+    busyLabel?: string;
 }
 
 /**
@@ -34,12 +44,15 @@ export function AiCostConfirmationModal({
     open,
     estimate,
     busy,
+    context,
     onClose,
     onConfirm,
 }: {
     open: boolean;
     estimate: AiCostConfirmation | null;
     busy: boolean;
+    /** Facts the caller needs the user to verify before accepting the cost. */
+    context?: ReactNode;
     onClose: () => void;
     onConfirm: () => void;
 }) {
@@ -68,6 +81,8 @@ export function AiCostConfirmationModal({
                     <h2>{t.aiCost.modalTitle}</h2>
                     <p>{t.aiCost.intro}</p>
                 </header>
+
+                {context && <div className="ai-cost-confirm__context">{context}</div>}
 
                 <div className="ai-cost-confirm__notice">
                     <strong>{t.aiCost.byokNotice}</strong>
@@ -114,10 +129,24 @@ export function AiCostConfirmationModal({
                         {t.quests.cancel}
                     </button>
                     <button type="button" className="primary" onClick={onConfirm} disabled={busy}>
-                        {busy ? t.aiCost.runningAction : t.aiCost.confirm}
+                        {busy ? estimate.busyLabel ?? t.aiCost.runningAction : t.aiCost.confirm}
                     </button>
                 </div>
             </div>
         </Modal>
     );
+}
+
+/**
+ * A quoted figure as this modal wants it: an exact price becomes a one-point
+ * range, and an unknown price stays null.
+ *
+ * Written out eight times across EntityImageGenerator and the three actions on
+ * ScenesPage, each with its own comment saying the same thing. The rule it
+ * enforces is the one the cost layer is not allowed to break: **an unknown price
+ * is null, never 0** — 0 would be the one place in the app that tells somebody a
+ * paid call was free.
+ */
+export function costRange(value: number | null): { min: number; max: number } | null {
+    return value === null ? null : { min: value, max: value };
 }

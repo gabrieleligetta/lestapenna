@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
     useCampaignTranscription,
     useCampaignTranscriptionActions,
@@ -36,6 +37,7 @@ export function CampaignTranscription({
     // pointless for a table on its own PC, and waking a home PC to list models
     // nobody will pick would be rude.
     const cloud = useProviderModels(guildId, engine === 'cloud' ? (transcription.data?.effective_provider ?? null) : null);
+    const batch = useProviderModels(guildId, engine === 'batch' ? 'gemini' : null);
     const remote = useRemoteWhisperModels(guildId, engine === 'remote');
 
     const [model, setModel] = useState('');
@@ -48,24 +50,31 @@ export function CampaignTranscription({
 
     const options: AiModelOption[] = engine === 'cloud'
         ? cloud.data?.transcription ?? []
-        // The PC's answer is a plain list of names: it knows nothing about
-        // prices, and there is none to know — that machine is the table's own.
-        : (remote.data?.models ?? []).map((id) => ({
-            id,
+        : engine === 'batch'
+        ? batch.data?.transcription ?? []
+        // The PC's answer carries no prices, and there are none to know — that
+        // machine is the table's own. What it does carry is how much each model
+        // weighs on that disk.
+        : (remote.data?.models ?? []).map((installed) => ({
+            id: installed.id,
             label: null,
-            recommended: id === remote.data?.current,
+            recommended: installed.id === remote.data?.current,
             input_per_million: null,
             output_per_million: null,
             per_minute_usd: null,
             per_image_usd: null,
             context_tokens: null,
             runs_on_your_hardware: true,
+            included_in_subscription: false,
+            size_on_disk_mb: installed.size_on_disk_mb,
         }));
 
     async function save() {
         const trimmed = model.trim();
         const patch = engine === 'cloud'
             ? { cloud_model: trimmed || null }
+            : engine === 'batch'
+            ? { batch_model: trimmed || null }
             : { remote_model: trimmed || null };
         if (await actions.save(patch)) setSaved(true);
     }
@@ -79,8 +88,16 @@ export function CampaignTranscription({
                 <strong>{t.campaignTranscription.engine}:</strong>{' '}
                 {engine === 'remote' && t.campaignTranscription.engineRemote}
                 {engine === 'cloud' && t.campaignTranscription.engineCloud}
+                {engine === 'batch' && t.campaignTranscription.engineBatch}
                 {engine === null && t.campaignTranscription.engineNone}
-                {' — '}{t.campaignTranscription.engineHint}
+                {' — '}
+                {/* It said where the engine is changed and left the reader to
+                    find it: two levels up, in a section of a page this one does
+                    not link to anywhere. The sentence is the link now, and it
+                    lands on that section rather than at the top of the page. */}
+                <Link to={`/guilds/${guildId}/ai#transcription`}>
+                    {t.campaignTranscription.engineHint}
+                </Link>
             </p>
 
             {engine === null && (

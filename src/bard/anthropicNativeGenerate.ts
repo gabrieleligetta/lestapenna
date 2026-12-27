@@ -3,6 +3,9 @@ import { safeJsonParse } from './helpers';
 import { getPooled, poolCacheKey } from './ai/clientPool';
 import { fingerprintOf } from './ai/providerFactory';
 import type { ResolvedCredentials } from './ai/types';
+import { protectProviderClient } from './ai/protectedClient';
+import { PROVIDER_CREDENTIAL_POLICIES } from './ai/credentialPolicy';
+import type { AIProvider } from '../config';
 
 export interface AnthropicNativeGenerateResult<T = any> {
     content: string;
@@ -23,16 +26,26 @@ export interface AnthropicNativeGenerateResult<T = any> {
  * in geminiNativeGenerate.ts — it is the point at which every table's spend
  * would have silently landed on the operator.
  */
-function getAnthropicAi(creds: ResolvedCredentials): Anthropic {
-    const cacheKey = poolCacheKey(['anthropic-native', fingerprintOf(creds)]);
-    return getPooled(cacheKey, creds.scope.guildId, () => new Anthropic({
+export function anthropicClient(creds: ResolvedCredentials, pool: 'native' | 'agent'): Anthropic {
+    // `pool` keeps the plain-generation and agent transports on separate pooled
+    // clients, as they have always been; the client itself is built once, here.
+    const cacheKey = poolCacheKey([`anthropic-${pool}`, fingerprintOf(creds)]);
+    return protectProviderClient(getPooled(cacheKey, creds.scope.guildId, () => new Anthropic({
         apiKey: creds.apiKey?.reveal() ?? '',
         baseURL: 'https://api.anthropic.com',
-    }));
+    })), creds);
 }
 
-/** The Claude 5 models (Sonnet, Fable) use adaptive thinking and do not support `temperature`. */
-function supportsTemperature(model: string): boolean {
+const getAnthropicAi = (creds: ResolvedCredentials) => anthropicClient(creds, 'native');
+
+/**
+ * The Claude 5 models (Sonnet, Fable) use adaptive thinking and do not support `temperature`.
+ *
+ * A fact about the model family, so it is stated once: the agent transport in
+ * `agent/anthropicNative.ts` had its own copy, and the next model added to the
+ * family would have been added to one of them.
+ */
+export function supportsTemperature(model: string): boolean {
     return !model.startsWith('claude-sonnet-5') && !model.startsWith('claude-fable-5');
 }
 
@@ -43,7 +56,7 @@ function supportsTemperature(model: string): boolean {
  * required an opt-in via env var), this function is always true for the 'anthropic' provider.
  */
 export function shouldUseAnthropicNative(provider: string): boolean {
-    return provider === 'anthropic';
+    return PROVIDER_CREDENTIAL_POLICIES[provider as AIProvider]?.generationTransport === 'anthropic-native';
 }
 
 /**
@@ -52,7 +65,14 @@ export function shouldUseAnthropicNative(provider: string): boolean {
  */
 export const ANTHROPIC_LIGHT_MODEL = process.env.ANTHROPIC_LIGHT_MODEL || 'claude-haiku-4-5';
 
-const DEFAULT_MAX_TOKENS = 4096;
+/**
+ * The default output budget when a call site declares none.
+ *
+ * 4096 was small enough to truncate a structured extraction, and `summary/analyst.ts`'s legacy
+ * fallback passes neither `maxTokensNative` nor `maxTokens` — so the one path that exists to
+ * rescue a failed agentic run was the one most likely to be cut off.
+ */
+const DEFAULT_MAX_TOKENS = parseInt(process.env.ANTHROPIC_MAX_TOKENS || '', 10) || 32_000;
 
 // Retry classification shared with geminiNativeGenerate.ts (see llm/retry.ts).
 export { isRetryableNetworkError as isRetryableAnthropicError } from './llm/retry';
@@ -104,7 +124,7 @@ async function generateNative(params: {
 
     if (lastError) throw lastError;
     if (!response) {
-        throw new Error(`[AnthropicNative:${params.name}] Nessuna risposta da ${params.model}`);
+        throw new Error(`[AnthropicNative:${params.name}] No response from ${params.model}`);
     }
 
     const content = response.content

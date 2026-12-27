@@ -1,21 +1,39 @@
 import * as cron from 'node-cron';
 import * as fs from 'fs';
 import * as path from 'path';
-import { ListObjectsV2Command, ListObjectsV2CommandOutput, PutObjectCommand, DeleteObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
-import { deleteRawSessionFiles, deleteStaleTranscriptionTempFiles, getS3Client, getBucketName, checkStorageUsage } from './backup';
+import { config } from '../config';
+import type { ObjectInfo, ObjectStore } from './objectStore';
+import { operatorObjectStore } from './storageAdapters/s3';
+import {
+    cloudObjectExists,
+    archiveRecordingKey,
+    deleteRawSessionFiles,
+    deleteStaleTranscriptionTempFiles,
+    getBucketName,
+    transcriptKey,
+    copyToHallucinationDataset,
+} from './backup';
+import { guildsWithStorage, resolveTenantStorage, storageSettingsFor, tenantStorageUsage } from './tenantStorage';
+import { isRawSegmentKey } from './segmentSink';
 import { mixSessionAudio } from './sessionMixer';
-import { db } from '../db';
+import { enqueueArchiveUpload, sessionArchiveUploadsComplete } from './archiveUploadOutbox';
+import { db, getSessionGuildId, hasNonTerminalRecordings } from '../db';
+import { recordingRepository } from '../db/repositories/RecordingRepository';
 import { logger } from '../utils/logger';
 
 const log = logger('Janitor');
 
 // Configurazione
 const JANITOR_SCHEDULE = '0 4 * * *'; // Every day at 04:00
-const RETENTION_HOURS = 48; // Hours to keep files after the Master is created
-// No default: a name written here is the maintainer's bucket, and a self-hoster's
-// janitor would try to write its own backups over it. Empty means «DB backup not
-// configured», and the job simply skips.
-const DB_BACKUP_BUCKET = process.env.OCI_DB_BACKUP_BUCKET || '';
+const RETENTION_HOURS = config.audioPipeline.localMasterRetentionHours;
+// No default *name*: one written here is the maintainer's bucket, and a
+// self-hoster's janitor would try to write its own backups over it. It does fall
+// back to the instance's system bucket, which is the operator's own by
+// definition — reports already live there and a snapshot is the same kind of
+// thing. Empty means «DB backup not configured», and the job simply skips.
+// Read on use, not at module load: `config` is imported further down this file
+// and is not initialised yet up here.
+const dbBackupBucket = () => process.env.OCI_DB_BACKUP_BUCKET || config.oci.bucketName || '';
 const DB_BACKUP_RETENTION_DAYS = 7;
 const DEBUG_PROMPTS_RETENTION_DAYS = 14; // transcripts/<sessione>/debug_prompts/
 /**
@@ -31,12 +49,27 @@ const DEBUG_PROMPTS_RETENTION_DAYS = 14; // transcripts/<sessione>/debug_prompts
  *
  * Zero disables the age-based pass and leaves only the storage-pressure one —
  * for a self-hoster who deliberately wants to keep their own stems.
+ *
+ * After BYOB this is the **default**: the bucket belongs to the table, so the
+ * number does too, and a guild that set its own is answered from
+ * `storage.janitor.rawAudioRetentionDays`.
  */
-const RAW_AUDIO_RETENTION_DAYS = Number(process.env.RAW_AUDIO_RETENTION_DAYS ?? '30');
+const RAW_AUDIO_RETENTION_DAYS = config.audioPipeline.rawRetentionDays;
 
-import { Client, TextChannel } from 'discord.js';
-import { getGuildConfig } from '../db';
-import { config } from '../config';
+/**
+ * Fractions of the declared quota where the pressure pass starts and stops.
+ *
+ * Derived rather than configured: they are the ratio 8 GB and 7 GB already had
+ * against Oracle's 10 GB free tier, which is what these thresholds were. A
+ * table declares one number — how much its plan includes — and these two follow
+ * from it, because three knobs for one decision is two too many.
+ */
+const PRESSURE_TRIGGER = 0.8;
+const PRESSURE_TARGET = 0.7;
+
+import { Client } from 'discord.js';
+import { scheduleGuildInventory } from './storageInventory';
+import { retryPendingErasures } from './dataErasure';
 
 let _discordClient: Client | null = null;
 
@@ -81,10 +114,13 @@ async function sendBackupAlert(message: string, isError: boolean) {
  * - temp_mix/: orphan stems left by a crash halfway through a mix (same retention)
  * - transcripts/<id>/debug_prompts/: dumps of AI prompts/responses (retention 14 days)
  */
-function cleanupLocalArtifacts() {
+async function cleanupLocalArtifacts() {
     const now = Date.now();
 
-    const deleteOldFiles = (dir: string, maxAgeMs: number, label: string) => {
+    const deleteOldFiles = async (
+        dir: string, maxAgeMs: number, label: string,
+        canRemove?: (file: string) => Promise<boolean>,
+    ) => {
         if (!fs.existsSync(dir)) return;
         let deleted = 0;
         try {
@@ -94,6 +130,7 @@ function cleanupLocalArtifacts() {
                 try {
                     const stats = fs.statSync(filePath);
                     if (!stats.isFile() || now - stats.mtimeMs < maxAgeMs) continue;
+                    if (canRemove && !await canRemove(file)) continue;
                     fs.unlinkSync(filePath);
                     deleted++;
                 } catch { /* file vanished in the meantime: fine */ }
@@ -101,11 +138,18 @@ function cleanupLocalArtifacts() {
         } catch (e) {
             console.warn(`[Janitor] ⚠️ Pulizia ${label} fallita:`, e);
         }
-        if (deleted > 0) console.log(`[Janitor] 🧹 Rimossi ${deleted} file da ${label}.`);
+        if (deleted > 0) {
+            console.log(`[Janitor] 🧹 Rimossi ${deleted} file da ${label}.`);
+        }
     };
 
-    deleteOldFiles(config.paths.mixedSessionsDir, RETENTION_HOURS * 3600_000, 'mixed_sessions');
-    deleteOldFiles(config.paths.tempMixDir, RETENTION_HOURS * 3600_000, 'temp_mix');
+    await deleteOldFiles(config.paths.mixedSessionsDir, RETENTION_HOURS * 3600_000, 'mixed_sessions', async file => {
+        const sessionId = /^session_(.+)_master\.(?:ogg|mp3)$/.exec(file)?.[1];
+        if (!sessionId || hasNonTerminalRecordings(sessionId)) return false;
+        // A local master may be the only surviving copy while storage is down.
+        return cloudObjectExists(file, sessionId, getSessionGuildId(sessionId));
+    });
+    await deleteOldFiles(config.paths.tempMixDir, RETENTION_HOURS * 3600_000, 'temp_mix');
 
     // debug_prompts: nested directories transcripts/<session>/debug_prompts/
     const transcriptsDir = config.paths.transcriptsDir;
@@ -114,7 +158,7 @@ function cleanupLocalArtifacts() {
         try {
             for (const session of fs.readdirSync(transcriptsDir)) {
                 const debugDir = path.join(transcriptsDir, session, 'debug_prompts');
-                deleteOldFiles(debugDir, maxAgeMs, `debug_prompts/${session}`);
+                await deleteOldFiles(debugDir, maxAgeMs, `debug_prompts/${session}`);
                 // Remove the dir when emptied (rmdir fails when not empty: fine)
                 try { fs.rmdirSync(debugDir); } catch { }
             }
@@ -124,12 +168,29 @@ function cleanupLocalArtifacts() {
     }
 }
 
-interface IndexedSession {
+export interface IndexedSession {
     id: string;
     /** The oldest FLAC of the session: when the recording actually happened. */
     date: Date;
     hasMaster: boolean;
     hasFlac: boolean;
+}
+
+function localRawSources(sessionId: string): string[] {
+    return recordingRepository.getSessionRecordings(sessionId)
+        .map(recording => recording.filepath)
+        .filter(file => Boolean(file) && fs.existsSync(file));
+}
+
+function removeLocalRawSources(files: string[]): number {
+    const spool = path.resolve(config.paths.recordingsDir) + path.sep;
+    let removed = 0;
+    for (const file of files) {
+        const resolved = path.resolve(file);
+        if (!resolved.startsWith(spool)) continue;
+        try { fs.unlinkSync(resolved); removed++; } catch { /* already absent or busy */ }
+    }
+    return removed;
 }
 
 /**
@@ -146,41 +207,40 @@ interface IndexedSession {
  * to be. Getting it wrong in the direction of deletion is the dangerous
  * direction, so the segment count decides which layout a key belongs to.
  */
-async function indexSessions(): Promise<IndexedSession[]> {
-    const client = getS3Client();
-    const bucket = getBucketName();
+async function indexSessions(
+    store: ObjectStore,
+    prefix: string,
+): Promise<IndexedSession[]> {
     const sessionMap = new Map<string, { date: Date; hasMaster: boolean; hasFlac: boolean }>();
     let continuationToken: string | undefined = undefined;
 
     do {
-        const listCmd: ListObjectsV2Command = new ListObjectsV2Command({
-            Bucket: bucket,
-            Prefix: 'recordings/',
-            ContinuationToken: continuationToken,
-        });
-        const response: ListObjectsV2CommandOutput = await client.send(listCmd);
+        const response = await store.list(prefix, continuationToken);
 
-        for (const obj of response.Contents || []) {
-            if (!obj.Key) continue;
-            const parts = obj.Key.split('/');
+        for (const obj of response.objects) {
+            const parts = obj.key.split('/');
             // recordings/{sessionId}/{file}            → 3 segments
             // recordings/{guildId}/{sessionId}/{file}  → 4 segments
             const sessionId = parts.length >= 4 ? parts[2] : parts.length === 3 ? parts[1] : null;
             if (!sessionId) continue;
 
             if (!sessionMap.has(sessionId)) {
-                sessionMap.set(sessionId, { date: obj.LastModified || new Date(), hasMaster: false, hasFlac: false });
+                sessionMap.set(sessionId, { date: obj.lastModified || new Date(), hasMaster: false, hasFlac: false });
             }
             const entry = sessionMap.get(sessionId)!;
 
-            if (obj.Key.endsWith('_master.mp3')) {
+            if (obj.key.endsWith('_master.mp3') || obj.key.endsWith('_master.ogg')) {
                 entry.hasMaster = true;
-            } else if (obj.Key.endsWith('.flac')) {
+            } else if (isRawSegmentKey(obj.key)) {
+                // A session's age comes from its raw segments and nothing else, so an
+                // extension missing here does not make retention lenient — it makes it
+                // stop: `entry.date` stays at the `new Date()` default and nothing is
+                // ever old enough to expire.
                 entry.hasFlac = true;
-                if (obj.LastModified && obj.LastModified < entry.date) entry.date = obj.LastModified;
+                if (obj.lastModified && obj.lastModified < entry.date) entry.date = obj.lastModified;
             }
         }
-        continuationToken = response.NextContinuationToken;
+        continuationToken = response.continuationToken;
     } while (continuationToken);
 
     return Array.from(sessionMap.entries())
@@ -196,125 +256,419 @@ async function indexSessions(): Promise<IndexedSession[]> {
  * audio was collected, and deleting the stems before producing it would destroy
  * the thing the table consented to. If the mix fails, the stems stay — a failed
  * retention pass is recoverable, an unrecoverable deletion is not.
+ *
+ * Same protection for a session still mid-pipeline: `date` here is when the
+ * audio was *recorded*, not when it finished processing, and the two can be
+ * arbitrarily far apart — a session stuck retrying a flaky provider for
+ * weeks is exactly the case retention-by-age would otherwise delete out from
+ * under it. Checked against the DB, not the bucket: the bucket has no idea
+ * which stems still need transcribing.
  */
-async function pruneExpiredRawAudio(sessions: IndexedSession[]): Promise<void> {
-    if (RAW_AUDIO_RETENTION_DAYS <= 0) return;
+/**
+ * Fragments the hallucination dataset still needs, nobody having judged them yet:
+ * the lines raised to be listened to, and the ones a rule discarded after the engine
+ * wrote words (17-10-2026). Retention is about raw voice nobody will read again;
+ * these are kept, audio and engine words, as a labelled-to-be dataset. A judged
+ * fragment is already in `hallucination_label` with its own copy.
+ */
+const DATASET_PENDING = `(hallucination_reason IN ('uncertain_density', 'random_sample', 'short_fragment', 'skipped_sample', 'words_disputed')
+        OR (status = 'SKIPPED' AND raw_transcription_text IS NOT NULL))
+    AND filename NOT IN (SELECT filename FROM hallucination_label)`;
 
-    const cutoff = Date.now() - RAW_AUDIO_RETENTION_DAYS * 24 * 3600_000;
+/**
+ * Copies the audio of the fragments the dataset still needs out of the session's
+ * raw prefix before retention deletes it. False when a copy failed: the caller
+ * then keeps the stems for a later cycle rather than lose them.
+ */
+export async function keepDatasetAudio(sessionId: string): Promise<boolean> {
+    const pending = db.prepare(`SELECT filename FROM recordings WHERE session_id = ? AND ${DATASET_PENDING}`)
+        .all(sessionId) as Array<{ filename: string }>;
+    let ok = true;
+    for (const { filename } of pending) ok = (await copyToHallucinationDataset(filename, sessionId)) && ok;
+    if (pending.length > 0) console.log(`[Janitor] 🧪 ${sessionId}: ${pending.length} frammenti copiati nel dataset allucinazioni.`);
+    return ok;
+}
+
+export async function pruneExpiredRawAudio(
+    sessions: IndexedSession[],
+    retentionDays: number = RAW_AUDIO_RETENTION_DAYS,
+    guildId?: string,
+): Promise<void> {
+    if (retentionDays <= 0) return;
+
+    const cutoff = Date.now() - retentionDays * 24 * 3600_000;
     const expired = sessions.filter(s => s.date.getTime() < cutoff);
     if (expired.length === 0) return;
 
-    console.log(`[Janitor] ⏳ ${expired.length} sessioni oltre i ${RAW_AUDIO_RETENTION_DAYS} giorni di conservazione dell'audio grezzo.`);
+    console.log(`[Janitor] ⏳ ${expired.length} sessioni oltre i ${retentionDays} giorni di conservazione dell'audio grezzo.`);
 
     for (const session of expired) {
+        if (hasNonTerminalRecordings(session.id)) {
+            console.log(`[Janitor] ⏸️ Sessione ${session.id} ha ancora file non trascritti: conservo i FLAC nonostante l'età.`);
+            continue;
+        }
         if (!session.hasMaster) {
-            try {
-                await mixSessionAudio(session.id, false);
-            } catch (mixErr: any) {
-                console.warn(`[Janitor] ⚠️ Mix fallito per ${session.id}: ${mixErr.message}. Conservo i FLAC.`);
+            // Mixing is expensive, and without a guild there is no bucket to put
+            // the master in: checking first keeps a stray session from paying for
+            // an FFmpeg pass on every cycle for a master nobody can store.
+            if (!guildId) {
+                console.warn(`[Janitor] ⚠️ Session ${session.id} has no guild: keeping its raw audio.`);
                 continue;
             }
+            try {
+                const masterPath = await mixSessionAudio(session.id, true, { deferArchive: true });
+                await enqueueArchiveUpload({
+                    guildId,
+                    sessionId: session.id,
+                    objectKey: archiveRecordingKey(path.basename(masterPath), session.id, guildId),
+                    localPath: masterPath,
+                });
+            } catch (mixErr: any) {
+                console.warn(`[Janitor] ⚠️ Mix fallito per ${session.id}: ${mixErr.message}. Conservo i FLAC.`);
+            }
+            // The master has only just entered the durable upload queue. A later
+            // cycle will see it remotely and may then consider retention.
+            continue;
         }
-        const deleted = await deleteRawSessionFiles(session.id);
+        const localSources = localRawSources(session.id);
+        if (localSources.length > 0 && !sessionArchiveUploadsComplete(session.id)) {
+            console.log(`[Janitor] ⏸️ Session ${session.id}: not every upload is verified, keeping every copy.`);
+            continue;
+        }
+        if (!(await keepDatasetAudio(session.id))) {
+            console.warn(`[Janitor] ⚠️ ${session.id}: copia nel dataset non riuscita, conservo i grezzi.`);
+            continue;
+        }
+        const deleted = await deleteRawSessionFiles(session.id, guildId);
         if (deleted > 0) {
-            console.log(`[Janitor] 🗑️ Sessione ${session.id}: rimossi ${deleted} FLAC scaduti.`);
+            console.log(`[Janitor] 🗑️ Sessione ${session.id}: rimossi ${deleted} grezzi scaduti.`);
         }
+        removeLocalRawSources(localSources);
     }
 }
 
-async function runJanitorCycle() {
+/**
+ * The raw transcript's home is the bucket, and it was being kept in both.
+ *
+ * Every finished session already uploads `transcript_raw.txt` — the whole
+ * session, chronological, per speaker — to `transcripts/<guild>/<session>/`
+ * (`reporter/archives.ts`). Meanwhile `recordings.raw_transcription_text` kept
+ * the same words a row at a time: on the production database 6,2 MB, the 11% of
+ * the file, growing by two thirds of a megabyte per session forever.
+ *
+ * So this does not delete anything. It makes sure the copy in the bucket exists
+ * — building it first if some past finalization failed to upload it — and only
+ * then clears the column. Three refusals guard it, in the order that matters:
+ *
+ *  - a session with recordings still in flight keeps everything, because `date`
+ *    here is when people spoke and not when the pipeline finished with them;
+ *  - a bucket that cannot be asked, or that answers «not there» after the
+ *    upload attempt, keeps everything. Never clear on a failed lookup: a
+ *    storage that is merely unreachable would otherwise cost a table its words;
+ *  - the table's own rules decide when, through `rawAudioRetentionDays` and the
+ *    `enabled` switch. The raw text is the same kind of thing as the raw audio —
+ *    the unprocessed version — so it follows the decision the table already made
+ *    about that, instead of asking them a second question. Zero days means «as
+ *    soon as it is archived».
+ */
+export async function archiveRawTranscripts(
+    guildId: string,
+    retentionDays: number = RAW_AUDIO_RETENTION_DAYS,
+): Promise<number> {
+    if (retentionDays < 0) return 0;
+
+    const cutoff = Date.now() - retentionDays * 24 * 3600_000;
+    // Asked of the database, not of the bucket listing: the sessions whose raw
+    // text matters most are the old ones, and those are exactly the ones whose
+    // FLACs the retention pass has already taken away.
+    const sessions = db.prepare(`
+        SELECT r.session_id AS sessionId,
+               s.campaign_id AS campaignId,
+               MAX(r.timestamp) AS lastSpokenAt,
+               SUM(LENGTH(r.raw_transcription_text)) AS bytes
+          FROM recordings r
+          JOIN sessions s ON s.session_id = r.session_id
+         WHERE s.guild_id = ? AND r.raw_transcription_text IS NOT NULL
+         GROUP BY r.session_id, s.campaign_id
+        HAVING lastSpokenAt < ?
+    `).all(guildId, cutoff) as Array<{
+        sessionId: string; campaignId: number; lastSpokenAt: number; bytes: number;
+    }>;
+
+    if (sessions.length === 0) return 0;
+
+    let cleared = 0;
+    let freedBytes = 0;
+    for (const session of sessions) {
+        if (hasNonTerminalRecordings(session.sessionId)) {
+            console.log(`[Janitor] ⏸️ ${session.sessionId}: file ancora in lavorazione, conservo il grezzo nel DB.`);
+            continue;
+        }
+
+        const key = transcriptKey(session.sessionId, 'transcript_raw.txt');
+        try {
+            let archived = await cloudObjectExists(key, session.sessionId, guildId);
+            if (!archived) {
+                // A finalization that failed its upload, or a session older than
+                // the archive itself: build it now from the very rows that are
+                // about to be cleared, then look again.
+                console.log(`[Janitor] 📦 ${session.sessionId}: grezzo non archiviato, lo carico prima di svuotarlo.`);
+                const { archiveSessionTranscripts } = await import('../reporter/archives');
+                await archiveSessionTranscripts(session.sessionId, session.campaignId);
+                archived = await cloudObjectExists(key, session.sessionId, guildId);
+            }
+            if (!archived) {
+                console.warn(`[Janitor] ⚠️ ${session.sessionId}: nessuna copia su ${key}, non svuoto niente.`);
+                continue;
+            }
+        } catch (err: any) {
+            // Anything that goes wrong here means the same thing — we could not
+            // prove the copy exists — but naming which is what makes the log
+            // useful: a session with no transcripts at all (the archive builder
+            // refuses those) is a different story from a bucket that is down.
+            console.warn(
+                `[Janitor] ⚠️ ${session.sessionId}: copia non verificabile (${err.message}), conservo il grezzo nel DB.`,
+            );
+            continue;
+        }
+
+        // Except the engine words the hallucination dataset still needs (DATASET_PENDING).
+        db.prepare(`UPDATE recordings SET raw_transcription_text = NULL WHERE session_id = ? AND NOT (${DATASET_PENDING})`)
+            .run(session.sessionId);
+        cleared++;
+        freedBytes += session.bytes || 0;
+    }
+
+    if (cleared > 0) {
+        console.log(
+            `[Janitor] 🧹 ${guildId}: grezzo di ${cleared} sessioni ora solo su bucket `
+            + `(${(freedBytes / 1048576).toFixed(2)} MB fuori dal database).`,
+        );
+    }
+    return cleared;
+}
+
+export async function runJanitorCycle() {
     console.log(`[Janitor] 🧹 Inizio ciclo di pulizia intelligente...`);
 
-    // Local cleanup: always, regardless of the state of the remote storage.
-    cleanupLocalArtifacts();
+    // Local cleanup: always, regardless of the state of any remote storage.
+    await cleanupLocalArtifacts();
+
+    // Before the per-table cycles and outside their switch: a deletion somebody asked for is
+    // not retention, and it is owed even by a table that turned the cleanup off or left.
+    try {
+        await retryPendingErasures();
+    } catch (err) {
+        console.error('[Janitor] ❌ Cancellazioni in sospeso:', err);
+    }
+
+    const guilds = guildsWithStorage();
+    if (guilds.length === 0) {
+        console.log('[Janitor] Nessun tavolo ha ancora uno storage proprio.');
+    }
+
+    // Not an early return when the list is empty: the operator's own bucket
+    // still holds everything recorded before the tables brought theirs, and
+    // that is exactly the instance where no table has one yet.
+    //
+    // One table's failure must not cost the others their cycle: a sleeping
+    // MinIO or a revoked key is that table's problem, not everybody's.
+    for (const guildId of guilds) {
+        try {
+            scheduleGuildInventory(guildId, 'janitor');
+            await runGuildJanitorCycle(guildId);
+        } catch (err) {
+            console.error(`[Janitor] ❌ Errore sul tavolo ${guildId}:`, err);
+        }
+    }
 
     try {
-        // 0. Cleanup of the orphan files in transcription_temp/ (temporary uploads for the
-        // remote PC, normally deleted by scriba.ts right after use; a process crash
-        // before the cleanup leaves them there forever). It always runs,
-        // regardless of the space threshold, because they are pure garbage.
-        const staleTempDeleted = await deleteStaleTranscriptionTempFiles(RETENTION_HOURS);
-        if (staleTempDeleted > 0) {
-            console.log(`[Janitor] 🧹 Rimossi ${staleTempDeleted} upload orfani da transcription_temp/.`);
-        }
-
-        // 1. Check Space Usage First
-        const stats = await checkStorageUsage(true); // silent check
-        if (!stats.ok) {
-            console.error(`[Janitor] ❌ Controllo storage fallito — salto il ciclo di pulizia per evitare di scambiare un errore per "storage vuoto".`);
-            return;
-        }
-        console.log(`[Janitor] 📊 Storage attuale: ${stats.totalGB.toFixed(2)} GB / ${stats.freeTierLimitGB} GB (${stats.percentUsed.toFixed(1)}%)`);
-
-        // THRESHOLDS
-        const TRIGGER_THRESHOLD_GB = 8.0; // Start cleaning if > 8GB
-        const TARGET_THRESHOLD_GB = 7.0;  // Stop cleaning when < 7GB
-
-        // 2. Index ALL the sessions with FLAC files, tracking whether they have the master
-        console.log(`[Janitor] 🔍 Indicizzazione sessioni nel bucket...`);
-        const sessions = await indexSessions();
-
-        console.log(`[Janitor] 📋 Trovate ${sessions.length} sessioni con file FLAC (${sessions.filter(s => !s.hasMaster).length} senza mix).`);
-
-        // 3. Retention pass, BEFORE the storage check.
-        //
-        // Order matters here and it is the whole point of this change: the
-        // threshold check below returns early on any instance under 8 GB, so an
-        // age-based pass placed after it would never run on precisely the small
-        // instances where raw voice was accumulating forever.
-        await pruneExpiredRawAudio(sessions);
-
-        // 4. Storage pressure pass: only when the bucket is actually filling up.
-        if (stats.totalGB < TRIGGER_THRESHOLD_GB) {
-            console.log(`[Janitor] 🟢 Spazio sufficiente (sotto soglia ${TRIGGER_THRESHOLD_GB} GB). Nessuna pulizia per spazio.`);
-            return;
-        }
-
-        console.log(`[Janitor] ⚠️ Spazio critico! Avvio procedura di pulizia fino a raggiungere ${TARGET_THRESHOLD_GB} GB.`);
-        let currentUsageGB = stats.totalGB;
-        let deletedSessionsCount = 0;
-
-        for (const session of sessions) {
-            if (currentUsageGB <= TARGET_THRESHOLD_GB) {
-                console.log(`[Janitor] 🏁 Obiettivo raggiunto (${currentUsageGB.toFixed(2)} GB). Interruzione pulizia.`);
-                break;
-            }
-
-            console.log(`[Janitor] 🗑️ Pulizia sessione del ${session.date.toISOString()} (ID: ${session.id})...`);
-
-            // When the master is missing, generate it before deleting the FLAC files
-            if (!session.hasMaster) {
-                try {
-                    console.log(`[Janitor] 📀 Mix mancante per ${session.id}, generazione in corso...`);
-                    await mixSessionAudio(session.id, false);
-                    console.log(`[Janitor] ✅ Mix generato per ${session.id}.`);
-                } catch (mixErr: any) {
-                    console.warn(`[Janitor] ⚠️ Mix fallito per ${session.id}: ${mixErr.message}. Salto pulizia FLAC.`);
-                    continue; // Do not delete the FLAC files when the mix failed
-                }
-            }
-
-            const deletedCount = await deleteRawSessionFiles(session.id);
-
-            if (deletedCount > 0) {
-                deletedSessionsCount++;
-                if (deletedSessionsCount % 3 === 0) {
-                    const updatedStats = await checkStorageUsage(true);
-                    currentUsageGB = updatedStats.totalGB;
-                    console.log(`[Janitor] 📉 Storage aggiornato: ${currentUsageGB.toFixed(2)} GB`);
-                }
-            } else {
-                console.log(`[Janitor] ⏩ Sessione già pulita o vuota.`);
-            }
-        }
-
-        // Final report
-        const finalStats = await checkStorageUsage(true);
-        console.log(`[Janitor] ✅ Ciclo terminato. Storage finale: ${finalStats.totalGB.toFixed(2)} GB. Pulite ${deletedSessionsCount} sessioni.`);
-
+        await runLegacyBucketCycle();
     } catch (err) {
-        console.error(`[Janitor] ❌ Errore critico durante il ciclo:`, err);
+        console.error('[Janitor] ❌ Errore sul bucket legacy dell\'operatore:', err);
     }
+}
+
+/**
+ * The operator's own bucket, which still holds everything recorded before the
+ * tables brought their own.
+ *
+ * Without this the cycle would visit only the guilds that configured storage,
+ * and the audio on the operator's bucket would sit there forever — which is
+ * precisely the defect described at the top of this file, reintroduced by the
+ * move to per-table buckets rather than fixed by it. The privacy notice says
+ * those recordings remain readable *until their retention expires*; this is
+ * what makes that sentence true.
+ *
+ * Each table's own policy still governs its own sessions, including the choice
+ * to switch deletion off: the bucket is the operator's, the audio is not.
+ */
+async function runLegacyBucketCycle(): Promise<void> {
+    const bucket = getBucketName();
+    if (!bucket) return;
+
+    const sessions = await indexSessions(operatorObjectStore(bucket), 'recordings/');
+    if (sessions.length === 0) return;
+
+    console.log(`[Janitor] 🏚️ Bucket legacy ${bucket}: ${sessions.length} sessioni da prima del passaggio.`);
+
+    // Grouped by table, because the retention that applies to a session is the
+    // one its own table chose — not the instance default, and not another
+    // table's.
+    const byGuild = new Map<string, IndexedSession[]>();
+    for (const session of sessions) {
+        const guildId = getSessionGuildId(session.id) ?? '';
+        const group = byGuild.get(guildId);
+        if (group) group.push(session);
+        else byGuild.set(guildId, [session]);
+    }
+
+    for (const [guildId, group] of byGuild) {
+        // A session whose guild is gone from the database has nobody left to
+        // decide for it, so the instance default applies.
+        const janitor = guildId ? storageSettingsFor(guildId)?.janitor : undefined;
+        if (janitor && !janitor.enabled) {
+            console.log(`[Janitor] ⏭️ ${guildId}: pulizia disattivata, non tocco le sue ${group.length} sessioni legacy.`);
+            continue;
+        }
+        await pruneExpiredRawAudio(
+            group,
+            janitor?.rawAudioRetentionDays ?? RAW_AUDIO_RETENTION_DAYS,
+            guildId || undefined,
+        );
+    }
+}
+
+/**
+ * One table's bucket, under that table's own rules.
+ *
+ * Two things happen here and only one of them is governed by the table's
+ * switch. Sweeping `transcription_temp/` is not retention — those are uploads
+ * *we* left behind when a process died mid-job, and leaving raw voice audio
+ * lying around because somebody turned off a cleanup preference would be worse
+ * for them, not better. Deleting the recordings they chose to keep is
+ * retention, and that is theirs to decide.
+ */
+export async function runGuildJanitorCycle(guildId: string): Promise<void> {
+    const { objectStore, bucket } = resolveTenantStorage(guildId);
+
+    // 0. Orphaned temporary uploads. Always, whatever the switch says.
+    const staleTempDeleted = await deleteStaleTranscriptionTempFiles(RETENTION_HOURS, guildId);
+    if (staleTempDeleted > 0) {
+        console.log(`[Janitor] 🧹 ${guildId}: rimossi ${staleTempDeleted} upload orfani da transcription_temp/.`);
+    }
+
+    const janitor = storageSettingsFor(guildId)?.janitor;
+    if (!janitor?.enabled) {
+        // Their bucket, their call. Said out loud rather than passed over in
+        // silence, because a cycle that logs nothing looks like a broken one.
+        console.log(`[Janitor] ⏭️ ${guildId}: pulizia automatica disattivata dal tavolo. Non rimuovo nulla.`);
+        return;
+    }
+
+    console.log(`[Janitor] 🔍 ${guildId}: indicizzazione sessioni su ${bucket}...`);
+    // Scoped to this table's own prefix. A bucket may be shared between two of
+    // the same person's servers, and listing `recordings/` flat would hand one
+    // table's retention days and one table's quota authority over the other
+    // table's stems — a cross-tenant deletion, which is the direction that must
+    // never be got wrong.
+    const sessions = await indexSessions(objectStore, `recordings/${guildId}/`);
+    console.log(`[Janitor] 📋 ${guildId}: ${sessions.length} sessioni con FLAC (${sessions.filter(s => !s.hasMaster).length} senza mix).`);
+
+    // 1. Retention pass, BEFORE any space check.
+    //
+    // Order matters and it is the whole point of it: the threshold check below
+    // returns early on any bucket under its trigger, so an age-based pass
+    // placed after it would never run on precisely the quiet tables where raw
+    // voice would otherwise accumulate forever.
+    await pruneExpiredRawAudio(
+        sessions,
+        janitor.rawAudioRetentionDays ?? RAW_AUDIO_RETENTION_DAYS,
+        guildId,
+    );
+
+    // 1b. The same age applied to the raw text in the database, which is the
+    // same artifact stored twice: it lives in the bucket as `transcript_raw.txt`
+    // and the column is only cleared once that file is verified to be there.
+    await archiveRawTranscripts(guildId, janitor.rawAudioRetentionDays ?? RAW_AUDIO_RETENTION_DAYS);
+
+    // 2. Pressure pass, against the free space this table said its plan has.
+    // No quota declared means nothing to aim below, so there is nothing to do.
+    if (!janitor.quotaGb || janitor.quotaGb <= 0) return;
+
+    const usage = await tenantStorageUsage(guildId);
+    if (usage.error) {
+        // Never read as «the bucket is empty»: that mistake deletes nothing
+        // today and everything the day the numbers look different.
+        console.error(`[Janitor] ❌ ${guildId}: conteggio storage fallito (${usage.error}) — salto la pulizia per spazio.`);
+        return;
+    }
+
+    const quotaBytes = janitor.quotaGb * 1024 ** 3;
+    const triggerBytes = quotaBytes * PRESSURE_TRIGGER;
+    const targetBytes = quotaBytes * PRESSURE_TARGET;
+    const asGb = (bytes: number) => (bytes / 1024 ** 3).toFixed(2);
+
+    console.log(`[Janitor] 📊 ${guildId}: ${asGb(usage.bytes)} GB / ${janitor.quotaGb} GB dichiarati.`);
+
+    if (usage.bytes < triggerBytes) {
+        console.log(`[Janitor] 🟢 ${guildId}: sotto la soglia di ${asGb(triggerBytes)} GB. Nessuna pulizia per spazio.`);
+        return;
+    }
+
+    console.log(`[Janitor] ⚠️ ${guildId}: spazio critico, pulisco fino a ${asGb(targetBytes)} GB.`);
+    let currentBytes = usage.bytes;
+    let cleaned = 0;
+
+    for (const session of sessions) {
+        if (currentBytes <= targetBytes) {
+            console.log(`[Janitor] 🏁 ${guildId}: obiettivo raggiunto (${asGb(currentBytes)} GB).`);
+            break;
+        }
+
+        // Storage pressure is never a reason to destroy audio a session still
+        // needs to finish transcribing — same guard as the age-based pass
+        // above, for the same reason.
+        if (hasNonTerminalRecordings(session.id)) {
+            console.log(`[Janitor] ⏸️ ${guildId}: sessione ${session.id} ha ancora file non trascritti: salto.`);
+            continue;
+        }
+
+        if (!session.hasMaster) {
+            try {
+                const masterPath = await mixSessionAudio(session.id, true, { deferArchive: true });
+                const masterName = path.basename(masterPath);
+                await enqueueArchiveUpload({
+                    guildId,
+                    sessionId: session.id,
+                    objectKey: archiveRecordingKey(masterName, session.id, guildId),
+                    localPath: masterPath,
+                });
+            } catch (mixErr: any) {
+                console.warn(`[Janitor] ⚠️ Mix fallito per ${session.id}: ${mixErr.message}. Salto pulizia FLAC.`);
+            }
+            continue; // Upload must be verified by a later cycle before pruning.
+        }
+        const localSources = localRawSources(session.id);
+        if (localSources.length > 0 && !sessionArchiveUploadsComplete(session.id)) {
+            console.log(`[Janitor] ⏸️ ${guildId}: ${session.id} has unverified uploads, skipping.`);
+            continue;
+        }
+
+        if (!(await keepDatasetAudio(session.id))) continue;
+        const deletedCount = await deleteRawSessionFiles(session.id, guildId);
+        if (deletedCount === 0) continue;
+
+        removeLocalRawSources(localSources);
+
+        cleaned++;
+        if (cleaned % 3 === 0) {
+            const updated = await tenantStorageUsage(guildId);
+            if (!updated.error) currentBytes = updated.bytes;
+        }
+    }
+
+    console.log(`[Janitor] ✅ ${guildId}: ciclo terminato, ${cleaned} sessioni pulite.`);
 }
 
 /**
@@ -322,8 +676,9 @@ async function runJanitorCycle() {
  * uploads to OCI bucket, then cleans up old backups (retention: 7 days).
  */
 async function runDbBackup() {
-    if (!DB_BACKUP_BUCKET) {
-        log.info('OCI_DB_BACKUP_BUCKET not configured: DB backup skipped.');
+    const backupBucket = dbBackupBucket();
+    if (!backupBucket) {
+        log.info('Nessun bucket di sistema configurato: backup del DB saltato.');
         return;
     }
 
@@ -345,23 +700,13 @@ async function runDbBackup() {
         log.info(`Backup locale creato: ${backupFileName} (${(localSize / 1024 / 1024).toFixed(1)} MB)`);
 
         // 2. Upload to OCI
-        const client = getS3Client();
-        const fileContent = fs.readFileSync(backupPath);
-
-        await client.send(new PutObjectCommand({
-            Bucket: DB_BACKUP_BUCKET,
-            Key: remoteKey,
-            Body: fileContent,
-            ContentType: 'application/x-sqlite3',
-        }));
+        const store = operatorObjectStore(backupBucket);
+        await store.putFile(remoteKey, backupPath, 'application/x-sqlite3');
 
         // 3. Verify upload: check remote file exists and size matches
-        const head = await client.send(new HeadObjectCommand({
-            Bucket: DB_BACKUP_BUCKET,
-            Key: remoteKey,
-        }));
+        const head = await store.head(remoteKey);
 
-        const remoteSize = head.ContentLength ?? 0;
+        const remoteSize = head?.size ?? 0;
         if (remoteSize === 0) {
             throw new Error(`Backup remoto vuoto: ${remoteKey}`);
         }
@@ -375,7 +720,7 @@ async function runDbBackup() {
         fs.unlinkSync(backupPath);
 
         // 5. Prune old remote backups (> 7 days)
-        await pruneOldBackups(client);
+        await pruneOldBackups(store);
 
         // 6. Success alert (only log, no DM spam for success)
         log.info('Backup DB completato con successo.');
@@ -393,121 +738,43 @@ async function runDbBackup() {
     }
 }
 
-async function pruneOldBackups(client: ReturnType<typeof getS3Client>) {
-    const cutoffDate = new Date();
-    cutoffDate.setDate(cutoffDate.getDate() - DB_BACKUP_RETENTION_DAYS);
+/**
+ * The database snapshots: the operator's own housekeeping on the operator's own
+ * bucket, and letting them pile up is itself the risk. One is written at every
+ * process start as well as daily, so an afternoon of deploys leaves ten of
+ * them; a week without pruning once measured 2.5 GB of snapshots for an 18 MB
+ * database.
+ *
+ * The floor is the part that matters more than the cutoff. Snapshots are a
+ * recovery path — a session's raw transcript was rebuilt from one of these the
+ * day this was written — so a wrong clock or a burst of restarts must never be
+ * able to leave zero of them. The newest few survive whatever the date says.
+ */
+const KEEP_AT_LEAST_BACKUPS = 5;
 
+export async function pruneOldBackups(store: ObjectStore): Promise<number> {
+    const cutoff = Date.now() - DB_BACKUP_RETENTION_DAYS * 24 * 3600_000;
+
+    const snapshots: ObjectInfo[] = [];
     let continuationToken: string | undefined;
-    let deletedCount = 0;
-
     do {
-        const response = await client.send(new ListObjectsV2Command({
-            Bucket: DB_BACKUP_BUCKET,
-            Prefix: 'snapshots/',
-            ContinuationToken: continuationToken,
-        }));
-
-        if (response.Contents) {
-            for (const obj of response.Contents) {
-                if (obj.LastModified && obj.LastModified < cutoffDate && obj.Key) {
-                    await client.send(new DeleteObjectCommand({
-                        Bucket: DB_BACKUP_BUCKET,
-                        Key: obj.Key,
-                    }));
-                    deletedCount++;
-                }
-            }
-        }
-        continuationToken = response.NextContinuationToken;
+        const response = await store.list('snapshots/', continuationToken);
+        snapshots.push(...(response.objects ?? []));
+        continuationToken = response.continuationToken;
     } while (continuationToken);
+
+    snapshots.sort((a, b) => (b.lastModified?.getTime() ?? 0) - (a.lastModified?.getTime() ?? 0));
+
+    let deletedCount = 0;
+    for (const snapshot of snapshots.slice(KEEP_AT_LEAST_BACKUPS)) {
+        // No timestamp means no evidence that it is old. Left alone.
+        if (!snapshot.lastModified || snapshot.lastModified.getTime() >= cutoff) continue;
+        await store.remove(snapshot.key);
+        deletedCount++;
+    }
 
     if (deletedCount > 0) {
         log.info(`Rimossi ${deletedCount} backup più vecchi di ${DB_BACKUP_RETENTION_DAYS} giorni.`);
     }
-}
-
-/**
- * Purges all derived data from a session (DB, RAG, Character Sync)
- * Used by $reset and $reprocess commands.
- */
-export function purgeSessionData(sessionId: string, clearCache: boolean = false) {
-    console.log(`[Janitor] 🧹 Purge completo dati derivati per sessione ${sessionId} (ClearCache: ${clearCache})...`);
-
-    // 0. Context
-    const session = db.prepare('SELECT campaign_id FROM sessions WHERE session_id = ?').get(sessionId) as { campaign_id: number } | undefined;
-    const campaignId = session?.campaign_id;
-
-    // 1. Reset Character Sync State
-    if (campaignId) {
-        const affectedChars = db.prepare('SELECT DISTINCT character_name FROM character_history WHERE session_id = ?').all(sessionId) as { character_name: string }[];
-        for (const char of affectedChars) {
-            console.log(`[Janitor] 🧹 Reset stato sync PG: ${char.character_name}`);
-            db.prepare(`
-                UPDATE characters 
-                SET description = '', last_synced_history_id = 0, rag_sync_needed = 1 
-                WHERE campaign_id = ? AND character_name = ?
-            `).run(campaignId, char.character_name);
-
-            // Also delete RAG character summary just in case (wildcard LIKE escapati)
-            db.prepare(`
-                DELETE FROM knowledge_fragments
-                WHERE session_id = 'CHARACTER_UPDATE'
-                AND associated_npcs LIKE ? ESCAPE '\\'
-            `).run(`%${char.character_name.replace(/[\\%_]/g, (m: string) => `\\${m}`)}%`);
-        }
-    }
-
-    // 2. Delete Derived Data (DB Tables) - history events
-    db.prepare('DELETE FROM session_logs WHERE session_id = ?').run(sessionId);
-    db.prepare('DELETE FROM location_history WHERE session_id = ?').run(sessionId);
-    db.prepare('DELETE FROM npc_history WHERE session_id = ?').run(sessionId);
-    db.prepare('DELETE FROM world_history WHERE session_id = ?').run(sessionId);
-    db.prepare('DELETE FROM character_history WHERE session_id = ?').run(sessionId);
-    db.prepare('DELETE FROM quest_lifecycle_suggestions WHERE session_id = ?').run(sessionId);
-    db.prepare('DELETE FROM quests WHERE session_id = ?').run(sessionId);
-    db.prepare('DELETE FROM inventory WHERE session_id = ?').run(sessionId);
-    db.prepare('DELETE FROM bestiary WHERE session_id = ?').run(sessionId);
-
-    // 2b. Reset NPC/Location descriptions (KEEPS THE NAMES, only resets the descriptions)
-    // This avoids duplication on reprocess: the new description will not be merged with the old one
-    const npcReset = db.prepare(`
-        UPDATE npc_dossier
-        SET description = NULL, rag_sync_needed = 1
-        WHERE last_updated_session_id = ?
-        AND COALESCE(is_manual, 0) = 0
-    `).run(sessionId);
-    if (npcReset.changes > 0) {
-        console.log(`[Janitor] 🧹 Reset descrizioni per ${npcReset.changes} NPC.`);
-    }
-
-    const atlasReset = db.prepare(`
-        UPDATE location_atlas
-        SET description = NULL, rag_sync_needed = 1
-        WHERE last_updated_session_id = ?
-        AND COALESCE(is_manual, 0) = 0
-    `).run(sessionId);
-    if (atlasReset.changes > 0) {
-        console.log(`[Janitor] 🧹 Reset descrizioni per ${atlasReset.changes} luoghi.`);
-    }
-
-    // 2c. Delete the NPCs/locations CREATED in this session (the ones that did not exist before)
-    db.prepare('DELETE FROM npc_dossier WHERE first_session_id = ? AND last_updated_session_id = ? AND COALESCE(is_manual, 0) = 0').run(sessionId, sessionId);
-    db.prepare('DELETE FROM location_atlas WHERE first_session_id = ? AND last_updated_session_id = ? AND COALESCE(is_manual, 0) = 0').run(sessionId, sessionId);
-
-    // 2d. Optional: Clear AI Cache (Analyst/Summary Data)
-    if (clearCache) {
-        db.prepare(`
-            UPDATE sessions 
-            SET analyst_data = NULL, summary_data = NULL, last_generated_at = NULL 
-            WHERE session_id = ?
-        `).run(sessionId);
-        console.log(`[Janitor] 🧹 Cache AI eliminata per sessione ${sessionId}.`);
-    }
-
-    // 3. Delete RAG Vectors (Knowledge Fragments)
-    // Deletes chunks generated by this session's summary/events
-    const ragResult = db.prepare('DELETE FROM knowledge_fragments WHERE session_id = ?').run(sessionId);
-    console.log(`[Janitor] 🧹 Cancellati ${ragResult.changes} frammenti RAG.`);
-
-    console.log(`[Janitor] ✅ Pulizia sessione ${sessionId} completata.`);
+    return deletedCount;
 }

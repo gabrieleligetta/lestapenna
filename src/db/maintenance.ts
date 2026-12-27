@@ -24,6 +24,9 @@ export const wipeDatabase = () => {
         }
     })();
 
+    // The version lives in the file header, not in a table: without this the wiped database
+    // would still claim every migration and nothing would be created.
+    db.pragma('user_version = 0');
     initDatabase();
     db.pragma('foreign_keys = ON');
 };

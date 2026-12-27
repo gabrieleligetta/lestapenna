@@ -10,9 +10,13 @@
  */
 
 import { helpCommand } from '../../../src/commands/help/help';
-import { aiutoCommand } from '../../../src/commands/help/aiuto';
 import { CommandContext, Command } from '../../../src/commands/types';
 import { EmbedBuilder } from 'discord.js';
+import { initDatabase } from '../../../src/db/schema';
+
+// The page now asks whether the table has working AI (a banner shows if not),
+// which needs the real schema — nothing else in this file touches the DB.
+beforeAll(() => initDatabase());
 
 /** A registry just big enough to exercise the renderer. */
 const FAKE_COMMANDS: Command[] = [
@@ -29,12 +33,17 @@ const FAKE_COMMANDS: Command[] = [
     {
         name: 'npc', aliases: ['dossier'], requiresCampaign: true,
         category: 'entita', descriptionKey: 'help.cmd.npc',
-        usage: [{ usage: '$npc #ID', descriptionKey: 'help.cmd.npc' }],
+        usage: [{ usage: '/npc #ID', descriptionKey: 'help.cmd.npc' }],
         execute: async () => {},
     },
     {
-        name: 'metrics', aliases: ['metriche'], requiresCampaign: false,
-        category: 'admin', descriptionKey: 'help.cmd.metrics', adminOnly: true,
+        name: 'setcmd', aliases: [], requiresCampaign: false,
+        category: 'admin', descriptionKey: 'help.cmd.setcmd',
+        execute: async () => {},
+    },
+    {
+        name: 'pause', aliases: ['pausa', 'riprendi', 'resume'], slashAliases: ['resume'],
+        requiresCampaign: false, category: 'sessione', descriptionKey: 'help.cmd.pause',
         execute: async () => {},
     },
     {
@@ -51,6 +60,7 @@ function makeContext(args: string[] = []): { ctx: CommandContext; reply: jest.Mo
     });
     const ctx = {
         locale: 'it' as const,
+        commandName: 'help',
         message: { reply, author: { id: 'author-1' } } as never,
         args,
         guildId: 'guild-1',
@@ -77,42 +87,61 @@ describe('$help', () => {
         await helpCommand.execute(ctx);
 
         const text = replyText(reply);
-        expect(text).toContain('$listen');
-        expect(text).toContain('$stop');
+        // The Italian names, because the context is an Italian guild: they are
+        // the only ones an Italian client can type.
+        expect(text).toContain('/ascolta');
+        expect(text).toContain('/termina');
+    });
+
+    it('lists a command under every name Discord publishes for it', async () => {
+        // `/pausa` and `/riprendi` are one command behaving two ways, and the list used to
+        // name only the first: the alias was on the detail card, which is not where somebody
+        // with a paused recording is looking. The description — «sospende o riprende» — names
+        // the action and not the word to type, so the page stopped one step short of useful.
+        const { ctx, reply } = makeContext();
+        await helpCommand.execute(ctx);
+
+        const text = replyText(reply);
+        expect(text).toContain('/pausa');
+        expect(text).toContain('/riprendi');
     });
 
     it('keeps destructive commands off the normal pages', async () => {
         const { ctx, reply } = makeContext();
         await helpCommand.execute(ctx);
-        expect(replyText(reply)).not.toContain('$rebuild');
+        expect(replyText(reply)).not.toContain('/rebuild');
     });
 
     it('shows them under `dev`, because they still exist', async () => {
         const { ctx, reply } = makeContext(['dev']);
         await helpCommand.execute(ctx);
-        expect(replyText(reply)).toContain('$rebuild');
+        expect(replyText(reply)).toContain('/rebuild');
     });
 
-    it('marks the commands that need server permissions', async () => {
+    it('badges nothing, because nothing the bot still runs is gated', async () => {
+        // The last gate was `/set`, which pointed the bot at a channel and at
+        // addresses. It is three commands now and none of them spends or
+        // deletes anything, so the page carries no badge at all — and the name
+        // on it is the one an Italian table can type.
         const { ctx, reply } = makeContext(['admin']);
         await helpCommand.execute(ctx);
         const text = replyText(reply);
-        expect(text).toContain('$metrics');
-        expect(text).toContain('admin');
+        expect(text).toContain('/canalecomandi');
+        expect(text).not.toContain('admin)');
     });
 
     it('answers about a single command, by name', async () => {
         const { ctx, reply } = makeContext(['npc']);
         await helpCommand.execute(ctx);
         const text = replyText(reply);
-        expect(text).toContain('$npc');
-        expect(text).toContain('$npc #ID'); // its usage
+        expect(text).toContain('/npc');
+        expect(text).toContain('/npc #ID'); // its usage
     });
 
     it('answers about a single command by alias too', async () => {
         const { ctx, reply } = makeContext(['dossier']);
         await helpCommand.execute(ctx);
-        expect(replyText(reply)).toContain('$npc');
+        expect(replyText(reply)).toContain('/npc');
     });
 
     it('says so when the command does not exist', async () => {
@@ -125,16 +154,6 @@ describe('$help', () => {
     it('opens directly on a category when named', async () => {
         const { ctx, reply } = makeContext(['entita']);
         await helpCommand.execute(ctx);
-        expect(replyText(reply)).toContain('$npc');
-    });
-});
-
-describe('$aiuto', () => {
-    it('answers in Italian whatever the server language is', async () => {
-        const { ctx, reply } = makeContext();
-        // Guild set to German: $aiuto must ignore it, that is its whole purpose.
-        (ctx as { locale: string }).locale = 'de';
-        await aiutoCommand.execute(ctx);
-        expect(replyText(reply)).toContain('Comandi');
+        expect(replyText(reply)).toContain('/npc');
     });
 });

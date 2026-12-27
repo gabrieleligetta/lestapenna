@@ -8,20 +8,20 @@ jest.mock('ioredis', () => {
             return 'OK';
         }),
         del: jest.fn(async (key: string) => (store.delete(key) ? 1 : 0)),
-        ttl: jest.fn(async (key: string) => (store.has(key) ? 3600 : -2)),
+        ttl: jest.fn(async (key: string) => (store.has(key) ? 3600 : -2))
     }));
 });
 
 jest.mock('../../../src/services/backup', () => ({
     ...jest.requireActual('../../../src/services/backup'),
-    cloudObjectExists: jest.fn().mockResolvedValue(false),
+    cloudObjectExists: jest.fn().mockResolvedValue(false)
 }));
 
 /** The provider is the one thing a test must never reach. */
 const mockRunAgent: any = jest.fn();
 jest.mock('../../../src/bard/agent/runtime', () => ({
     ...jest.requireActual('../../../src/bard/agent/runtime'),
-    runAgent: (...args: unknown[]) => mockRunAgent(...args),
+    runAgent: (...args: unknown[]) => mockRunAgent(...args)
 }));
 
 jest.mock('../../../src/bard/config', () => ({
@@ -31,13 +31,13 @@ jest.mock('../../../src/bard/config', () => ({
         model: 'gemini-3-flash-preview',
         provider: 'gemini',
         creds: { provider: 'gemini', apiKey: null, source: 'tenant', secretKey: 'gemini.apiKey', scope: {} },
-        scope: { guildId: 'profile-guild' },
-    }),
+        scope: { guildId: 'profile-guild' }
+    })
 }));
 
 jest.mock('../../../src/bard/rag/search', () => ({
     ...jest.requireActual('../../../src/bard/rag/search'),
-    searchKnowledge: jest.fn().mockResolvedValue([]),
+    searchKnowledge: jest.fn().mockResolvedValue([])
 }));
 
 import type { FastifyInstance } from 'fastify';
@@ -50,6 +50,7 @@ import { npcRepository } from '../../../src/db/repositories/NpcRepository';
 import { entityProfileRepository } from '../../../src/db/repositories/EntityProfileRepository';
 import { db } from '../../../src/db';
 import { AiJobRunnerProvider } from '../../../src/api/aiJobs/aiJobRunner.provider';
+import { seedNpc } from '../../fixtures/entities';
 
 const GUILD_ID = 'profile-guild';
 const MANAGER_ID = 'profile-manager';
@@ -65,7 +66,7 @@ function webSession(discordUserId: string, canManage: boolean): WebSessionData {
         refreshToken: 'irrelevant',
         tokenExpiresAt: Date.now() + 999_999_999,
         guilds: [{ id: GUILD_ID, name: 'Profile Guild', icon: null, canManage }],
-        guildsFetchedAt: Date.now(),
+        guildsFetchedAt: Date.now()
     };
 }
 
@@ -90,7 +91,7 @@ describe('Entity appearance dossier', () => {
         fastify = app.getHttpAdapter().getInstance();
 
         campaignId = campaignRepository.createCampaign(GUILD_ID, 'Profile Campaign');
-        npcRepository.updateNpcEntry(campaignId, `Astrid ${process.pid}`, 'Commander of the Iron Maidens');
+        seedNpc(campaignId, `Astrid ${process.pid}`, 'Commander of the Iron Maidens');
         npcShortId = (db.prepare(
             'SELECT short_id FROM npc_dossier WHERE campaign_id = ?',
         ).get(campaignId) as { short_id: string }).short_id;
@@ -120,22 +121,22 @@ describe('Entity appearance dossier', () => {
                         evidence: 'ha i capelli bianchi',
                         source: 'transcript',
                         session: '12',
-                        confidence: 'HIGH',
+                        confidence: 'HIGH'
                     },
                     {
                         field: 'armour.type',
                         value: 'plate cuirass over a long gown',
                         evidence: 'the Vergini di Ferro wear a cuirass over a gown',
                         source: 'faction',
-                        confidence: 'MEDIUM',
+                        confidence: 'MEDIUM'
                     },
                 ],
                 personality: [],
-                not_recorded: ['eyes'],
+                not_recorded: ['eyes']
             },
             transcript: [],
             turns: 2,
-            usage: { input: 4200, output: 380, inputChars: 0, outputChars: 0, cached: 0 },
+            usage: { input: 4200, output: 380, inputChars: 0, outputChars: 0, cached: 0 }
         });
     });
 
@@ -145,7 +146,7 @@ describe('Entity appearance dossier', () => {
     const analyzeRequest = (cookie = managerCookie) => fastify.inject({
         method: 'POST',
         url: path('/analyze'),
-        headers: { cookie: `lp_session=${cookie}` },
+        headers: { cookie: `lp_session=${cookie}` }
     });
 
     /**
@@ -162,7 +163,7 @@ describe('Entity appearance dossier', () => {
         const read = await fastify.inject({
             method: 'GET',
             url: `/api/v1/campaigns/${campaignId}/ai-jobs/${accepted.json().job_id}`,
-            headers: { cookie: `lp_session=${cookie}` },
+            headers: { cookie: `lp_session=${cookie}` }
         });
         return { accepted, job: read.json() };
     }
@@ -170,7 +171,7 @@ describe('Entity appearance dossier', () => {
     /** The stored dossier, as the sheet reads it. */
     async function readProfile(cookie = managerCookie) {
         const response = await fastify.inject({
-            method: 'GET', url: path(), headers: { cookie: `lp_session=${cookie}` },
+            method: 'GET', url: path(), headers: { cookie: `lp_session=${cookie}` }
         });
         return response.json();
     }
@@ -179,7 +180,7 @@ describe('Entity appearance dossier', () => {
         const response = await fastify.inject({
             method: 'GET',
             url: path(),
-            headers: { cookie: `lp_session=${managerCookie}` },
+            headers: { cookie: `lp_session=${managerCookie}` }
         });
 
         expect(response.statusCode).toBe(200);
@@ -197,7 +198,7 @@ describe('Entity appearance dossier', () => {
             method: 'PATCH',
             url: path(),
             headers: { cookie: `lp_session=${managerCookie}`, 'content-type': 'application/json' },
-            payload: { fields: { eyes: 'amber', weapons: ['longsword'] } },
+            payload: { fields: { eyes: 'amber', weapons: ['longsword'] } }
         });
 
         expect(written.statusCode).toBe(200);
@@ -213,7 +214,7 @@ describe('Entity appearance dossier', () => {
             method: 'PATCH',
             url: path(),
             headers: { cookie: `lp_session=${managerCookie}`, 'content-type': 'application/json' },
-            payload: { fields: { horns: 'curving back like a ram' } },
+            payload: { fields: { horns: 'curving back like a ram' } }
         });
 
         expect(response.statusCode).toBe(400);
@@ -229,7 +230,7 @@ describe('Entity appearance dossier', () => {
         const profile = await readProfile();
         expect(profile.appearance).toEqual({
             hair: { colour: 'white' },
-            armour: { type: 'plate cuirass over a long gown' },
+            armour: { type: 'plate cuirass over a long gown' }
         });
         expect(profile.evidence).toHaveLength(2);
         // The weakest claim decides: the livery is inherited, not stated of her.
@@ -244,11 +245,11 @@ describe('Entity appearance dossier', () => {
                     { field: 'face_marks', value: 'a scar across the nose', evidence: '', source: 'rag', confidence: 'HIGH' },
                 ],
                 personality: [],
-                not_recorded: [],
+                not_recorded: []
             },
             transcript: [],
             turns: 1,
-            usage: { input: 100, output: 20, inputChars: 0, outputChars: 0, cached: 0 },
+            usage: { input: 100, output: 20, inputChars: 0, outputChars: 0, cached: 0 }
         });
 
         await analyze();
@@ -275,7 +276,7 @@ describe('Entity appearance dossier', () => {
         const response = await fastify.inject({
             method: 'GET',
             url: path('/analyze/estimate'),
-            headers: { cookie: `lp_session=${managerCookie}` },
+            headers: { cookie: `lp_session=${managerCookie}` }
         });
 
         expect(response.statusCode).toBe(200);
@@ -290,7 +291,7 @@ describe('Entity appearance dossier', () => {
             method: 'PATCH',
             url: path(),
             headers: { cookie: `lp_session=${managerCookie}`, 'content-type': 'application/json' },
-            payload: { fields: { 'hair.colour': 'silver' } },
+            payload: { fields: { 'hair.colour': 'silver' } }
         });
         expect(written.statusCode).toBe(200);
         expect(written.json().is_manual).toBe(true);
@@ -303,7 +304,7 @@ describe('Entity appearance dossier', () => {
         expect(job.result.kept_fields).toEqual(['hair.colour']);
         expect((await readProfile()).appearance).toMatchObject({
             hair: { colour: 'silver' },
-            armour: { type: 'plate cuirass over a long gown' },
+            armour: { type: 'plate cuirass over a long gown' }
         });
         expect(job.cost_usd).toBeGreaterThan(0);
     });
@@ -319,7 +320,7 @@ describe('Entity appearance dossier', () => {
         const response = await fastify.inject({
             method: 'POST',
             url: `/api/v1/campaigns/${campaignId}/npc/zzzzz/profile/analyze`,
-            headers: { cookie: `lp_session=${managerCookie}` },
+            headers: { cookie: `lp_session=${managerCookie}` }
         });
 
         expect(response.statusCode).toBe(404);
@@ -355,7 +356,7 @@ describe('Entity appearance dossier', () => {
             output: { traits: [], personality: [], not_recorded: [] },
             transcript: [],
             turns: 1,
-            usage: { input: 10, output: 5, inputChars: 0, outputChars: 0, cached: 0 },
+            usage: { input: 10, output: 5, inputChars: 0, outputChars: 0, cached: 0 }
         });
         await app.get(AiJobRunnerProvider).instance.waitForIdle();
         expect(mockRunAgent).toHaveBeenCalledTimes(1);

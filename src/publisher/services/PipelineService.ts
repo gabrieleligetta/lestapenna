@@ -1,57 +1,18 @@
 /**
- * Pipeline Service - Session completion polling and flow control
+ * Pipeline Service — model unloading and summary generation.
+ *
+ * It used to carry a second copy of the orchestrator's wait loop, with nobody
+ * calling it: a copy that had already drifted, missing the ERROR short-circuit
+ * and the session card's lease. Two readings of «has this evening finished» is
+ * one more than a pipeline can have.
  */
 
-import { TextChannel } from 'discord.js';
-import { getSessionRecordings, getSessionCampaignId } from '../../db';
 import { prepareCleanText, generateSummary, ToneKey } from '../../bard';
 import { normalizeSummaryNames } from '../../utils/normalize';
 import { unloadTranscriptionModels } from '../../workers';
-import { t, getGuildLocale } from '../../i18n';
+import { sessionLifecycleRepository } from '../../db';
 
 export class PipelineService {
-    private readonly CHECK_INTERVAL = 10000; // 10s
-    private readonly MAX_WAIT_TIME = 86400000; // 24h
-
-    /**
-     * Waits for session processing to complete
-     */
-    async waitForSessionCompletion(sessionId: string, channel?: TextChannel): Promise<void> {
-        const startTime = Date.now();
-        console.log(`[Monitor] ⏳ In attesa completamento sessione ${sessionId}...`);
-
-        while (true) {
-            // 1. Check Timeout
-            if (Date.now() - startTime > this.MAX_WAIT_TIME) {
-                console.error(`[Monitor] ⏱️ Timeout sessione ${sessionId} (24h superate)`);
-                if (channel) {
-                    await channel.send(t(getGuildLocale(channel.guild.id), 'publish.timeout', { id: sessionId }));
-                }
-                throw new Error('Wait Timeout');
-            }
-
-            // 2. Check Database State
-            const recordings = getSessionRecordings(sessionId);
-            const pending = recordings.filter(r => ['PENDING', 'SECURED', 'QUEUED', 'PROCESSING', 'TRANSCRIBED'].includes(r.status));
-            const errors = recordings.filter(r => r.status === 'ERROR');
-
-            if (pending.length > 0) {
-                // Still processing
-                await new Promise(resolve => setTimeout(resolve, this.CHECK_INTERVAL));
-                continue;
-            }
-
-            // 3. All files processed
-            console.log(`[Monitor] ✅ Sessione ${sessionId}: Tutti i file processati.`);
-
-            if (errors.length > 0) {
-                console.warn(`[Monitor] ⚠️ ${errors.length} file con errori durante la sessione.`);
-            }
-
-            return; // Exit polling loop
-        }
-    }
-
     /**
      * Unloads transcription models to free memory
      */
@@ -80,6 +41,14 @@ export class PipelineService {
         if (campaignId && !options.skipNormalization) {
             result = await normalizeSummaryNames(campaignId, result);
             console.log(`[Pipeline] ✅ Normalizzazione completata.`);
+        }
+
+        // The finalization reads back the result kept on SUMMARY_READY rather
+        // than rebuilding it; a forced regeneration has to replace that copy,
+        // or a resumed finalization would publish the one it superseded.
+        if (options.forceRegeneration && campaignId && !options.skipNormalization
+            && sessionLifecycleRepository.isComplete(sessionId, 'SUMMARY_READY')) {
+            sessionLifecycleRepository.completeStep(sessionId, 'SUMMARY_READY', { result });
         }
 
         return result;

@@ -2,17 +2,36 @@
 # Configurazione per la replica in tempo reale del database SQLite.
 # Questo file viene utilizzato solo nell'ambiente di produzione.
 
+# Request budget: OCI's free tier is 50,000 Object Storage requests a month.
+# Litestream 0.5 defaults took this bucket from ~200 to ~12,000 a day from the
+# 2026-11-06 deploy. Read from the v0.5.18 source:
+# - the L0 retention check lists L0 and L1 every 15s even when nothing changed:
+#   2 LISTs x 5,760 = 11,520 a day, nearly all of it. Hourly: 48 a day. L0
+#   files just wait longer before deletion; nothing here reads them (no VFS).
+# - every sync with changes is one PUT. During a session the bot writes
+#   continuously, so a 1s sync put ~6-7k extra requests on each session day.
+#   10s caps that at 360 an hour, at the price of up to 10s lost in a disaster.
+# - compaction costs a LIST + PUT only when there is something new; fewer L1
+#   runs mean fewer of both.
+# When idle, compaction checks hit an in-memory cache and make no requests.
+l0-retention-check-interval: 1h
+sync-interval: 10s
+levels:
+  - interval: 5m
+  - interval: 1h
+  - interval: 24h
+
 dbs:
   - path: /app/data/dnd_bot.db
-    replicas:
+    replica:
       # S3/Oracle Cloud Storage
-      - type: s3
-        # Oracle Cloud S3-compatible endpoint format:
-        # https://<namespace>.compat.objectstorage.<region>.oraclecloud.com
-        endpoint: ${OCI_ENDPOINT}
-        # Like the endpoint and the keys: it belongs to the instance, not to the project.
-        bucket: ${OCI_DB_BACKUP_BUCKET}
-        path: dnd_bot_replica
-        access-key-id: ${OCI_ACCESS_KEY_ID}
-        secret-access-key: ${OCI_SECRET_ACCESS_KEY}
-        region: ${OCI_REGION}
+      type: s3
+      # Oracle Cloud S3-compatible endpoint format:
+      # https://<namespace>.compat.objectstorage.<region>.oraclecloud.com
+      endpoint: ${OCI_ENDPOINT}
+      # Like the endpoint and the keys: it belongs to the instance, not to the project.
+      bucket: ${OCI_DB_BACKUP_BUCKET}
+      path: dnd_bot_replica
+      access-key-id: ${OCI_ACCESS_KEY_ID}
+      secret-access-key: ${OCI_SECRET_ACCESS_KEY}
+      region: ${OCI_REGION}

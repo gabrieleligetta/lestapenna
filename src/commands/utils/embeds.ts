@@ -9,6 +9,7 @@
 import { EmbedBuilder, ColorResolvable } from 'discord.js';
 import { Command, CommandContext } from '../types';
 import { t, Locale } from '../../i18n';
+import { localizedName, localizeCommandNames } from '../localizedNames';
 
 /** The bot's official palette (the gold D4AF37 is the Bardo's historical colour). */
 export const COLORS = {
@@ -27,31 +28,10 @@ export function baseEmbed(title: string, opts: { color?: ColorResolvable; footer
     return embed;
 }
 
-export interface EntityEmbedOptions {
-    /** The entity's emoji, e.g. 👤 for NPCs, 🎒 for loot. */
-    icon: string;
-    title: string;
-    /** Short-id (without #): shown in the title as a stable reference. */
-    shortId?: string;
-    description?: string;
-    fields?: Array<{ name: string; value: string; inline?: boolean }>;
-    /** Operational hint at the foot of the card, e.g. "Usa $npc #ID per i dettagli". */
-    footerHint?: string;
-}
-
-/** Uniform entity card (title with icon+short-id, fields, hint). */
-export function entityEmbed(opts: EntityEmbedOptions): EmbedBuilder {
-    const idSuffix = opts.shortId ? `  \`#${opts.shortId}\`` : '';
-    const embed = baseEmbed(`${opts.icon} ${opts.title}${idSuffix}`, { footer: opts.footerHint });
-    if (opts.description) embed.setDescription(opts.description);
-    if (opts.fields?.length) embed.addFields(opts.fields.slice(0, 25)); // limite Discord
-    return embed;
-}
-
 /** "`$usage` — description" lines from the command's metadata, in `locale`. */
 export function formatUsage(cmd: Command, locale: Locale): string {
     return (cmd.usage || [])
-        .map(u => `\`${u.usage}\` — ${t(locale, u.descriptionKey)}`)
+        .map(u => `\`${localizeCommandNames(u.usage, locale)}\` — ${t(locale, u.descriptionKey)}`)
         .join('\n');
 }
 
@@ -67,17 +47,8 @@ export async function errorReply(ctx: CommandContext, msg: string, cmd?: Command
     if (usageText) {
         embed.addFields({ name: t(ctx.locale, 'common.usageTitle'), value: usageText.substring(0, 1024) });
     } else {
-        embed.setFooter({ text: t(ctx.locale, 'common.helpFooter', { cmd: cmd?.name || '' }).trim() });
+        embed.setFooter({ text: t(ctx.locale, 'common.helpFooter', { cmd: cmd ? localizedName(cmd.name, ctx.locale) : '' }).trim() });
     }
 
-    await ctx.message.reply({ embeds: [embed] });
-}
-
-/** Shows a command's syntax (for missing/malformed arguments). */
-export async function usageReply(ctx: CommandContext, cmd: Command): Promise<void> {
-    const usageText = formatUsage(cmd, ctx.locale);
-    const localizedDesc = cmd.descriptionKey ? t(ctx.locale, cmd.descriptionKey) : '';
-    const embed = baseEmbed(t(ctx.locale, 'common.usageOf', { cmd: `$${cmd.name}` }), { color: COLORS.warn })
-        .setDescription(usageText || localizedDesc || t(ctx.locale, 'common.helpFooter', { cmd: cmd.name }));
     await ctx.message.reply({ embeds: [embed] });
 }

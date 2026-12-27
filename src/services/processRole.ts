@@ -11,5 +11,4 @@ export function getProcessRole(): ProcessRole {
     throw new Error(`Invalid PROCESS_ROLE=${process.env.PROCESS_ROLE}; expected all, gateway or worker`);
 }
 
-export const processRunsGateway = () => getProcessRole() !== 'worker';
 export const processRunsWorkers = () => getProcessRole() !== 'gateway';

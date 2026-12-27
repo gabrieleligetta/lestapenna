@@ -1,20 +1,17 @@
 import {
     BadRequestException,
     Body,
-    ConflictException,
     Controller,
     Delete,
     Get,
     HttpCode,
     NotFoundException,
-    HttpException,
-    HttpStatus,
     Param,
     Patch,
     Post,
+    Put,
     Query,
     Req,
-    Res,
     UseGuards,
 } from '@nestjs/common';
 import {
@@ -22,13 +19,10 @@ import {
     ApiBadRequestResponse,
     ApiConflictResponse,
     ApiForbiddenResponse,
-    ApiFoundResponse,
     ApiNotFoundResponse,
     ApiOkResponse,
-    ApiParam,
     ApiQuery,
 } from '@nestjs/swagger';
-import { FastifyReply } from 'fastify';
 import { SessionGuard } from '../auth/session.guard';
 import { CampaignAccessGuard } from './campaignAccess.guard';
 import { CampaignWriteGuard } from './campaignWrite.guard';
@@ -36,6 +30,7 @@ import { AuthenticatedRequest } from '../auth/types';
 import { parsePagination, page, pageFromArray } from '../common/pagination';
 import { parseSearch, parseSort, sortRows, filterRows } from '../common/sorting';
 import { PaginatedHistoryEventDto, toEventPage } from './dto/events.dto';
+import { removeFactionMember, requireFaction, setFactionMember } from './factionMembers';
 import {
     FactionDetailDto,
     PaginatedFactionMemberDto,
@@ -51,21 +46,14 @@ import {
     toNpcDetailDto,
 } from './dto/details.dto';
 import { toAlignmentDto } from './dto/party.dto';
-import { parseSummaryData } from '../../bard/summaryData';
 import {
     HISTORICAL_QUEST_AUDIT_MAX_TOOL_CALLS,
-    HISTORICAL_QUEST_AUDIT_MAX_TOOL_RESULT_CHARS,
+    HISTORICAL_QUEST_AUDIT_EXPECTED_TOOL_RESULT_CHARS,
     HISTORICAL_QUEST_AUDIT_MAX_TURNS,
     prepareHistoricalQuestAudit,
-    runHistoricalQuestAuditAgent,
 } from '../../bard/agent/questLifecycle';
 import { phaseConfigFor } from '../../bard/config';
 import { scopeForCampaign } from '../../bard/ai/scope';
-import { cloudObjectExists, getPresignedUrl } from '../../services/backup';
-import {
-    SessionDetailDto,
-    SessionTranscriptDto,
-} from './dto/sessions.dto';
 import {
     PaginatedArtifactListDto,
     PaginatedBestiaryListDto,
@@ -75,7 +63,6 @@ import {
     PaginatedLocationListDto,
     PaginatedNpcListDto,
     PaginatedQuestListDto,
-    QuestListDto,
     PaginatedTimelineListDto,
     InventoryDetailDto,
     QuestLifecycleSuggestionDto,
@@ -106,13 +93,9 @@ import {
     bestiaryRepository,
     worldRepository,
     sessionRepository,
-    recordingRepository,
-    aiUsageRepository,
-    tenantRepository,
 } from '../../db';
 import {
     INVENTORY_CATEGORIES,
-    InventoryCategory,
     QuestStatus,
 } from '../../db/types';
 import { EntityMediaService } from './entityMedia.service';
@@ -125,8 +108,6 @@ import {
     MergePreviewDto,
     MergePreviewRequestDto,
     MergeMembersRequestDto,
-    MERGEABLE_ENTITY_TYPES,
-    MergeableEntityType,
 } from './dto/merge.dto';
 import { assertMutationOrigin } from '../common/mutationOrigin';
 import {
@@ -135,44 +116,19 @@ import {
     getCampaignRole,
 } from '../../services/campaignAccess';
 import {
-    buildEuroCostSnapshot,
-    calculateActualAiCost,
     estimateAgentCost,
     getUsdEurRate,
     UNAVAILABLE_EXCHANGE_RATE,
     usdRangeToEur,
-    type UsdEurRate,
 } from '../../services/aiCostTransparency';
 import { exchangeRateDto } from './dto/cost.dto';
 import { buildQuestAuditTimeline, QuestAuditService } from './questAudit.service';
-
-const AUDIO_URL_TTL_SECONDS = 5 * 60;
-
-function sessionAudioKey(sessionId: string): string {
-    return `recordings/${sessionId}/session_${sessionId}_master.mp3`;
-}
-
-function parseInventoryCategory(value: unknown): InventoryCategory {
-    if (
-        typeof value !== 'string' ||
-        !INVENTORY_CATEGORIES.includes(value as InventoryCategory)
-    ) {
-        throw new BadRequestException(
-            `category must be one of: ${INVENTORY_CATEGORIES.join(', ')}`,
-        );
-    }
-    return value as InventoryCategory;
-}
-
-function parseMergeableEntityType(value: unknown): MergeableEntityType {
-    if (
-        typeof value !== 'string'
-        || !MERGEABLE_ENTITY_TYPES.includes(value as MergeableEntityType)
-    ) {
-        throw new BadRequestException(`entityType must be one of: ${MERGEABLE_ENTITY_TYPES.join(', ')}`);
-    }
-    return value as MergeableEntityType;
-}
+import {
+    parseInventoryCategory,
+    parseMergeableEntityType,
+    SORTABLE,
+    type ListQuery,
+} from './campaignQuery';
 
 /**
  * Read-only campaign data (roadmap 2.4).
@@ -181,57 +137,10 @@ function parseMergeableEntityType(value: unknown): MergeableEntityType {
  * ./dto/projections.ts — never raw `SELECT *` rows, so plumbing columns cannot
  * leak and the OpenAPI document (web/openapi.json) can describe the shape.
  *
- * Detail endpoints still return repository rows as-is; they are next. Until
- * then, audit each one: `characters.email` is the known non-lore column and is
- * filtered to its owner in getCharacterDetail.
+ * Detail endpoints still return repository rows as-is; they are next. Character
+ * details are projected explicitly because recap delivery belongs to the
+ * campaign seat, not to a character sheet.
  */
-/** Query shape for every list endpoint. */
-interface ListQuery {
-    limit?: string;
-    offset?: string;
-    sort?: string;
-    dir?: string;
-    q?: string;
-    status?: string;
-}
-
-/**
- * Sortable columns per entity type.
- *
- * The values are literal SQL written here in the source; a request only ever
- * picks a key. An unknown key falls back to the default silently, so a stale
- * bookmark still renders.
- */
-const SORTABLE: Record<string, Record<string, string>> = {
-    npcs: { name: 'name', status: 'status', role: 'role', updated: 'last_updated' },
-    locations: { region: 'macro_location', place: 'micro_location', updated: 'last_updated' },
-    artifacts: { name: 'name', status: 'status', updated: 'last_updated' },
-    bestiary: { name: 'name', status: 'status', lastSeen: 'last_seen' },
-    // These two are sorted in memory, so the "SQL" here is just the field name.
-    characters: { name: 'character_name', race: 'race', class: 'class' },
-    factions: { name: 'name', type: 'type', status: 'status', reputation: 'reputation' },
-};
-
-interface WhisperSegment {
-    text?: string;
-}
-
-function normalizeTranscriptionText(raw: string): string {
-    const trimmed = raw.trim();
-    if (!trimmed.startsWith('[')) return trimmed;
-    try {
-        const segments = JSON.parse(trimmed) as WhisperSegment[];
-        if (!Array.isArray(segments)) return trimmed;
-        return segments
-            .map((segment) => segment.text?.trim())
-            .filter((text): text is string => Boolean(text))
-            .join(' ')
-            .trim();
-    } catch {
-        return trimmed;
-    }
-}
-
 @Controller('api/v1/campaigns')
 @UseGuards(SessionGuard, CampaignAccessGuard)
 export class CampaignsController {
@@ -249,7 +158,9 @@ export class CampaignsController {
         const party = characterRepository.getCampaignCharacters(campaignId);
         const partyImages = this.entityMedia.getImages(
             campaignId,
-            party.map((character) => ({ entityType: 'character', entityKey: character.user_id })),
+            // By the row, which is what `entity_media` is keyed by — not by the
+            // player, which is what this asked for until characters became rows.
+            party.map((character) => ({ entityType: 'character', entityKey: String(character.id) })),
         );
         const [lastSession] = sessionRepository.getAvailableSessions(undefined, campaignId, 1);
         const totalSessions = sessionRepository.getAvailableSessions(undefined, campaignId, 0).length;
@@ -273,11 +184,12 @@ export class CampaignsController {
                 ethical: campaign.party_alignment_ethical ?? null,
             },
             party: party.map((c) => ({
+                shortId: c.short_id,
                 userId: c.user_id,
                 name: c.character_name,
                 race: c.race,
                 class: c.class,
-                image: this.entityMedia.imageFromMap(partyImages, 'character', c.user_id),
+                image: this.entityMedia.imageFromMap(partyImages, 'character', String(c.id)),
             })),
             lastSession: lastSession ?? null,
             counts: {
@@ -293,65 +205,83 @@ export class CampaignsController {
         };
     }
 
+    /**
+     * `status=all` adds the characters nobody plays any more.
+     *
+     * Active by default so the list keeps meaning «the party»; the page that
+     * wants a player's whole history asks for the rest explicitly.
+     */
     @Get(':campaignId/characters')
+    @ApiQuery({ name: 'status', required: false, enum: ['active', 'all'] })
     @ApiOkResponse({ type: PaginatedCharacterListDto })
-    getCharacters(@Req() request: AuthenticatedRequest, @Query() query: ListQuery) {
+    getCharacters(@Req() request: AuthenticatedRequest, @Query() query: ListQuery & { status?: string }) {
         // Sorted and searched in memory, not in SQL: a party is a handful of PCs,
         // and building a query for it would be complexity with nothing to buy.
         const pagination = parsePagination(query);
         const sort = parseSort(query, SORTABLE.characters, 'name');
         const campaignId = request.campaignId!;
-        const source = characterRepository.getCampaignCharacters(campaignId);
+        const source = characterRepository.getCampaignCharacters(campaignId, {
+            includeRetired: query.status === 'all',
+        });
         const images = this.entityMedia.getImages(
             campaignId,
-            source.map((row) => ({ entityType: 'character', entityKey: row.user_id })),
+            source.map((row) => ({ entityType: 'character', entityKey: String(row.id) })),
         );
         const rows = source.map((row) =>
-            toCharacterListDto(row, this.entityMedia.imageFromMap(images, 'character', row.user_id)),
+            toCharacterListDto(row, this.entityMedia.imageFromMap(images, 'character', String(row.id))),
         );
         const filtered = filterRows(rows, parseSearch(query), ['character_name', 'race', 'class']);
         return pageFromArray(sortRows(filtered, sort.orderBy.split(' ')[0], sort.direction), pagination);
     }
 
-    // Characters have no short_id (see the web app's data map) — identified by Discord user id.
-    @Get(':campaignId/characters/:userId')
+    // Addressed by its own short id, like every other species: it used to be the
+    // player's Discord id, which stopped identifying anything once one person
+    // could have two characters here.
+    @Get(':campaignId/characters/:shortId')
     @ApiOkResponse({ type: CharacterDetailDto })
-    getCharacterDetail(@Req() request: AuthenticatedRequest, @Param('userId') userId: string): CharacterDetailDto {
+    getCharacterDetail(
+        @Req() request: AuthenticatedRequest,
+        @Param('shortId') shortId: string,
+    ): CharacterDetailDto {
         const campaignId = request.campaignId!;
-        const profile = characterRepository.getUserProfile(userId, campaignId);
-        if (!profile.character_name) throw new NotFoundException('Character not found');
+        const character = characterRepository.getCharacterByShortId(campaignId, shortId);
+        if (!character?.character_name) throw new NotFoundException('Character not found');
 
-        const rowId = characterRepository.getCharacterRowId(userId, campaignId);
-        const factions = rowId === null ? [] : factionRepository.getEntityFactions('pc', rowId).map(toAffiliationDto);
+        const factions = factionRepository.getEntityFactions('pc', character.id).map(toAffiliationDto);
 
         const detail: CharacterDetailDto = {
-            userId,
-            character_name: profile.character_name,
-            race: profile.race,
-            class: profile.class,
-            description: profile.description,
-            foundation_description: profile.foundation_description,
-            alignment: toAlignmentDto(profile.moral_score, profile.ethical_score),
+            short_id: character.short_id,
+            id: character.id,
+            userId: character.user_id,
+            status: character.status,
+            retired_at: character.retired_at,
+            character_name: character.character_name,
+            race: character.race,
+            class: character.class,
+            description: character.description,
+            description_is_manual: character.manual_description !== null,
+            foundation_description: character.foundation_description,
+            alignment: toAlignmentDto(character.moral_score, character.ethical_score),
             factions,
-            image: this.entityMedia.getImage(campaignId, 'character', userId),
+            image: this.entityMedia.getImage(campaignId, 'character', String(character.id)),
         };
 
-        // email is the one non-lore column on characters: readable only by its owner.
-        const isSelf = request.webSession.discordUserId === userId;
-        return isSelf ? { ...detail, email: profile.email } : detail;
+        return detail;
     }
 
-    @Get(':campaignId/characters/:userId/events')
+    @Get(':campaignId/characters/:shortId/events')
     @ApiOkResponse({ type: PaginatedHistoryEventDto })
     getCharacterEvents(
         @Req() request: AuthenticatedRequest,
-        @Param('userId') userId: string,
+        @Param('shortId') shortId: string,
         @Query() query: { limit?: string; offset?: string },
     ) {
-        const profile = characterRepository.getUserProfile(userId, request.campaignId!);
-        if (!profile.character_name) throw new NotFoundException('Character not found');
+        const character = characterRepository.getCharacterByShortId(request.campaignId!, shortId);
+        if (!character?.character_name) throw new NotFoundException('Character not found');
         const pagination = parsePagination(query);
-        const history = characterRepository.getCharacterHistory(request.campaignId!, profile.character_name);
+        // By the character's key: one who died keeps their own past instead of inheriting
+        // their successor's, even under the same name.
+        const history = characterRepository.getCharacterHistory(character.id);
         return toEventPage(history, pagination);
     }
 
@@ -360,12 +290,12 @@ export class CampaignsController {
     getNpcs(@Req() request: AuthenticatedRequest, @Query() query: ListQuery) {
         const pagination = parsePagination(query);
         const campaignId = request.campaignId!;
-        const sort = parseSort(query, SORTABLE.npcs, 'updated');
+        const sort = parseSort(query, SORTABLE.npcs, 'updated', 'desc');
         const search = parseSearch(query);
         // The count applies the same filter, or the footer would report the
         // unfiltered total while showing filtered rows.
         const opts = {
-            orderBy: sort.orderBy,
+            orderBy: `${sort.orderBy}, id DESC`,
             search: search ? { term: search, fields: ['name', 'role', 'description'] } : undefined,
         };
         const rows = npcRepository.listNpcs(campaignId, pagination.limit, pagination.offset, opts);
@@ -402,7 +332,7 @@ export class CampaignsController {
         const npc = npcRepository.getNpcByShortId(request.campaignId!, shortId);
         if (!npc) throw new NotFoundException('NPC not found');
         const pagination = parsePagination(query);
-        return toEventPage(npcRepository.getNpcHistory(request.campaignId!, npc.name), pagination);
+        return toEventPage(npcRepository.getNpcHistory(npc.id), pagination);
     }
 
     @Get(':campaignId/locations')
@@ -410,10 +340,10 @@ export class CampaignsController {
     getLocations(@Req() request: AuthenticatedRequest, @Query() query: ListQuery) {
         const pagination = parsePagination(query);
         const campaignId = request.campaignId!;
-        const sort = parseSort(query, SORTABLE.locations, 'updated');
+        const sort = parseSort(query, SORTABLE.locations, 'updated', 'desc');
         const search = parseSearch(query);
         const opts = {
-            orderBy: sort.orderBy,
+            orderBy: `${sort.orderBy}, id DESC`,
             search: search ? { term: search, fields: ['macro_location', 'micro_location', 'description'] } : undefined,
         };
         const rows = locationRepository.listAtlasEntries(campaignId, pagination.limit, pagination.offset, opts);
@@ -454,11 +384,7 @@ export class CampaignsController {
         const location = locationRepository.getAtlasEntryByShortId(request.campaignId!, shortId);
         if (!location) throw new NotFoundException('Location not found');
         const pagination = parsePagination(query);
-        const rows = locationRepository.getLocationTravelLog(
-            request.campaignId!,
-            location.macro_location,
-            location.micro_location,
-        );
+        const rows = locationRepository.getLocationTravelLog(location.id);
         return pageFromArray(rows, pagination);
     }
 
@@ -474,7 +400,7 @@ export class CampaignsController {
         const location = locationRepository.getAtlasEntryByShortId(request.campaignId!, shortId);
         if (!location) throw new NotFoundException('Location not found');
         const pagination = parsePagination(query);
-        const history = locationRepository.getAtlasHistory(request.campaignId!, location.macro_location, location.micro_location);
+        const history = locationRepository.getAtlasHistory(location.id);
         return toEventPage(history, pagination);
     }
 
@@ -495,7 +421,7 @@ export class CampaignsController {
         // Joined with reputation so a list of factions can show the party's
         // standing without an N+1 of getFactionReputation. Sorted in memory:
         // a campaign has dozens of factions at most.
-        const sort = parseSort(query, SORTABLE.factions, 'name');
+        const sort = parseSort(query, SORTABLE.factions, 'updated', 'desc');
         const rows = factionRepository.listFactionsWithReputation(request.campaignId!).map(toFactionListDto);
         const filtered = filterRows(rows, parseSearch(query), ['name', 'description', 'type']);
         return pageFromArray(sortRows(filtered, sort.orderBy.split(' ')[0], sort.direction), pagination);
@@ -535,10 +461,61 @@ export class CampaignsController {
         @Param('shortId') shortId: string,
         @Query() query: { limit?: string; offset?: string },
     ) {
-        const faction = factionRepository.getFactionByShortId(request.campaignId!, shortId);
-        if (!faction) throw new NotFoundException('Faction not found');
+        const campaignId = request.campaignId!;
+        const faction = requireFaction(campaignId, shortId);
         const pagination = parsePagination(query);
-        return toEventPage(factionRepository.getFactionHistory(request.campaignId!, faction.name), pagination);
+        // Its members' actions for it sit beside its own events: the alignment
+        // bar is computed from both, so the list has to show both.
+        const contributions = factionRepository.getMemberContributions(campaignId, faction.id).map(event => ({
+            ...event,
+            // Negative, so an id can never collide with a faction_history row the
+            // client might try to edit; the event is corrected on its owner's page.
+            id: -event.id,
+            reputation_change_value: null,
+            source: {
+                entityType: event.source_type === 'npc' ? 'npcs' as const : 'characters' as const,
+                shortId: event.source_short_id,
+                name: event.source_name,
+            },
+        }));
+        return toEventPage([...factionRepository.getFactionHistory(faction.id), ...contributions], pagination);
+    }
+
+    /**
+     * Adds a member to the faction — an NPC, a character or a place it holds —
+     * or changes the role of one already there. Set by hand, so a later session
+     * can neither change the role nor end the membership.
+     */
+    @Put(':campaignId/factions/:shortId/members')
+    @UseGuards(CampaignWriteGuard)
+    @HttpCode(204)
+    @ApiForbiddenResponse({ description: 'You must be part of this campaign to change it.' })
+    @ApiBadRequestResponse({ description: 'Unknown entity type, or a role that kind of member cannot hold.' })
+    @ApiNotFoundResponse({ description: 'No such faction or member in this campaign.' })
+    setFactionMember(
+        @Req() request: AuthenticatedRequest,
+        @Param('shortId') shortId: string,
+        @Body() body: unknown,
+    ): void {
+        assertMutationOrigin(request);
+        const campaignId = request.campaignId!;
+        setFactionMember(campaignId, requireFaction(campaignId, shortId), body);
+    }
+
+    @Delete(':campaignId/factions/:shortId/members/:entityType/:entityShortId')
+    @UseGuards(CampaignWriteGuard)
+    @HttpCode(204)
+    @ApiForbiddenResponse({ description: 'You must be part of this campaign to change it.' })
+    @ApiNotFoundResponse({ description: 'No such faction, member, or active membership.' })
+    removeFactionMember(
+        @Req() request: AuthenticatedRequest,
+        @Param('shortId') shortId: string,
+        @Param('entityType') entityType: string,
+        @Param('entityShortId') entityShortId: string,
+    ): void {
+        assertMutationOrigin(request);
+        const campaignId = request.campaignId!;
+        removeFactionMember(campaignId, requireFaction(campaignId, shortId), entityType, entityShortId);
     }
 
     @Get(':campaignId/quests')
@@ -620,15 +597,16 @@ export class CampaignsController {
 
         const prepared = prepareHistoricalQuestAudit({ campaignId, timelineText: timeline });
         const estimate = estimateAgentCost({
+            scope: scopeForCampaign(campaignId),
             provider: analyst.provider,
             model: analyst.model,
-            systemPromptChars: prepared.systemPrompt.length,
-            userPromptChars: prepared.userPrompt.length,
-            toolSchemaChars: prepared.toolSchemaChars,
+            systemPrompt: prepared.systemPrompt,
+            userPrompt: prepared.userPrompt,
+            toolSchema: prepared.toolSchema,
             subjectCount: prepared.openQuestCount,
             maxTurns: HISTORICAL_QUEST_AUDIT_MAX_TURNS,
             maxToolCalls: HISTORICAL_QUEST_AUDIT_MAX_TOOL_CALLS,
-            maxToolResultChars: HISTORICAL_QUEST_AUDIT_MAX_TOOL_RESULT_CHARS,
+            expectedToolResultChars: HISTORICAL_QUEST_AUDIT_EXPECTED_TOOL_RESULT_CHARS,
         });
         const exchangeRate = estimate.billable && estimate.costUsd
             ? await getUsdEurRate()
@@ -708,7 +686,7 @@ export class CampaignsController {
             } else {
                 const quest = suggestion.quest_id == null
                     ? null
-                    : questRepository.getQuestById(campaignId, suggestion.quest_id);
+                    : questRepository.getQuest(suggestion.quest_id);
                 if (!quest) throw new Error('Quest target not found');
                 if (
                     (quest.status === QuestStatus.COMPLETED || quest.status === QuestStatus.FAILED) &&
@@ -718,8 +696,7 @@ export class CampaignsController {
                 }
                 questRepository.updateQuestStatusById(quest.id, suggestion.proposed_status);
                 questRepository.addQuestEvent(
-                    campaignId,
-                    quest.title,
+                    quest.id,
                     suggestion.session_id || '',
                     suggestion.proposed_description || suggestion.evidence,
                     'MANUAL_UPDATE',
@@ -765,26 +742,46 @@ export class CampaignsController {
         const quest = questRepository.getQuestByShortId(request.campaignId!, shortId);
         if (!quest) throw new NotFoundException('Quest not found');
         const pagination = parsePagination(query);
-        return toEventPage(questRepository.getQuestHistory(request.campaignId!, quest.title), pagination);
+        return toEventPage(questRepository.getQuestHistory(quest.id), pagination);
     }
 
     @Get(':campaignId/inventory')
     @ApiOkResponse({ type: PaginatedInventoryListDto })
     @ApiQuery({ name: 'category', required: false, enum: INVENTORY_CATEGORIES })
+    @ApiQuery({
+        name: 'session',
+        required: false,
+        type: String,
+        description: 'Only items picked up in this session.',
+    })
+    @ApiQuery({
+        name: 'depleted',
+        required: false,
+        type: Boolean,
+        description: 'Also list what the party has used up (quantity 0), hidden by default.',
+    })
     getInventory(
         @Req() request: AuthenticatedRequest,
-        @Query() query: { limit?: string; offset?: string; category?: string },
+        @Query() query: { limit?: string; offset?: string; q?: string; category?: string; session?: string; depleted?: string },
     ) {
         const pagination = parsePagination(query);
         const campaignId = request.campaignId!;
         const category = query.category === undefined
             ? undefined
             : parseInventoryCategory(query.category);
+        // Not validated against the session list: an id that matches nothing
+        // simply selects nothing, which is the honest answer to asking for it.
+        const sessionId = query.session?.trim() || undefined;
+        const includeDepleted = query.depleted === 'true' || query.depleted === '1';
+        const search = parseSearch(query) ?? undefined;
         const rows = inventoryRepository.getInventoryWithArtifactInfo(
             campaignId,
             pagination.limit,
             pagination.offset,
             category,
+            sessionId,
+            includeDepleted,
+            search,
         );
         const artifactImages = this.entityMedia.getImages(
             campaignId,
@@ -801,7 +798,7 @@ export class CampaignsController {
                         : this.entityMedia.imageFromMap(artifactImages, 'artifact', String(row.artifact_id)),
                 ),
             ),
-            inventoryRepository.countInventory(campaignId, category),
+            inventoryRepository.countInventory(campaignId, category, sessionId, includeDepleted, search),
             pagination,
         );
     }
@@ -861,7 +858,7 @@ export class CampaignsController {
         const item = inventoryRepository.getInventoryItemByShortId(request.campaignId!, shortId);
         if (!item) throw new NotFoundException('Inventory item not found');
         const pagination = parsePagination(query);
-        return toEventPage(inventoryRepository.getInventoryHistory(request.campaignId!, item.item_name), pagination);
+        return toEventPage(inventoryRepository.getInventoryHistory(item.id), pagination);
     }
 
     @Get(':campaignId/artifacts')
@@ -869,10 +866,10 @@ export class CampaignsController {
     getArtifacts(@Req() request: AuthenticatedRequest, @Query() query: ListQuery) {
         const pagination = parsePagination(query);
         const campaignId = request.campaignId!;
-        const sort = parseSort(query, SORTABLE.artifacts, 'updated');
+        const sort = parseSort(query, SORTABLE.artifacts, 'updated', 'desc');
         const search = parseSearch(query);
         const opts = {
-            orderBy: sort.orderBy,
+            orderBy: `${sort.orderBy}, id DESC`,
             search: search ? { term: search, fields: ['name', 'description'] } : undefined,
         };
         const rows = artifactRepository.listArtifacts(campaignId, pagination.limit, pagination.offset, opts);
@@ -909,7 +906,7 @@ export class CampaignsController {
         const artifact = artifactRepository.getArtifactByShortId(request.campaignId!, shortId);
         if (!artifact) throw new NotFoundException('Artifact not found');
         const pagination = parsePagination(query);
-        return toEventPage(artifactRepository.getArtifactHistory(request.campaignId!, artifact.name), pagination);
+        return toEventPage(artifactRepository.getArtifactHistory(artifact.id), pagination);
     }
 
     // --- DUPLICATE MERGE (Artifacts + NPCs + Factions) ---
@@ -996,23 +993,36 @@ export class CampaignsController {
     getBestiary(@Req() request: AuthenticatedRequest, @Query() query: ListQuery) {
         const pagination = parsePagination(query);
         const campaignId = request.campaignId!;
-        const sort = parseSort(query, SORTABLE.bestiary, 'lastSeen');
+        const sort = parseSort(query, SORTABLE.bestiary, 'lastSeen', 'desc');
         const search = parseSearch(query);
         // The GROUP BY name must reach the count too: without it the total counts
         // duplicate rows and the footer promises pages that do not exist.
         const opts = {
-            orderBy: sort.orderBy,
+            orderBy: `${sort.orderBy}, id DESC`,
             search: search ? { term: search, fields: ['name'] } : undefined,
         };
         const rows = bestiaryRepository.listMonsters(campaignId, pagination.limit, pagination.offset, opts);
-        return page(rows.map(toBestiaryListDto), bestiaryRepository.countMonsters(campaignId, opts), pagination);
+        const images = this.entityMedia.getImages(
+            campaignId,
+            rows.map((row) => ({ entityType: 'monster', entityKey: String(row.id) })),
+        );
+        return page(
+            rows.map((row) => toBestiaryListDto(row, this.entityMedia.imageFromMap(images, 'monster', String(row.id)))),
+            bestiaryRepository.countMonsters(campaignId, opts),
+            pagination,
+        );
     }
 
     @Get(':campaignId/bestiary/:shortId')
     getBestiaryDetail(@Req() request: AuthenticatedRequest, @Param('shortId') shortId: string) {
         const monster = bestiaryRepository.getMonsterByShortId(request.campaignId!, shortId);
         if (!monster) throw new NotFoundException('Bestiary entry not found');
-        return monster;
+        // The sheet is still the raw row — the bestiary has no detail DTO yet —
+        // plus the one thing the row cannot know, which is its own picture.
+        return {
+            ...monster,
+            image: this.entityMedia.getImage(request.campaignId!, 'monster', String(monster.id)),
+        };
     }
 
     @Get(':campaignId/bestiary/:shortId/events')
@@ -1025,7 +1035,7 @@ export class CampaignsController {
         const monster = bestiaryRepository.getMonsterByShortId(request.campaignId!, shortId);
         if (!monster) throw new NotFoundException('Bestiary entry not found');
         const pagination = parsePagination(query);
-        return toEventPage(bestiaryRepository.getBestiaryHistory(request.campaignId!, monster.name), pagination);
+        return toEventPage(bestiaryRepository.getBestiaryHistory(monster.id), pagination);
     }
 
     @Get(':campaignId/timeline')
@@ -1034,8 +1044,17 @@ export class CampaignsController {
         // Still sliced in memory: getWorldTimeline returns the whole ledger. DB-level
         // pagination is a Fase 2 repository addition (getWorldTimelinePage).
         const pagination = parsePagination(query);
-        const rows = worldRepository.getWorldTimeline(request.campaignId!);
-        return pageFromArray(rows.map(toTimelineListDto), pagination);
+        // The repository returns the ledger oldest-first, which is what the bot's
+        // $timeline and the RAG summaries read; a reader opening the page wants
+        // what just happened, so the reversal is here and not in the repository.
+        const rows = [...worldRepository.getWorldTimeline(request.campaignId!)].reverse();
+        const numbers = sessionRepository.getSessionNumbers(
+            rows.map((row) => row.session_id).filter((id): id is string => Boolean(id)),
+        );
+        return pageFromArray(
+            rows.map((row) => toTimelineListDto(row, (row.session_id && numbers.get(row.session_id)) || null)),
+            pagination,
+        );
     }
 
     // Timeline has no "history of a history": each row already IS a complete
@@ -1047,155 +1066,4 @@ export class CampaignsController {
         return event;
     }
 
-    @Get(':campaignId/sessions')
-    getSessions(@Req() request: AuthenticatedRequest, @Query() query: { limit?: string; offset?: string }) {
-        const pagination = parsePagination(query);
-        const campaignId = request.campaignId!;
-        const rows = sessionRepository.getAvailableSessions(undefined, campaignId, pagination.limit, pagination.offset);
-        // limit 0 means "all": the only way to count today, and the same full scan the
-        // overview already does. A dedicated countSessions belongs with the next
-        // SessionRepository change.
-        const total = sessionRepository.getAvailableSessions(undefined, campaignId, 0).length;
-        return page(rows, total, pagination);
-    }
-
-    @Get(':campaignId/sessions/:sessionId/transcript')
-    @ApiParam({ name: 'campaignId', type: Number })
-    @ApiOkResponse({ type: SessionTranscriptDto })
-    @ApiNotFoundResponse({ description: 'Session not found in this campaign.' })
-    getSessionTranscript(
-        @Req() request: AuthenticatedRequest,
-        @Param('sessionId') sessionId: string,
-    ): SessionTranscriptDto {
-        if (!sessionRepository.belongsToCampaign(sessionId, request.campaignId!)) {
-            throw new NotFoundException('Session not found');
-        }
-
-        return {
-            items: recordingRepository.getSessionTranscript(sessionId).map((entry) => ({
-                text: normalizeTranscriptionText(entry.transcription_text!),
-                userId: entry.user_id ?? null,
-                characterName: entry.character_name,
-                timestamp: entry.timestamp,
-                macroLocation: entry.macro_location ?? null,
-                microLocation: entry.micro_location ?? null,
-            })),
-        };
-    }
-
-    @Get(':campaignId/sessions/:sessionId/audio')
-    @ApiParam({ name: 'campaignId', type: Number })
-    @ApiFoundResponse({ description: 'Redirects to a short-lived signed URL for the session master.' })
-    @ApiNotFoundResponse({ description: 'Session or master audio not found.' })
-    async getSessionAudio(
-        @Req() request: AuthenticatedRequest,
-        @Param('sessionId') sessionId: string,
-        @Res() reply: FastifyReply,
-    ) {
-        if (!sessionRepository.belongsToCampaign(sessionId, request.campaignId!)) {
-            throw new NotFoundException('Session not found');
-        }
-
-        const url = await getPresignedUrl(sessionAudioKey(sessionId), undefined, AUDIO_URL_TTL_SECONDS);
-        if (!url) throw new NotFoundException('Session audio not found');
-        return reply.redirect(url, 302);
-    }
-
-    @Get(':campaignId/sessions/:sessionId')
-    @ApiParam({ name: 'campaignId', type: Number })
-    @ApiOkResponse({ type: SessionDetailDto })
-    @ApiNotFoundResponse({ description: 'Session not found in this campaign.' })
-    async getSessionDetail(
-        @Req() request: AuthenticatedRequest,
-        @Param('sessionId') sessionId: string,
-    ): Promise<SessionDetailDto> {
-        const sessions = sessionRepository.getAvailableSessions(undefined, request.campaignId!, 0);
-        const session = sessions.find((s) => s.session_id === sessionId);
-        if (!session) throw new NotFoundException('Session not found');
-
-        // The bot's own $sessionlist detail view shows only `brief`; the web
-        // dashboard also exposes the full `narrative` (the web app's data map)
-        // plus the generation metadata, which the bot never surfaces anywhere.
-        const aiOutput = sessionRepository.getSessionAIOutput(sessionId);
-        const summary = parseSummaryData(aiOutput?.summaryData);
-
-        // Cross-references: what this session actually produced. All from getters
-        // that already exist, keyed by session_id.
-        //
-        // session_notes has no campaign_id column, so the ownership check above
-        // (the session must belong to this campaign) is what scopes it — it has
-        // to stay before this point.
-        const transcript = recordingRepository.getSessionTranscript(sessionId);
-        const sessionNpcs = npcRepository.getSessionEncounteredNPCs(sessionId);
-        const sessionInventory = inventoryRepository.getSessionInventoryWithArtifactInfo(sessionId);
-        const sessionParticipants = sessionRepository.getSessionParticipants(sessionId);
-        const referenceImages = this.entityMedia.getImages(request.campaignId!, [
-            ...sessionNpcs.map((npc) => ({ entityType: 'npc' as const, entityKey: String(npc.id) })),
-            ...sessionInventory
-                .filter((item) => item.artifact_id !== null)
-                .map((item) => ({ entityType: 'artifact' as const, entityKey: String(item.artifact_id) })),
-            ...sessionParticipants.map((participant) => ({
-                entityType: 'character' as const,
-                entityKey: participant.user_id,
-            })),
-        ]);
-        return {
-            ...session,
-            campaign_name: session.campaign_name ?? null,
-            campaign_id: session.campaign_id!,
-            session_number: session.session_number ?? null,
-            title: session.title ?? null,
-            brief: summary?.brief ?? null,
-            narrative: summary?.narrative ?? null,
-            metadata: summary?.metadata ?? null,
-            notes: sessionRepository.getSessionNotes(sessionId).map((note) => ({
-                id: note.id,
-                session_id: note.session_id,
-                user_id: note.user_id ?? null,
-                content: note.content,
-                timestamp: note.timestamp ?? null,
-                created_at: note.created_at ?? null,
-                macro_location: note.macro_location ?? null,
-                micro_location: note.micro_location ?? null,
-            })),
-            npcsEncountered: sessionNpcs.map((npc) => ({
-                short_id: npc.short_id ?? null,
-                name: npc.name,
-                role: npc.role,
-                status: npc.status,
-                image: this.entityMedia.imageFromMap(referenceImages, 'npc', String(npc.id)),
-            })),
-            quests: questRepository
-                .getSessionQuests(sessionId)
-                .map((quest: any) => ({ short_id: quest.short_id ?? null, title: quest.title, status: quest.status })),
-            inventory: sessionInventory.map((item) => ({
-                    short_id: item.short_id ?? null,
-                    item_name: item.item_name,
-                    quantity: item.quantity,
-                    category: item.category,
-                    image:
-                        item.artifact_id === null
-                            ? null
-                            : this.entityMedia.imageFromMap(
-                                  referenceImages,
-                                  'artifact',
-                                  String(item.artifact_id),
-                              ),
-                })),
-            bestiary: bestiaryRepository
-                .getSessionMonsters(sessionId)
-                .map((monster) => ({ short_id: monster.short_id ?? null, name: monster.name, status: monster.status })),
-            travels: locationRepository.getSessionTravelLog(sessionId),
-            navigation: sessionRepository.getSessionNavigation(request.campaignId!, sessionId),
-            participants: sessionParticipants.map((participant) => ({
-                userId: participant.user_id,
-                characterName: participant.character_name,
-                image: this.entityMedia.imageFromMap(referenceImages, 'character', participant.user_id),
-            })),
-            media: {
-                audioAvailable: await cloudObjectExists(sessionAudioKey(sessionId)),
-                transcriptAvailable: transcript.length > 0,
-            },
-        };
-    }
 }

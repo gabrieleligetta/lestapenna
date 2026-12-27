@@ -171,6 +171,32 @@
         ]
       }
     },
+    "/api/v1/guilds/{guildId}/deck": {
+      "patch": {
+        "operationId": "GuildsController_updateDeck",
+        "parameters": [
+          {
+            "name": "guildId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The deck as it now stands."
+          },
+          "400": {
+            "description": "Unknown motif, ground or metal."
+          }
+        },
+        "tags": [
+          "Guilds"
+        ]
+      }
+    },
     "/api/v1/guilds/{guildId}/campaigns": {
       "get": {
         "operationId": "GuildsController_getCampaigns",
@@ -302,6 +328,113 @@
         ]
       }
     },
+    "/api/v1/guilds/{guildId}/resource-status": {
+      "get": {
+        "operationId": "AiSettingsController_resourceStatus",
+        "parameters": [
+          {
+            "name": "guildId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceStatusDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "AiSettings"
+        ]
+      }
+    },
+    "/api/v1/guilds/{guildId}/resource-incidents/{incidentId}/acknowledge": {
+      "post": {
+        "operationId": "AiSettingsController_acknowledgeIncident",
+        "parameters": [
+          {
+            "name": "guildId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "incidentId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "AiSettings"
+        ]
+      }
+    },
+    "/api/v1/guilds/{guildId}/resource-changes/{changeId}/{action}": {
+      "post": {
+        "operationId": "AiSettingsController_controlResourceChange",
+        "parameters": [
+          {
+            "name": "guildId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "changeId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "action",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceChangeDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "AiSettings"
+        ]
+      }
+    },
     "/api/v1/guilds/{guildId}/ai-settings/credentials/{provider}": {
       "put": {
         "operationId": "AiSettingsController_putCredential",
@@ -368,6 +501,85 @@
         "responses": {
           "204": {
             "description": "Key removed."
+          }
+        },
+        "tags": [
+          "AiSettings"
+        ]
+      }
+    },
+    "/api/v1/guilds/{guildId}/ai-settings/credentials/{provider}/verify-and-schedule": {
+      "post": {
+        "operationId": "AiSettingsController_verifyAndScheduleCredential",
+        "parameters": [
+          {
+            "name": "guildId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "provider",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyAndScheduleCredentialDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceChangeDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "AiSettings"
+        ]
+      }
+    },
+    "/api/v1/guilds/{guildId}/ai-settings/credentials/{provider}/emergency-disable": {
+      "post": {
+        "operationId": "AiSettingsController_emergencyDisableCredential",
+        "parameters": [
+          {
+            "name": "guildId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "provider",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
           }
         },
         "tags": [
@@ -585,6 +797,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "url",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -690,6 +910,459 @@
         "responses": {
           "204": {
             "description": "Token stored, encrypted at rest."
+          }
+        },
+        "tags": [
+          "AiSettings"
+        ]
+      }
+    },
+    "/api/v1/guilds/{guildId}/ai-settings/storage-providers": {
+      "get": {
+        "operationId": "AiSettingsController_storageProviders",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StorageProviderDto"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "AiSettings"
+        ]
+      }
+    },
+    "/api/v1/guilds/{guildId}/ai-settings/storage": {
+      "get": {
+        "operationId": "AiSettingsController_readStorage",
+        "parameters": [
+          {
+            "name": "guildId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageSettingsDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "AiSettings"
+        ]
+      },
+      "put": {
+        "operationId": "AiSettingsController_putStorage",
+        "parameters": [
+          {
+            "name": "guildId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutStorageSettingsDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageSettingsDto"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Managing this server is required."
+          }
+        },
+        "tags": [
+          "AiSettings"
+        ]
+      }
+    },
+    "/api/v1/guilds/{guildId}/ai-settings/storage/migrations": {
+      "post": {
+        "operationId": "AiSettingsController_startStorageMigration",
+        "parameters": [
+          {
+            "name": "guildId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartStorageMigrationDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceChangeDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "AiSettings"
+        ]
+      }
+    },
+    "/api/v1/guilds/{guildId}/ai-settings/storage/secret": {
+      "put": {
+        "operationId": "AiSettingsController_putStorageSecret",
+        "parameters": [
+          {
+            "name": "guildId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutStorageSecretDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Stored, encrypted at rest."
+          },
+          "503": {
+            "description": "The secret vault is not configured on this instance."
+          }
+        },
+        "tags": [
+          "AiSettings"
+        ]
+      },
+      "delete": {
+        "operationId": "AiSettingsController_removeStorageSecret",
+        "parameters": [
+          {
+            "name": "guildId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed."
+          }
+        },
+        "tags": [
+          "AiSettings"
+        ]
+      }
+    },
+    "/api/v1/guilds/{guildId}/ai-settings/storage/test": {
+      "post": {
+        "operationId": "AiSettingsController_testStorage",
+        "parameters": [
+          {
+            "name": "guildId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageTestResultDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "AiSettings"
+        ]
+      }
+    },
+    "/api/v1/guilds/{guildId}/ai-settings/storage/profiles": {
+      "get": {
+        "operationId": "AiSettingsController_listStorageProfiles",
+        "parameters": [
+          {
+            "name": "guildId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StorageProfileDto"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "AiSettings"
+        ]
+      }
+    },
+    "/api/v1/guilds/{guildId}/ai-settings/storage/profiles/{profileId}/inventory": {
+      "get": {
+        "operationId": "AiSettingsController_storageProfileInventory",
+        "parameters": [
+          {
+            "name": "guildId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "profileId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageInventorySummaryDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "AiSettings"
+        ]
+      }
+    },
+    "/api/v1/guilds/{guildId}/ai-settings/storage/profiles/{profileId}/inventory/rebuild": {
+      "post": {
+        "operationId": "AiSettingsController_rebuildStorageProfileInventory",
+        "parameters": [
+          {
+            "name": "guildId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "profileId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageInventoryJobDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "AiSettings"
+        ]
+      }
+    },
+    "/api/v1/guilds/{guildId}/ai-settings/storage/profiles/{profileId}": {
+      "put": {
+        "operationId": "AiSettingsController_putStorageProfileStatus",
+        "parameters": [
+          {
+            "name": "guildId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "profileId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutStorageProfileStatusDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StorageProfileDto"
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Managing this server is required."
+          }
+        },
+        "tags": [
+          "AiSettings"
+        ]
+      }
+    },
+    "/api/v1/guilds/{guildId}/ai-settings/storage/profiles/{profileId}/exclusive": {
+      "get": {
+        "operationId": "AiSettingsController_storageProfileExclusive",
+        "parameters": [
+          {
+            "name": "guildId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "profileId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageProfileExclusiveDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "AiSettings"
+        ]
+      }
+    },
+    "/api/v1/guilds/{guildId}/ai-settings/storage/usage": {
+      "get": {
+        "operationId": "AiSettingsController_storageUsage",
+        "parameters": [
+          {
+            "name": "guildId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageUsageDto"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -920,6 +1593,37 @@
         ]
       }
     },
+    "/api/v1/guilds/{guildId}/ai-settings/models/refresh": {
+      "post": {
+        "operationId": "AiSettingsController_modelsRefresh",
+        "parameters": [
+          {
+            "name": "guildId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "provider",
+            "required": true,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "AiSettings"
+        ]
+      }
+    },
     "/api/v1/campaigns/{campaignId}/ai-settings/effective": {
       "get": {
         "operationId": "AiSettingsController_effective",
@@ -1012,7 +1716,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ReindexResultDto"
+                  "$ref": "#/components/schemas/ReindexJobDto"
                 }
               }
             }
@@ -1209,7 +1913,20 @@
     "/api/v1/campaigns/{campaignId}/characters": {
       "get": {
         "operationId": "CampaignsController_getCharacters",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "status",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "enum": [
+                "active",
+                "all"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "",
@@ -1227,12 +1944,12 @@
         ]
       }
     },
-    "/api/v1/campaigns/{campaignId}/characters/{userId}": {
+    "/api/v1/campaigns/{campaignId}/characters/{shortId}": {
       "get": {
         "operationId": "CampaignsController_getCharacterDetail",
         "parameters": [
           {
-            "name": "userId",
+            "name": "shortId",
             "required": true,
             "in": "path",
             "schema": {
@@ -1257,12 +1974,12 @@
         ]
       }
     },
-    "/api/v1/campaigns/{campaignId}/characters/{userId}/events": {
+    "/api/v1/campaigns/{campaignId}/characters/{shortId}/events": {
       "get": {
         "operationId": "CampaignsController_getCharacterEvents",
         "parameters": [
           {
-            "name": "userId",
+            "name": "shortId",
             "required": true,
             "in": "path",
             "schema": {
@@ -1565,6 +2282,33 @@
         "tags": [
           "Campaigns"
         ]
+      },
+      "put": {
+        "operationId": "CampaignsController_setFactionMember",
+        "parameters": [
+          {
+            "name": "shortId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "400": {
+            "description": "Unknown entity type, or a role that kind of member cannot hold."
+          },
+          "403": {
+            "description": "You must be part of this campaign to change it."
+          },
+          "404": {
+            "description": "No such faction or member in this campaign."
+          }
+        },
+        "tags": [
+          "Campaigns"
+        ]
       }
     },
     "/api/v1/campaigns/{campaignId}/factions/{shortId}/events": {
@@ -1590,6 +2334,48 @@
                 }
               }
             }
+          }
+        },
+        "tags": [
+          "Campaigns"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/factions/{shortId}/members/{entityType}/{entityShortId}": {
+      "delete": {
+        "operationId": "CampaignsController_removeFactionMember",
+        "parameters": [
+          {
+            "name": "shortId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "entityType",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "entityShortId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "403": {
+            "description": "You must be part of this campaign to change it."
+          },
+          "404": {
+            "description": "No such faction, member, or active membership."
           }
         },
         "tags": [
@@ -1816,6 +2602,24 @@
       "get": {
         "operationId": "CampaignsController_getInventory",
         "parameters": [
+          {
+            "name": "depleted",
+            "required": false,
+            "in": "query",
+            "description": "Also list what the party has used up (quantity 0), hidden by default.",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "session",
+            "required": false,
+            "in": "query",
+            "description": "Only items picked up in this session.",
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "name": "category",
             "required": false,
@@ -2422,11 +3226,357 @@
           }
         ],
         "responses": {
-          "302": {
-            "description": "Redirects to a short-lived signed URL for the session master."
+          "200": {
+            "description": "Streams the session master, honouring the request's Range."
           },
           "404": {
             "description": "Session or master audio not found."
+          }
+        },
+        "tags": [
+          "Campaigns"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/sessions/{sessionId}/recordings/{filename}/audio": {
+      "get": {
+        "operationId": "CampaignsController_getRecordingAudio",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filename",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "campaignId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Streams one raw recording fragment, honouring the request's Range."
+          },
+          "404": {
+            "description": "Session/recording not found, or the raw fragment has already been pruned by retention."
+          }
+        },
+        "tags": [
+          "Campaigns"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/sessions/{sessionId}/recordings/{filename}": {
+      "delete": {
+        "operationId": "CampaignsController_deleteRecording",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filename",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "campaignId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Fragment and its audio removed."
+          },
+          "404": {
+            "description": "Session or recording not found in this campaign."
+          }
+        },
+        "tags": [
+          "Campaigns"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/sessions/{sessionId}/recordings/{filename}/transcription": {
+      "put": {
+        "operationId": "CampaignsController_setManualTranscription",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filename",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "campaignId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManualTranscriptionDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Manual transcription stored."
+          },
+          "404": {
+            "description": "Session or recording not found in this campaign."
+          }
+        },
+        "tags": [
+          "Campaigns"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/sessions/{sessionId}/recordings/{filename}/hallucination-mark": {
+      "delete": {
+        "operationId": "CampaignsController_clearHallucinationMark",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filename",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "campaignId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The fragment is no longer marked as doubted."
+          },
+          "404": {
+            "description": "Session or recording not found in this campaign."
+          }
+        },
+        "tags": [
+          "Campaigns"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/sessions/{sessionId}/recordings/{filename}/verdict": {
+      "delete": {
+        "operationId": "CampaignsController_undoVerdict",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filename",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "campaignId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The verdict is withdrawn."
+          },
+          "404": {
+            "description": "Session, recording or verdict not found in this campaign."
+          }
+        },
+        "tags": [
+          "Campaigns"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/sessions/{sessionId}/suspect-recordings": {
+      "delete": {
+        "operationId": "CampaignsController_deleteSuspectRecordings",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "campaignId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedRecordingsDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Session not found in this campaign."
+          }
+        },
+        "tags": [
+          "Campaigns"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/sessions/{sessionId}/processing-status": {
+      "get": {
+        "operationId": "CampaignsController_getSessionProcessingStatus",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "campaignId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionProcessingStatusDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Session not found in this campaign."
+          }
+        },
+        "tags": [
+          "Campaigns"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/sessions/{sessionId}/retry-batch": {
+      "post": {
+        "operationId": "CampaignsController_retrySessionBatch",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "campaignId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionProcessingStatusDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Nothing to retry: no recording is in ERROR for this session."
+          },
+          "404": {
+            "description": "Session not found in this campaign."
           }
         },
         "tags": [
@@ -2472,6 +3622,175 @@
         },
         "tags": [
           "Campaigns"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/factions/{shortId}/rebuild-suggestions": {
+      "get": {
+        "operationId": "FactionRebuildController_list",
+        "parameters": [
+          {
+            "name": "shortId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FactionRebuildSuggestionDto"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "factions"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/factions/{shortId}/rebuild-estimate": {
+      "get": {
+        "operationId": "FactionRebuildController_estimate",
+        "parameters": [
+          {
+            "name": "shortId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FactionRebuildEstimateDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "factions"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/factions/{shortId}/rebuild": {
+      "post": {
+        "operationId": "FactionRebuildController_start",
+        "parameters": [
+          {
+            "name": "shortId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FactionRebuildStartDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "factions"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/factions/{shortId}/rebuild-suggestions/{id}/apply": {
+      "post": {
+        "operationId": "FactionRebuildController_apply",
+        "parameters": [
+          {
+            "name": "shortId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FactionRebuildSuggestionDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "factions"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/factions/{shortId}/rebuild-suggestions/{id}/dismiss": {
+      "post": {
+        "operationId": "FactionRebuildController_dismiss",
+        "parameters": [
+          {
+            "name": "shortId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FactionRebuildSuggestionDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "factions"
         ]
       }
     },
@@ -3366,6 +4685,116 @@
         ]
       }
     },
+    "/api/v1/campaigns/{campaignId}/mentions": {
+      "get": {
+        "operationId": "EntityMediaController_listMentions",
+        "parameters": [
+          {
+            "name": "q",
+            "required": false,
+            "in": "query",
+            "description": "Narrows the list by name.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MentionOptionDto"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "EntityMedia"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/reference-presets": {
+      "get": {
+        "operationId": "EntityMediaController_listReferencePresets",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ReferencePresetDto"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "EntityMedia"
+        ]
+      },
+      "post": {
+        "operationId": "EntityMediaController_saveReferencePreset",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveReferencePresetDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReferencePresetDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "EntityMedia"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/reference-presets/{presetId}": {
+      "delete": {
+        "operationId": "EntityMediaController_deleteReferencePreset",
+        "parameters": [
+          {
+            "name": "presetId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "EntityMedia"
+        ]
+      }
+    },
     "/api/v1/campaigns/{campaignId}/references": {
       "get": {
         "operationId": "EntityMediaController_listReferences",
@@ -3896,12 +5325,12 @@
           }
         },
         "responses": {
-          "200": {
+          "202": {
             "description": "",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AskAnswerDto"
+                  "$ref": "#/components/schemas/AiJobAcceptedDto"
                 }
               }
             }
@@ -3950,6 +5379,7 @@
                   "awaiting_review",
                   "succeeded",
                   "discarded",
+                  "cancelled",
                   "failed",
                   "expired"
                 ]
@@ -4007,6 +5437,52 @@
         ]
       }
     },
+    "/api/v1/campaigns/{campaignId}/ai-jobs/{jobId}/retry": {
+      "post": {
+        "operationId": "AiJobsController_retry",
+        "parameters": [
+          {
+            "name": "jobId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "ai-jobs"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/ai-jobs/{jobId}/cancel": {
+      "post": {
+        "operationId": "AiJobsController_cancel",
+        "parameters": [
+          {
+            "name": "jobId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "ai-jobs"
+        ]
+      }
+    },
     "/api/v1/me/ai-jobs": {
       "get": {
         "operationId": "MyAiJobsController_mine",
@@ -4048,6 +5524,546 @@
         },
         "tags": [
           "ai-jobs"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/scenes": {
+      "get": {
+        "operationId": "ScenesController_list",
+        "parameters": [
+          {
+            "name": "subjectType",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "subjectKey",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SceneDto"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "scenes"
+        ]
+      },
+      "post": {
+        "operationId": "ScenesController_generate",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateSceneDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiJobAcceptedDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/scenes/estimate": {
+      "post": {
+        "operationId": "ScenesController_estimate",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateSceneDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SceneEstimateDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/scenes/{jobId}/preview": {
+      "get": {
+        "operationId": "ScenesController_preview",
+        "parameters": [
+          {
+            "name": "jobId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/scenes/{jobId}/draft": {
+      "delete": {
+        "operationId": "ScenesController_discard",
+        "parameters": [
+          {
+            "name": "jobId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/scenes/{jobId}/redraw/estimate": {
+      "post": {
+        "operationId": "ScenesController_redrawEstimate",
+        "parameters": [
+          {
+            "name": "jobId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SceneEstimateDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/scenes/{jobId}/redraw": {
+      "post": {
+        "operationId": "ScenesController_redraw",
+        "parameters": [
+          {
+            "name": "jobId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiJobAcceptedDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/scenes/{jobId}/refine/estimate": {
+      "post": {
+        "operationId": "ScenesController_refineEstimate",
+        "parameters": [
+          {
+            "name": "jobId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SceneEstimateDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/scenes/{jobId}/refine": {
+      "post": {
+        "operationId": "ScenesController_refine",
+        "parameters": [
+          {
+            "name": "jobId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefineSceneDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiJobAcceptedDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/scenes/{jobId}/keep": {
+      "post": {
+        "operationId": "ScenesController_keep",
+        "parameters": [
+          {
+            "name": "jobId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommitSceneDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SceneDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/scenes/{sceneId}": {
+      "patch": {
+        "operationId": "ScenesController_rename",
+        "parameters": [
+          {
+            "name": "sceneId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameSceneDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SceneDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "scenes"
+        ]
+      },
+      "delete": {
+        "operationId": "ScenesController_remove",
+        "parameters": [
+          {
+            "name": "sceneId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": ""
+          }
+        },
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/scenes/{sceneId}/display": {
+      "get": {
+        "operationId": "ScenesController_display",
+        "parameters": [
+          {
+            "name": "sceneId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "description": ""
+          }
+        },
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/members/me": {
+      "get": {
+        "operationId": "CampaignTableController_getOwnMembership",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignMembershipDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "CampaignTable"
+        ]
+      },
+      "put": {
+        "operationId": "CampaignTableController_updateOwnMembership",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CampaignMembershipPatchDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignMembershipDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "CampaignTable"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/dm": {
+      "post": {
+        "operationId": "CampaignTableController_nominateDm",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CampaignDmNominationDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignMemberDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "CampaignTable"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/voice": {
+      "get": {
+        "operationId": "CampaignTableController_listVoice",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VoiceTableDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "CampaignTable"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/invite": {
+      "get": {
+        "operationId": "CampaignTableController_invite",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignInviteDto"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "CampaignTable"
         ]
       }
     },
@@ -4141,6 +6157,30 @@
         ]
       }
     },
+    "/api/v1/campaigns/{campaignId}/activate": {
+      "post": {
+        "operationId": "CampaignTableController_activate",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignSettingsDto"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such campaign."
+          }
+        },
+        "tags": [
+          "CampaignTable"
+        ]
+      }
+    },
     "/api/v1/campaigns/{campaignId}/settings": {
       "get": {
         "operationId": "CampaignTableController_getSettings",
@@ -4227,6 +6267,41 @@
           },
           "400": {
             "description": "Invalid or oversized field."
+          },
+          "409": {
+            "description": "Another character at this table already has that name."
+          }
+        },
+        "tags": [
+          "Characters"
+        ]
+      },
+      "post": {
+        "operationId": "CharactersController_createOwn",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CharacterSheetPatchDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CharacterSheetDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A DM cannot own characters in this campaign, or the name is taken."
           }
         },
         "tags": [
@@ -4234,12 +6309,93 @@
         ]
       }
     },
-    "/api/v1/campaigns/{campaignId}/characters/{userId}/sheet": {
+    "/api/v1/campaigns/{campaignId}/characters/me/all": {
+      "get": {
+        "operationId": "CharactersController_listOwn",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/CharacterSheetDto"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Characters"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/characters/me/succeed": {
+      "post": {
+        "operationId": "CharactersController_succeedOwn",
+        "parameters": [],
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CharacterSheetDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "previous_status must be DEAD or RETIRED."
+          }
+        },
+        "tags": [
+          "Characters"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/characters/{shortId}/activate": {
+      "post": {
+        "operationId": "CharactersController_activateOwn",
+        "parameters": [
+          {
+            "name": "shortId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CharacterSheetDto"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The character is already the current one."
+          }
+        },
+        "tags": [
+          "Characters"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/characters/{shortId}/sheet": {
       "get": {
         "operationId": "CharactersController_getSheet",
         "parameters": [
           {
-            "name": "userId",
+            "name": "shortId",
             "required": true,
             "in": "path",
             "schema": {
@@ -4259,7 +6415,7 @@
             }
           },
           "404": {
-            "description": "No character for that user in this campaign."
+            "description": "No such character in this campaign."
           }
         },
         "tags": [
@@ -4270,7 +6426,7 @@
         "operationId": "CharactersController_updateSheet",
         "parameters": [
           {
-            "name": "userId",
+            "name": "shortId",
             "required": true,
             "in": "path",
             "schema": {
@@ -4303,7 +6459,10 @@
             "description": "Only a master can edit another player sheet."
           },
           "404": {
-            "description": "No character for that user in this campaign."
+            "description": "No such character in this campaign."
+          },
+          "409": {
+            "description": "Another character at this table already has that name."
           }
         },
         "tags": [
@@ -4311,12 +6470,48 @@
         ]
       }
     },
-    "/api/v1/campaigns/{campaignId}/characters/{userId}/bio/estimate": {
+    "/api/v1/campaigns/{campaignId}/characters/{shortId}/status": {
+      "patch": {
+        "operationId": "CharactersController_setStatus",
+        "parameters": [
+          {
+            "name": "shortId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CharacterSheetDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "status must be ACTIVE, INACTIVE, RETIRED or DEAD."
+          },
+          "404": {
+            "description": "No such character in this campaign."
+          }
+        },
+        "tags": [
+          "Characters"
+        ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/characters/{shortId}/bio/estimate": {
       "get": {
         "operationId": "CharactersController_estimateBio",
         "parameters": [
           {
-            "name": "userId",
+            "name": "shortId",
             "required": true,
             "in": "path",
             "schema": {
@@ -4341,12 +6536,12 @@
         ]
       }
     },
-    "/api/v1/campaigns/{campaignId}/characters/{userId}/bio": {
+    "/api/v1/campaigns/{campaignId}/characters/{shortId}/bio": {
       "post": {
         "operationId": "CharactersController_regenerateBio",
         "parameters": [
           {
-            "name": "userId",
+            "name": "shortId",
             "required": true,
             "in": "path",
             "schema": {
@@ -4369,7 +6564,7 @@
             "description": "You must be part of this campaign to spend on it."
           },
           "404": {
-            "description": "No character for that user in this campaign."
+            "description": "No such character in this campaign."
           },
           "409": {
             "description": "This biography is already being rewritten."
@@ -5037,18 +7232,6 @@
         "tags": [
           "Landing"
         ]
-      },
-      "search": {
-        "operationId": "LandingController_notFound_search",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "description": ""
-          }
-        },
-        "tags": [
-          "Landing"
-        ]
       }
     }
   },
@@ -5096,6 +7279,29 @@
             "type": "string",
             "maxLength": 80,
             "description": "Name of the party faction."
+          },
+          "current_macro_location": {
+            "type": "string",
+            "maxLength": 120,
+            "description": "Region or city the party starts in."
+          },
+          "current_micro_location": {
+            "type": "string",
+            "maxLength": 120,
+            "description": "The precise place inside it."
+          },
+          "origin_year": {
+            "type": "number",
+            "description": "The year the calendar counts from. Defaults to 0."
+          },
+          "origin_event": {
+            "type": "string",
+            "maxLength": 400,
+            "description": "What happened in that year: the event the timeline is measured from. Without it the year is not recorded."
+          },
+          "expected_players": {
+            "type": "number",
+            "description": "People at this table, the one running it included. It is what lets the setup say how many still have no character."
           }
         },
         "required": [
@@ -5108,7 +7314,6 @@
           "provider": {
             "type": "string",
             "enum": [
-              "openai",
               "gemini",
               "ollama"
             ]
@@ -5132,7 +7337,6 @@
           "provider": {
             "type": "string",
             "enum": [
-              "openai",
               "gemini",
               "ollama"
             ]
@@ -5148,13 +7352,37 @@
               "fast"
             ],
             "description": "Which of the two groups drives this phase, when one does."
+          },
+          "reasoning_effort": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "max"
+            ],
+            "description": "Thinking level in force for this phase, when the table chose one."
+          },
+          "temperature": {
+            "type": "number",
+            "nullable": true,
+            "description": "Ollama sampling temperature selected for this phase."
+          },
+          "context_tokens": {
+            "type": "number",
+            "nullable": true,
+            "description": "Maximum context requested from the remote text model."
           }
         },
         "required": [
           "phase",
           "provider",
           "model",
-          "tier"
+          "tier",
+          "reasoning_effort",
+          "temperature",
+          "context_tokens"
         ]
       },
       "CredentialStatusDto": {
@@ -5163,9 +7391,7 @@
           "provider": {
             "type": "string",
             "enum": [
-              "openai",
-              "gemini",
-              "ollama"
+              "gemini"
             ]
           },
           "secret_key": {
@@ -5246,6 +7472,28 @@
               }
             ]
           },
+          "embedding": {
+            "nullable": true,
+            "description": "Default embedding for new campaigns.",
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TierChoiceDto"
+              }
+            ]
+          },
+          "embedding_options": {
+            "description": "Embedding models this server can choose.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TierChoiceDto"
+            }
+          },
+          "embedding_recommended_model": {
+            "type": "string",
+            "nullable": true,
+            "description": "Instance recommendation among the embedding options."
+          },
           "effective": {
             "description": "What every phase resolves to right now, groups expanded.",
             "type": "array",
@@ -5264,13 +7512,20 @@
             "type": "boolean",
             "description": "False when a phase has no usable credential: nothing AI can start."
           },
+          "can_store": {
+            "type": "boolean",
+            "description": "False when this table has no storage of its own: recording cannot start either."
+          },
+          "can_transcribe": {
+            "type": "boolean",
+            "description": "Whether speech can become text at all. The other hard prerequisite, beside storage."
+          },
           "missing_providers": {
             "type": "array",
             "description": "Providers still missing a key.",
             "items": {
               "type": "string",
               "enum": [
-                "openai",
                 "gemini",
                 "ollama"
               ]
@@ -5286,11 +7541,139 @@
           "quality",
           "fast",
           "image",
+          "embedding",
+          "embedding_options",
+          "embedding_recommended_model",
           "effective",
           "credentials",
           "ready",
+          "can_store",
+          "can_transcribe",
           "missing_providers",
           "can_manage"
+        ]
+      },
+      "ResourceIncidentDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "resource": {
+            "type": "string",
+            "description": "`object-storage` or `ai:<provider>`."
+          },
+          "reason": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "object",
+            "nullable": true
+          },
+          "opened_at": {
+            "type": "number"
+          },
+          "acknowledged": {
+            "type": "boolean"
+          },
+          "repair_url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "resource",
+          "reason",
+          "detail",
+          "opened_at",
+          "acknowledged",
+          "repair_url"
+        ]
+      },
+      "ResourceChangeDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "resource": {
+            "type": "string",
+            "description": "`object-storage` or `ai:<provider>`."
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "replace",
+              "remove",
+              "disable",
+              "migrate"
+            ]
+          },
+          "state": {
+            "type": "string"
+          },
+          "dependencies": {
+            "type": "number"
+          },
+          "error_key": {
+            "type": "object",
+            "nullable": true
+          },
+          "error": {
+            "type": "object",
+            "nullable": true
+          },
+          "created_at": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "resource",
+          "action",
+          "state",
+          "dependencies",
+          "error_key",
+          "error",
+          "created_at"
+        ]
+      },
+      "ResourceStatusDto": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "healthy",
+              "maintenance",
+              "degraded",
+              "recovering"
+            ]
+          },
+          "incidents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResourceIncidentDto"
+            }
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResourceChangeDto"
+            }
+          },
+          "recent": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResourceChangeDto"
+            }
+          }
+        },
+        "required": [
+          "state",
+          "incidents",
+          "changes",
+          "recent"
         ]
       },
       "UpdateGuildAiSettingsDto": {
@@ -5324,6 +7707,16 @@
                 "$ref": "#/components/schemas/TierChoiceDto"
               }
             ]
+          },
+          "embedding": {
+            "nullable": true,
+            "description": "Default embedding for new campaigns.",
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/TierChoiceDto"
+              }
+            ]
           }
         }
       },
@@ -5339,15 +7732,25 @@
           "api_key"
         ]
       },
+      "VerifyAndScheduleCredentialDto": {
+        "type": "object",
+        "properties": {
+          "api_key": {
+            "type": "string",
+            "description": "Candidate key. Write-only and never returned."
+          }
+        },
+        "required": [
+          "api_key"
+        ]
+      },
       "CredentialTestResultDto": {
         "type": "object",
         "properties": {
           "provider": {
             "type": "string",
             "enum": [
-              "openai",
-              "gemini",
-              "ollama"
+              "gemini"
             ]
           },
           "status": {
@@ -5357,13 +7760,26 @@
               "AUTH_FAILED",
               "QUOTA_EXHAUSTED",
               "UNREACHABLE",
-              "UNDECRYPTABLE"
+              "UNDECRYPTABLE",
+              "BUCKET_INVALID"
             ]
           },
           "detail": {
             "type": "object",
             "nullable": true,
             "description": "Provider message, trimmed. Never contains the key."
+          },
+          "detail_key": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "remoteNotConfigured",
+              "remoteIncompatible",
+              "remoteBadToken",
+              "wakeNoMac",
+              "shutdownRefused",
+              "providerNoKey"
+            ]
           },
           "model": {
             "type": "string",
@@ -5374,6 +7790,7 @@
           "provider",
           "status",
           "detail",
+          "detail_key",
           "model"
         ]
       },
@@ -5452,17 +7869,32 @@
           "provider": {
             "type": "string",
             "enum": [
-              "openai",
-              "gemini",
-              "ollama"
+              "gemini"
             ]
           },
           "model": {
             "type": "string"
+          },
+          "concurrency": {
+            "type": "number",
+            "description": "How many files this table transcribes in parallel on the cloud engine. Bounded by the table's own BYOK key, not a shared budget."
           }
         },
         "required": [
           "provider",
+          "model",
+          "concurrency"
+        ]
+      },
+      "BatchTranscriptionDto": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "Gemini only — the only provider with a Batch API this project wires up."
+          }
+        },
+        "required": [
           "model"
         ]
       },
@@ -5474,15 +7906,23 @@
             "nullable": true,
             "enum": [
               "remote",
-              "cloud"
+              "cloud",
+              "batch"
             ],
-            "description": "Own machine, or a cloud model billed to the table's key. Never both: no silent fallback from free to paid."
+            "description": "Own machine, a synchronous cloud model, or one Gemini Batch API job for the whole session. The batch route may repair a bounded minority of missing responses with Gemini direct and, only when already online, the configured remote PC."
+          },
+          "batch_paid_confirmed": {
+            "type": "boolean",
+            "description": "The guild confirmed paid Gemini Batch access. Existing Batch configurations remain enabled."
           },
           "remote": {
             "$ref": "#/components/schemas/RemoteTranscriptionDto"
           },
           "cloud": {
             "$ref": "#/components/schemas/CloudTranscriptionDto"
+          },
+          "batch": {
+            "$ref": "#/components/schemas/BatchTranscriptionDto"
           },
           "usable": {
             "type": "boolean",
@@ -5501,8 +7941,10 @@
         },
         "required": [
           "engine",
+          "batch_paid_confirmed",
           "remote",
           "cloud",
+          "batch",
           "usable",
           "reason",
           "cloud_usd_per_minute"
@@ -5531,8 +7973,13 @@
             "nullable": true,
             "enum": [
               "remote",
-              "cloud"
+              "cloud",
+              "batch"
             ]
+          },
+          "batch_paid_confirmed": {
+            "type": "boolean",
+            "description": "Guild admin confirms that the Gemini project has paid Batch access."
           },
           "remote_url": {
             "type": "object",
@@ -5552,13 +7999,18 @@
           "cloud_provider": {
             "type": "string",
             "enum": [
-              "openai",
-              "gemini",
-              "ollama"
+              "gemini"
             ]
           },
           "cloud_model": {
             "type": "string"
+          },
+          "cloud_concurrency": {
+            "type": "number"
+          },
+          "batch_model": {
+            "type": "string",
+            "description": "Gemini model for the batch engine. No provider field — batch is always Gemini."
           }
         }
       },
@@ -5574,14 +8026,31 @@
           "value"
         ]
       },
+      "RemoteWhisperModelDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "size_on_disk_mb": {
+            "type": "object",
+            "nullable": true,
+            "description": "What it occupies on that disk. Null for a model whose weights are not a local directory — Canary downloads into the Hugging Face cache on first use."
+          }
+        },
+        "required": [
+          "id",
+          "size_on_disk_mb"
+        ]
+      },
       "RemoteWhisperModelsDto": {
         "type": "object",
         "properties": {
           "models": {
-            "description": "Model ids installed on that PC.",
+            "description": "Models installed on that PC.",
             "type": "array",
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/RemoteWhisperModelDto"
             }
           },
           "current": {
@@ -5593,7 +8062,7 @@
             "type": "string",
             "nullable": true,
             "enum": [
-              "NOT_REMOTE",
+              "NOT_CONFIGURED",
               "UNREACHABLE",
               "UNAUTHORIZED"
             ],
@@ -5615,17 +8084,32 @@
               "OK",
               "UNREACHABLE",
               "UNAUTHORIZED",
-              "NOT_CONFIGURED"
+              "NOT_CONFIGURED",
+              "INCOMPATIBLE"
             ]
           },
           "detail": {
             "type": "object",
             "nullable": true
+          },
+          "detail_key": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "remoteNotConfigured",
+              "remoteIncompatible",
+              "remoteBadToken",
+              "wakeNoMac",
+              "shutdownRefused",
+              "providerNoKey"
+            ],
+            "description": "Which of the server's explanations this is, for the UI to translate. See SecretVerifyResultDto."
           }
         },
         "required": [
           "status",
-          "detail"
+          "detail",
+          "detail_key"
         ]
       },
       "RemotePcHealthDto": {
@@ -5663,6 +8147,41 @@
           "uptime_seconds": {
             "type": "object",
             "nullable": true
+          },
+          "gpu_name": {
+            "type": "object",
+            "nullable": true,
+            "description": "The card, verbatim from nvidia-smi."
+          },
+          "vram_total_mb": {
+            "type": "object",
+            "nullable": true
+          },
+          "vram_free_mb": {
+            "type": "object",
+            "nullable": true,
+            "description": "Free right now — a desktop session takes some."
+          },
+          "ram_total_mb": {
+            "type": "object",
+            "nullable": true
+          },
+          "ram_free_mb": {
+            "type": "object",
+            "nullable": true
+          },
+          "disk_free_mb": {
+            "type": "object",
+            "nullable": true
+          },
+          "os": {
+            "type": "object",
+            "nullable": true,
+            "description": "linux, win32, darwin…"
+          },
+          "arch": {
+            "type": "object",
+            "nullable": true
           }
         },
         "required": [
@@ -5673,7 +8192,47 @@
           "cpu_cores",
           "total_memory",
           "free_memory",
-          "uptime_seconds"
+          "uptime_seconds",
+          "gpu_name",
+          "vram_total_mb",
+          "vram_free_mb",
+          "ram_total_mb",
+          "ram_free_mb",
+          "disk_free_mb",
+          "os",
+          "arch"
+        ]
+      },
+      "RemotePcCapabilitiesDto": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "boolean"
+          },
+          "asr": {
+            "type": "boolean",
+            "description": "Speech-to-text usable: at least one model installed."
+          },
+          "ollama": {
+            "type": "boolean",
+            "description": "Ollama answered on that machine, through this same address."
+          },
+          "ollama_detail": {
+            "type": "object",
+            "nullable": true,
+            "description": "Why Ollama did not answer, when it did not."
+          },
+          "image": {
+            "type": "boolean",
+            "description": "An image runtime answered on that machine, through this same address. False on every companion app older than the image door, which is the right reading: it cannot draw."
+          }
+        },
+        "required": [
+          "app",
+          "asr",
+          "ollama",
+          "ollama_detail",
+          "image"
         ]
       },
       "RemotePcStatusDto": {
@@ -5685,13 +8244,27 @@
               "OK",
               "UNREACHABLE",
               "UNAUTHORIZED",
-              "NOT_CONFIGURED"
+              "NOT_CONFIGURED",
+              "INCOMPATIBLE"
             ],
-            "description": "UNREACHABLE is the normal state of a home computer, not a fault."
+            "description": "UNREACHABLE is the normal state of a home computer, not a fault. INCOMPATIBLE is a machine answering an older contract than this one: it is not used in a degraded mode, because a silent half-working machine is what this whole contract exists to stop."
           },
           "detail": {
             "type": "object",
             "nullable": true
+          },
+          "detail_key": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "remoteNotConfigured",
+              "remoteIncompatible",
+              "remoteBadToken",
+              "wakeNoMac",
+              "shutdownRefused",
+              "providerNoKey"
+            ],
+            "description": "Which of the server's explanations this is, for the UI to translate. See SecretVerifyResultDto."
           },
           "checked_at": {
             "type": "number",
@@ -5705,13 +8278,18 @@
                 "$ref": "#/components/schemas/RemotePcHealthDto"
               }
             ]
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/RemotePcCapabilitiesDto"
           }
         },
         "required": [
           "status",
           "detail",
+          "detail_key",
           "checked_at",
-          "health"
+          "health",
+          "capabilities"
         ]
       },
       "WakeAcceptedDto": {
@@ -5729,6 +8307,19 @@
             "type": "object",
             "nullable": true
           },
+          "detail_key": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "remoteNotConfigured",
+              "remoteIncompatible",
+              "remoteBadToken",
+              "wakeNoMac",
+              "shutdownRefused",
+              "providerNoKey"
+            ],
+            "description": "Which of the server's explanations this is, for the UI to translate. See SecretVerifyResultDto."
+          },
           "boot_timeout_ms": {
             "type": "number",
             "description": "How long the machine is allowed to take, in milliseconds."
@@ -5737,6 +8328,7 @@
         "required": [
           "status",
           "detail",
+          "detail_key",
           "boot_timeout_ms"
         ]
       },
@@ -5759,6 +8351,19 @@
             "type": "object",
             "nullable": true
           },
+          "detail_key": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "remoteNotConfigured",
+              "remoteIncompatible",
+              "remoteBadToken",
+              "wakeNoMac",
+              "shutdownRefused",
+              "providerNoKey"
+            ],
+            "description": "Which of the server's explanations this is, for the UI to translate. See SecretVerifyResultDto."
+          },
           "delay_seconds": {
             "type": "object",
             "nullable": true,
@@ -5768,7 +8373,695 @@
         "required": [
           "status",
           "detail",
+          "detail_key",
           "delay_seconds"
+        ]
+      },
+      "StorageProviderFieldDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "text",
+              "select"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "hint": {
+            "type": "object",
+            "nullable": true
+          },
+          "placeholder": {
+            "type": "object",
+            "nullable": true
+          },
+          "options": {
+            "type": "object",
+            "nullable": true,
+            "description": "Present for a select: the only accepted values."
+          },
+          "optional": {
+            "type": "boolean",
+            "description": "An empty value falls back to the default rather than failing."
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "label",
+          "hint",
+          "placeholder",
+          "options",
+          "optional"
+        ]
+      },
+      "StorageProviderDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string",
+            "description": "When it is worth choosing, in one line."
+          },
+          "free_tier_gb": {
+            "type": "object",
+            "nullable": true,
+            "description": "GB included free, used to prefill the janitor quota. Null when there is no free plan."
+          },
+          "card_at_signup": {
+            "type": "boolean",
+            "description": "Whether a payment method is asked at signup. For most tables this decides."
+          },
+          "console_url": {
+            "type": "string",
+            "description": "Where the table creates its bucket and its keys."
+          },
+          "fields": {
+            "description": "The non-secret values needed to reach it.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StorageProviderFieldDto"
+            }
+          },
+          "credential_hint": {
+            "type": "object",
+            "description": "What this provider calls the key pair, and where it keeps it. S3 names help nobody."
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "description",
+          "free_tier_gb",
+          "card_at_signup",
+          "console_url",
+          "fields",
+          "credential_hint"
+        ]
+      },
+      "JanitorSettingsDto": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether automatic deletion runs on this table's bucket at all."
+          },
+          "quota_gb": {
+            "type": "object",
+            "nullable": true,
+            "description": "GB the table says its plan includes. Declared, never measured."
+          },
+          "raw_audio_retention_days": {
+            "type": "object",
+            "nullable": true,
+            "description": "Days the raw per-speaker audio survives. Null means the instance default."
+          },
+          "decided_by": {
+            "type": "object",
+            "nullable": true,
+            "description": "Who last decided this, and when. It is an assumption of responsibility."
+          },
+          "decided_at": {
+            "type": "object",
+            "nullable": true
+          }
+        },
+        "required": [
+          "enabled",
+          "quota_gb",
+          "raw_audio_retention_days",
+          "decided_by",
+          "decided_at"
+        ]
+      },
+      "ArchiveBacklogDto": {
+        "type": "object",
+        "properties": {
+          "waiting": {
+            "type": "number",
+            "description": "Objects recorded and not yet on the bucket."
+          },
+          "blocked": {
+            "type": "number",
+            "description": "Of those, the ones no retry will pick up until somebody acts."
+          },
+          "reason": {
+            "type": "object",
+            "nullable": true,
+            "description": "Commonest failure kind, e.g. daily_cap. Null while simply queued."
+          },
+          "resumes_at": {
+            "type": "number",
+            "nullable": true,
+            "description": "When the nearest retry is due."
+          }
+        },
+        "required": [
+          "waiting",
+          "blocked",
+          "reason",
+          "resumes_at"
+        ]
+      },
+      "StorageSettingsDto": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "object",
+            "nullable": true,
+            "description": "Registry id of the chosen provider. Null when nothing is configured."
+          },
+          "endpoint_fields": {
+            "type": "object",
+            "nullable": true,
+            "description": "The values that provider's fields asked for. Never a secret."
+          },
+          "bucket": {
+            "type": "object",
+            "nullable": true
+          },
+          "access_key_id": {
+            "type": "object",
+            "nullable": true,
+            "description": "An identifier, not a secret."
+          },
+          "endpoint": {
+            "type": "object",
+            "nullable": true,
+            "description": "The endpoint these values resolve to, rebuilt and rechecked on read."
+          },
+          "secret_configured": {
+            "type": "boolean",
+            "description": "Whether the secret access key is in the vault. Its value never leaves."
+          },
+          "managed_change_required": {
+            "type": "boolean",
+            "description": "An established archive can only be changed through managed migration."
+          },
+          "active_profile_id": {
+            "type": "object",
+            "nullable": true,
+            "description": "Revision of the active archive profile, not its credential."
+          },
+          "secret_hint": {
+            "type": "object",
+            "nullable": true,
+            "description": "Last 4 characters of the secret key. Never the key."
+          },
+          "verify_status": {
+            "type": "object",
+            "nullable": true,
+            "description": "Outcome of the last connection test."
+          },
+          "verify_error": {
+            "type": "object",
+            "nullable": true
+          },
+          "last_verified_at": {
+            "type": "object",
+            "nullable": true
+          },
+          "janitor": {
+            "$ref": "#/components/schemas/JanitorSettingsDto"
+          },
+          "usable": {
+            "type": "boolean",
+            "description": "True when everything needed to store something is present."
+          },
+          "backlog": {
+            "description": "Recordings waiting to reach the bucket, and what they are waiting on.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ArchiveBacklogDto"
+              }
+            ]
+          }
+        },
+        "required": [
+          "provider",
+          "endpoint_fields",
+          "bucket",
+          "access_key_id",
+          "endpoint",
+          "secret_configured",
+          "managed_change_required",
+          "active_profile_id",
+          "secret_hint",
+          "verify_status",
+          "verify_error",
+          "last_verified_at",
+          "janitor",
+          "usable",
+          "backlog"
+        ]
+      },
+      "JanitorPatchDto": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether automatic deletion runs on this table's bucket at all."
+          },
+          "quota_gb": {
+            "type": "object",
+            "nullable": true,
+            "description": "GB the table says its plan includes. Declared, never measured."
+          },
+          "raw_audio_retention_days": {
+            "type": "object",
+            "nullable": true,
+            "description": "Days the raw per-speaker audio survives. Null means the instance default."
+          },
+          "decided_by": {
+            "type": "object",
+            "nullable": true,
+            "description": "Who last decided this, and when. It is an assumption of responsibility."
+          },
+          "decided_at": {
+            "type": "object",
+            "nullable": true
+          },
+          "decided": {
+            "type": "boolean",
+            "description": "True only from the cleanup step. It is what stamps decided_by/decided_at, so a draft saved on an earlier step does not decide on somebody's behalf."
+          }
+        },
+        "required": [
+          "enabled",
+          "quota_gb",
+          "raw_audio_retention_days",
+          "decided_by",
+          "decided_at"
+        ]
+      },
+      "PutStorageSettingsDto": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "description": "Registry id of the provider."
+          },
+          "endpoint_fields": {
+            "type": "object",
+            "description": "The values its fields ask for."
+          },
+          "bucket": {
+            "type": "string",
+            "description": "Empty while the wizard is still on an earlier step: a half-filled configuration is stored, and simply does not make the table able to record."
+          },
+          "access_key_id": {
+            "type": "string",
+            "description": "The access key id. Not a secret: the other half is. Empty until the step that asks for it."
+          },
+          "janitor": {
+            "description": "The deletion policy. Required: choosing it is part of connecting a bucket.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/JanitorPatchDto"
+              }
+            ]
+          }
+        },
+        "required": [
+          "provider",
+          "endpoint_fields",
+          "janitor"
+        ]
+      },
+      "StartStorageMigrationDto": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "description": "Registry id of the provider."
+          },
+          "endpoint_fields": {
+            "type": "object",
+            "description": "The values its fields ask for."
+          },
+          "bucket": {
+            "type": "string",
+            "description": "Empty while the wizard is still on an earlier step: a half-filled configuration is stored, and simply does not make the table able to record."
+          },
+          "access_key_id": {
+            "type": "string",
+            "description": "The access key id. Not a secret: the other half is. Empty until the step that asks for it."
+          },
+          "janitor": {
+            "description": "The deletion policy. Required: choosing it is part of connecting a bucket.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/JanitorPatchDto"
+              }
+            ]
+          },
+          "secret_access_key": {
+            "type": "string",
+            "description": "Candidate secret access key. Write-only and never returned."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "copy",
+              "keep_readonly",
+              "detach"
+            ],
+            "description": "Copy this guild's data, retain the source for reads, or detach it without copying."
+          }
+        },
+        "required": [
+          "provider",
+          "endpoint_fields",
+          "janitor",
+          "secret_access_key",
+          "mode"
+        ]
+      },
+      "PutStorageSecretDto": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "The secret access key. Write-only: no endpoint ever returns it."
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      "StorageTestResultDto": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "OK",
+              "AUTH_FAILED",
+              "UNREACHABLE",
+              "UNDECRYPTABLE",
+              "BUCKET_INVALID"
+            ]
+          },
+          "detail": {
+            "type": "object",
+            "nullable": true,
+            "description": "Provider message, trimmed. Never contains the key."
+          },
+          "detail_key": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "remoteNotConfigured",
+              "remoteIncompatible",
+              "remoteBadToken",
+              "wakeNoMac",
+              "shutdownRefused",
+              "providerNoKey"
+            ],
+            "description": "Which of the server's explanations this is, for the UI to translate. See SecretVerifyResultDto."
+          }
+        },
+        "required": [
+          "status",
+          "detail",
+          "detail_key"
+        ]
+      },
+      "StorageInventorySummaryDto": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "missing",
+              "queued",
+              "running",
+              "completed",
+              "failed"
+            ]
+          },
+          "indexed_at": {
+            "type": "number",
+            "nullable": true
+          },
+          "objects": {
+            "type": "number"
+          },
+          "bytes": {
+            "type": "number"
+          },
+          "owned_objects": {
+            "type": "number"
+          },
+          "owned_bytes": {
+            "type": "number"
+          },
+          "exclusive_objects": {
+            "type": "number"
+          },
+          "exclusive_bytes": {
+            "type": "number"
+          },
+          "probable_duplicates": {
+            "type": "number"
+          },
+          "confirmed_duplicates": {
+            "type": "number"
+          },
+          "conflicts": {
+            "type": "number"
+          },
+          "unassigned_objects": {
+            "type": "number"
+          },
+          "categories": {
+            "type": "object"
+          },
+          "error": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "state",
+          "indexed_at",
+          "objects",
+          "bytes",
+          "owned_objects",
+          "owned_bytes",
+          "exclusive_objects",
+          "exclusive_bytes",
+          "probable_duplicates",
+          "confirmed_duplicates",
+          "conflicts",
+          "unassigned_objects",
+          "categories",
+          "error"
+        ]
+      },
+      "StorageProfileDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string",
+            "description": "Registry id of the provider."
+          },
+          "provider_label": {
+            "type": "string",
+            "nullable": true,
+            "description": "Human name from the registry, when the id still resolves."
+          },
+          "bucket": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string",
+            "nullable": true,
+            "description": "The endpoint the stored values resolve to."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "fallback",
+              "detached"
+            ],
+            "description": "`active` is written to; `fallback` is only read from; `detached` is neither."
+          },
+          "verify_status": {
+            "type": "string",
+            "nullable": true
+          },
+          "created_at": {
+            "type": "number"
+          },
+          "updated_at": {
+            "type": "number",
+            "description": "When it last changed role — for a fallback, when it was replaced."
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/StorageInventorySummaryDto"
+          }
+        },
+        "required": [
+          "id",
+          "provider",
+          "provider_label",
+          "bucket",
+          "endpoint",
+          "status",
+          "verify_status",
+          "created_at",
+          "updated_at",
+          "inventory"
+        ]
+      },
+      "StorageInventoryJobDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "profile_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "completed",
+              "failed"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "bootstrap",
+              "profile_change",
+              "manual",
+              "read_miss",
+              "janitor"
+            ]
+          },
+          "objects": {
+            "type": "number"
+          },
+          "bytes": {
+            "type": "number"
+          },
+          "error": {
+            "type": "string",
+            "nullable": true
+          },
+          "created_at": {
+            "type": "number"
+          },
+          "completed_at": {
+            "type": "number",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "profile_id",
+          "state",
+          "reason",
+          "objects",
+          "bytes",
+          "error",
+          "created_at",
+          "completed_at"
+        ]
+      },
+      "PutStorageProfileStatusDto": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "fallback",
+              "detached"
+            ],
+            "description": "Only these two: the active profile is changed by migrating, not by relabelling it."
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "StorageProfileExclusiveDto": {
+        "type": "object",
+        "properties": {
+          "objects": {
+            "type": "number",
+            "description": "Objects present here and on no store still being read."
+          },
+          "bytes": {
+            "type": "number",
+            "description": "Their total size in bytes."
+          },
+          "samples": {
+            "description": "A handful of examples, for a human to recognise what they are.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "error": {
+            "type": "object",
+            "nullable": true,
+            "description": "Set when the count could not be taken; the numbers are then meaningless."
+          }
+        },
+        "required": [
+          "objects",
+          "bytes",
+          "samples",
+          "error"
+        ]
+      },
+      "StorageUsageDto": {
+        "type": "object",
+        "properties": {
+          "bytes": {
+            "type": "number",
+            "description": "Bytes this table is currently keeping in its bucket."
+          },
+          "objects": {
+            "type": "number",
+            "description": "Objects counted."
+          },
+          "percent_used": {
+            "type": "object",
+            "nullable": true,
+            "description": "Percentage of the declared quota, or null when the table declared none."
+          },
+          "error": {
+            "type": "object",
+            "nullable": true,
+            "description": "Why the count could not be made, when it could not."
+          }
+        },
+        "required": [
+          "bytes",
+          "objects",
+          "percent_used",
+          "error"
         ]
       },
       "WakeFieldDto": {
@@ -5994,6 +9287,11 @@
           "id": {
             "type": "string"
           },
+          "label_key": {
+            "type": "object",
+            "nullable": true,
+            "description": "Editorial note, keyed. The UI writes it."
+          },
           "label": {
             "type": "object",
             "nullable": true,
@@ -6031,10 +9329,20 @@
           "runs_on_your_hardware": {
             "type": "boolean",
             "description": "Runs on the table's own hardware: no money, but time and electricity."
+          },
+          "size_on_disk_mb": {
+            "type": "object",
+            "nullable": true,
+            "description": "What the weights occupy on the table's own machine. Only set for a list read live off that machine; null means unknown, never 0."
+          },
+          "included_in_subscription": {
+            "type": "boolean",
+            "description": "Usage is included in a flat provider plan rather than billed per token."
           }
         },
         "required": [
           "id",
+          "label_key",
           "label",
           "recommended",
           "input_per_million",
@@ -6042,7 +9350,9 @@
           "per_minute_usd",
           "per_image_usd",
           "context_tokens",
-          "runs_on_your_hardware"
+          "runs_on_your_hardware",
+          "size_on_disk_mb",
+          "included_in_subscription"
         ]
       },
       "ProviderModelsDto": {
@@ -6051,7 +9361,6 @@
           "provider": {
             "type": "string",
             "enum": [
-              "openai",
               "gemini",
               "ollama"
             ]
@@ -6086,6 +9395,15 @@
             "type": "object",
             "nullable": true,
             "description": "When the catalogue was last rebuilt. Null while it is still the curated list."
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "live",
+              "cached",
+              "catalog",
+              "unreachable"
+            ]
           }
         },
         "required": [
@@ -6094,7 +9412,8 @@
           "fast",
           "transcription",
           "image",
-          "refreshed_at"
+          "refreshed_at",
+          "source"
         ]
       },
       "PhaseOverrideDto": {
@@ -6107,13 +9426,35 @@
           "provider": {
             "type": "string",
             "enum": [
-              "openai",
               "gemini",
               "ollama"
             ]
           },
           "model": {
             "type": "string"
+          },
+          "reasoning_effort": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "max"
+            ],
+            "nullable": true,
+            "description": "Thinking level, for providers that take one. Null: the pipeline decides."
+          },
+          "temperature": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 2
+          },
+          "context_tokens": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 512,
+            "maximum": 262144
           }
         },
         "required": [
@@ -6156,6 +9497,47 @@
           "agentic_summary": {
             "type": "boolean",
             "description": "Whether this campaign uses the semi-agentic summary pipeline instead of the linear one."
+          },
+          "tool_calling": {
+            "type": "string",
+            "enum": [
+              "json",
+              "code"
+            ],
+            "description": "How the agentic flow calls its tools: turn-by-turn JSON, or one generated script."
+          },
+          "explicit_cache": {
+            "type": "boolean",
+            "description": "Whether the agentic flow uploads the session transcript once as a Gemini explicit cache instead of resending it each turn."
+          },
+          "explicit_cache_supported": {
+            "type": "boolean",
+            "description": "Whether this campaign can actually use the explicit cache: only Gemini models before 4 offer it, only on the chats transport, and only the agentic flow resends anything worth caching."
+          },
+          "rag_sweep": {
+            "type": "boolean",
+            "description": "Whether the system writes this campaign's waiting RAG cards on its own. It never asks a model to write prose, so what it spends is one embedding per waiting entity, on this table's provider account."
+          },
+          "gemini_transport": {
+            "type": "string",
+            "enum": [
+              "chats",
+              "interactions"
+            ],
+            "description": "Which of Gemini's two APIs this campaign speaks."
+          },
+          "service_tier": {
+            "type": "string",
+            "enum": [
+              "flex",
+              "standard",
+              "priority"
+            ],
+            "description": "Paid capacity tier, on the interactions transport. Flex is half the standard rate for best-effort latency; priority is 1.8x for the lowest."
+          },
+          "gemini_transport_supported": {
+            "type": "boolean",
+            "description": "Whether any phase of this campaign runs on Gemini at all. False makes both of the settings above inert, and the page says so rather than offering a dead switch."
           }
         },
         "required": [
@@ -6165,7 +9547,14 @@
           "can_manage",
           "ready",
           "overrides",
-          "agentic_summary"
+          "agentic_summary",
+          "tool_calling",
+          "explicit_cache",
+          "explicit_cache_supported",
+          "rag_sweep",
+          "gemini_transport",
+          "service_tier",
+          "gemini_transport_supported"
         ]
       },
       "EmbeddingModelOptionDto": {
@@ -6177,7 +9566,6 @@
           "provider": {
             "type": "string",
             "enum": [
-              "openai",
               "gemini",
               "ollama"
             ]
@@ -6189,30 +9577,113 @@
           "usd_per_million_tokens": {
             "type": "number",
             "description": "USD per million tokens. Zero on the table's own hardware."
+          },
+          "recommended": {
+            "type": "boolean",
+            "description": "Whether this is the server default for a new campaign."
           }
         },
         "required": [
           "model",
           "provider",
           "dimension",
-          "usd_per_million_tokens"
+          "usd_per_million_tokens",
+          "recommended"
+        ]
+      },
+      "ReindexJobDto": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "awaiting_review",
+              "succeeded",
+              "discarded",
+              "cancelled",
+              "failed",
+              "expired"
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "done": {
+            "type": "number",
+            "description": "Fragments rewritten so far."
+          },
+          "total": {
+            "type": "number",
+            "description": "Fragments this pass set out to rewrite."
+          },
+          "failed": {
+            "type": "number",
+            "description": "Fragments left on the old model: invisible to search, not lost."
+          },
+          "error_message": {
+            "type": "object",
+            "nullable": true
+          },
+          "attempts": {
+            "type": "number",
+            "description": "How many times the provider could not be reached."
+          },
+          "next_attempt_at": {
+            "type": "number",
+            "nullable": true,
+            "description": "When it is due again, while it waits."
+          },
+          "created_at": {
+            "type": "number"
+          },
+          "finished_at": {
+            "type": "number",
+            "nullable": true
+          }
+        },
+        "required": [
+          "job_id",
+          "status",
+          "model",
+          "done",
+          "total",
+          "failed",
+          "error_message",
+          "attempts",
+          "next_attempt_at",
+          "created_at",
+          "finished_at"
         ]
       },
       "CampaignEmbeddingDto": {
         "type": "object",
         "properties": {
           "model": {
-            "type": "object",
+            "type": "string",
             "nullable": true,
             "description": "Model this campaign indexed with. Null before the first ingestion."
           },
+          "confirmed": {
+            "type": "boolean",
+            "description": "Whether a person explicitly confirmed this campaign choice."
+          },
           "dimension": {
-            "type": "object",
+            "type": "number",
             "nullable": true
           },
           "fragments": {
             "type": "number",
             "description": "How many fragments are indexed right now."
+          },
+          "recommended_model": {
+            "type": "string",
+            "nullable": true,
+            "description": "Server default proposed to an unpinned campaign."
           },
           "options": {
             "description": "What this table could switch to, given its keys and hardware.",
@@ -6220,12 +9691,23 @@
             "items": {
               "$ref": "#/components/schemas/EmbeddingModelOptionDto"
             }
+          },
+          "reindex_job": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ReindexJobDto"
+              }
+            ]
           }
         },
         "required": [
           "model",
+          "confirmed",
           "dimension",
           "fragments",
+          "recommended_model",
           "options"
         ]
       },
@@ -6266,32 +9748,45 @@
           "model"
         ]
       },
-      "ReindexResultDto": {
-        "type": "object",
-        "properties": {
-          "reindexed": {
-            "type": "number"
-          },
-          "failed": {
-            "type": "number",
-            "description": "Fragments left on the old model: invisible to search, not lost."
-          },
-          "model": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "reindexed",
-          "failed",
-          "model"
-        ]
-      },
       "UpdateCampaignFlowDto": {
         "type": "object",
         "properties": {
           "agentic_summary": {
             "type": "boolean",
             "description": "True for the semi-agentic pipeline, false for the linear one."
+          },
+          "tool_calling": {
+            "type": "string",
+            "enum": [
+              "json",
+              "code"
+            ],
+            "description": "Tool interface for the agentic flow. Omitted leaves the current choice alone."
+          },
+          "explicit_cache": {
+            "type": "boolean",
+            "description": "Gemini explicit caching for the agentic flow. Omitted leaves the current choice alone."
+          },
+          "rag_sweep": {
+            "type": "boolean",
+            "description": "Whether the system keeps the Bard's memory in step on its own. Omitted leaves the current choice alone."
+          },
+          "gemini_transport": {
+            "type": "string",
+            "enum": [
+              "chats",
+              "interactions"
+            ],
+            "description": "Which Gemini API this table speaks. Omitted leaves the current choice alone."
+          },
+          "service_tier": {
+            "type": "string",
+            "enum": [
+              "flex",
+              "standard",
+              "priority"
+            ],
+            "description": "Paid capacity tier. Only meaningful on the interactions transport. Omitted leaves the current choice alone."
           }
         },
         "required": [
@@ -6307,7 +9802,6 @@
           "provider": {
             "type": "string",
             "enum": [
-              "openai",
               "gemini",
               "ollama"
             ]
@@ -6375,7 +9869,8 @@
             "nullable": true,
             "enum": [
               "remote",
-              "cloud"
+              "cloud",
+              "batch"
             ],
             "description": "Decided by the guild."
           },
@@ -6393,16 +9888,19 @@
             "type": "string",
             "nullable": true,
             "enum": [
-              "openai",
-              "gemini",
-              "ollama"
+              "gemini"
             ],
-            "description": "Only on the cloud engine."
+            "description": "Only on the cloud/batch engines."
           },
           "cloud_model": {
             "type": "object",
             "nullable": true,
             "description": "Cloud model chosen by this campaign. Null means it follows the guild."
+          },
+          "batch_model": {
+            "type": "object",
+            "nullable": true,
+            "description": "Batch model chosen by this campaign. Null means it follows the guild."
           },
           "remote_model": {
             "type": "object",
@@ -6421,6 +9919,7 @@
           "effective_model",
           "effective_provider",
           "cloud_model",
+          "batch_model",
           "remote_model",
           "usd_per_minute"
         ]
@@ -6429,6 +9928,11 @@
         "type": "object",
         "properties": {
           "cloud_model": {
+            "type": "object",
+            "nullable": true,
+            "description": "Null clears the override and follows the guild."
+          },
+          "batch_model": {
             "type": "object",
             "nullable": true,
             "description": "Null clears the override and follows the guild."
@@ -6573,9 +10077,21 @@
       "CharacterListDto": {
         "type": "object",
         "properties": {
+          "short_id": {
+            "type": "string",
+            "description": "5-char campaign-scoped identifier used in URLs."
+          },
+          "id": {
+            "type": "number",
+            "description": "The row this character is; what its pictures are filed under."
+          },
           "user_id": {
             "type": "string",
-            "description": "Discord user id; the identifier used in URLs."
+            "description": "Discord user id of the player who plays, or played, this character."
+          },
+          "status": {
+            "type": "string",
+            "description": "ACTIVE | RETIRED | DEAD. Only ACTIVE characters are listed unless `status=all` is asked for."
           },
           "character_name": {
             "type": "object",
@@ -6626,7 +10142,10 @@
           }
         },
         "required": [
+          "short_id",
+          "id",
           "user_id",
+          "status",
           "character_name",
           "race",
           "class",
@@ -6733,8 +10252,26 @@
       "CharacterDetailDto": {
         "type": "object",
         "properties": {
+          "short_id": {
+            "type": "object",
+            "description": "The public id: what the URL carries and what `#xxxxx` names."
+          },
+          "id": {
+            "type": "number",
+            "description": "The row this character is; what its pictures are filed under."
+          },
           "userId": {
-            "type": "string"
+            "type": "string",
+            "description": "The player who plays, or played, this character."
+          },
+          "status": {
+            "type": "string",
+            "description": "ACTIVE | INACTIVE | RETIRED | DEAD."
+          },
+          "retired_at": {
+            "type": "object",
+            "nullable": true,
+            "description": "When they stopped being played."
           },
           "character_name": {
             "type": "object",
@@ -6751,6 +10288,10 @@
           "description": {
             "type": "object",
             "nullable": true
+          },
+          "description_is_manual": {
+            "type": "boolean",
+            "description": "Whether a person owns the biography text."
           },
           "foundation_description": {
             "type": "object",
@@ -6782,10 +10323,37 @@
           }
         },
         "required": [
+          "short_id",
+          "id",
           "userId",
+          "status",
+          "description_is_manual",
           "alignment",
           "factions",
           "image"
+        ]
+      },
+      "HistoryEventSourceDto": {
+        "type": "object",
+        "properties": {
+          "entityType": {
+            "type": "string",
+            "enum": [
+              "npcs",
+              "characters"
+            ]
+          },
+          "shortId": {
+            "type": "object",
+            "nullable": true
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entityType",
+          "name"
         ]
       },
       "HistoryEventDto": {
@@ -6801,6 +10369,10 @@
             "type": "string"
           },
           "session_id": {
+            "type": "object",
+            "nullable": true
+          },
+          "session_number": {
             "type": "object",
             "nullable": true
           },
@@ -6824,6 +10396,21 @@
             "nullable": true,
             "minimum": -10,
             "maximum": 10
+          },
+          "reputation_change_value": {
+            "type": "object",
+            "nullable": true,
+            "minimum": -50,
+            "maximum": 50
+          },
+          "source": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/HistoryEventSourceDto"
+              }
+            ]
           }
         },
         "required": [
@@ -6882,6 +10469,10 @@
             "type": "object",
             "nullable": true
           },
+          "description_is_manual": {
+            "type": "boolean",
+            "description": "True when a person wrote this description by hand, so no regeneration replaces it."
+          },
           "aliases": {
             "type": "object",
             "nullable": true
@@ -6926,6 +10517,7 @@
           "role",
           "status",
           "description",
+          "description_is_manual",
           "aliases",
           "alignment_moral",
           "alignment_ethical",
@@ -7037,6 +10629,10 @@
             "type": "object",
             "nullable": true
           },
+          "description_is_manual": {
+            "type": "boolean",
+            "description": "True when a person wrote this description by hand, so no regeneration replaces it."
+          },
           "last_updated": {
             "type": "object",
             "nullable": true
@@ -7056,6 +10652,7 @@
           "macro_location",
           "micro_location",
           "description",
+          "description_is_manual",
           "last_updated",
           "image"
         ]
@@ -7145,6 +10742,10 @@
             "type": "object",
             "nullable": true
           },
+          "description_is_manual": {
+            "type": "boolean",
+            "description": "True when a person wrote this description by hand, so no regeneration replaces it."
+          },
           "type": {
             "type": "string",
             "description": "PARTY | GUILD | KINGDOM | CULT | ORGANIZATION | GENERIC"
@@ -7187,6 +10788,7 @@
           "short_id",
           "name",
           "description",
+          "description_is_manual",
           "type",
           "status",
           "is_party",
@@ -7323,16 +10925,21 @@
           "userId": {
             "type": "object",
             "nullable": true,
-            "description": "Discord user id, for members of entityType \"pc\"."
+            "description": "Discord user id of the player, for members of entityType \"pc\". Not the link: `shortId` is."
           },
           "notes": {
             "type": "object",
             "nullable": true
+          },
+          "isManual": {
+            "type": "boolean",
+            "description": "Set by a person: a session neither changes its role nor ends it."
           }
         },
         "required": [
           "entityType",
-          "role"
+          "role",
+          "isManual"
         ]
       },
       "PaginatedFactionMemberDto": {
@@ -7392,6 +10999,10 @@
             "type": "object",
             "nullable": true
           },
+          "description_is_manual": {
+            "type": "boolean",
+            "description": "True when a person wrote this description by hand, so no regeneration replaces it."
+          },
           "status": {
             "allOf": [
               {
@@ -7420,6 +11031,7 @@
           "short_id",
           "title",
           "description",
+          "description_is_manual",
           "status",
           "type",
           "session_id",
@@ -7758,6 +11370,10 @@
             "type": "object",
             "nullable": true
           },
+          "description_is_manual": {
+            "type": "boolean",
+            "description": "True when a person wrote this description by hand, so no regeneration replaces it."
+          },
           "quantity": {
             "type": "number"
           },
@@ -7793,6 +11409,11 @@
             "type": "object",
             "nullable": true
           },
+          "session_id": {
+            "type": "object",
+            "nullable": true,
+            "description": "Session the item was picked up in."
+          },
           "image": {
             "nullable": true,
             "description": "Image of the linked artifact, when present.",
@@ -7808,6 +11429,7 @@
           "short_id",
           "item_name",
           "description",
+          "description_is_manual",
           "quantity",
           "category",
           "notes",
@@ -7816,6 +11438,7 @@
           "artifact_short_id",
           "artifact_status",
           "is_cursed",
+          "session_id",
           "image"
         ]
       },
@@ -7860,6 +11483,10 @@
             "type": "object",
             "nullable": true
           },
+          "description_is_manual": {
+            "type": "boolean",
+            "description": "True when a person wrote this description by hand, so no regeneration replaces it."
+          },
           "quantity": {
             "type": "number"
           },
@@ -7895,6 +11522,11 @@
             "type": "object",
             "nullable": true
           },
+          "session_id": {
+            "type": "object",
+            "nullable": true,
+            "description": "Session the item was picked up in."
+          },
           "image": {
             "nullable": true,
             "description": "Image of the linked artifact, when present.",
@@ -7909,17 +11541,13 @@
             "type": "object",
             "nullable": true,
             "description": "Epoch milliseconds when the item was acquired."
-          },
-          "session_id": {
-            "type": "object",
-            "nullable": true,
-            "description": "Session that most recently introduced or changed the item."
           }
         },
         "required": [
           "short_id",
           "item_name",
           "description",
+          "description_is_manual",
           "quantity",
           "category",
           "notes",
@@ -7928,9 +11556,9 @@
           "artifact_short_id",
           "artifact_status",
           "is_cursed",
+          "session_id",
           "image",
-          "acquired_at",
-          "session_id"
+          "acquired_at"
         ]
       },
       "UpdateInventoryCategoryDto": {
@@ -7962,6 +11590,10 @@
             "type": "object",
             "nullable": true
           },
+          "description_is_manual": {
+            "type": "boolean",
+            "description": "True when a person wrote this description by hand, so no regeneration replaces it."
+          },
           "effects": {
             "type": "object",
             "nullable": true
@@ -7981,10 +11613,6 @@
             "type": "object",
             "nullable": true,
             "description": "PC | NPC | FACTION | LOCATION | NONE"
-          },
-          "owner_id": {
-            "type": "object",
-            "nullable": true
           },
           "owner_name": {
             "type": "object",
@@ -8020,12 +11648,12 @@
           "short_id",
           "name",
           "description",
+          "description_is_manual",
           "effects",
           "status",
           "is_cursed",
           "curse_description",
           "owner_type",
-          "owner_id",
           "owner_name",
           "location_macro",
           "location_micro",
@@ -8265,6 +11893,10 @@
             "type": "boolean",
             "description": "True when is_manual/manual_description was carried over from the loser."
           },
+          "media_moved": {
+            "type": "number",
+            "description": "Pictures moved onto the survivor's gallery from the losers."
+          },
           "bio_auto_merged": {
             "type": "boolean",
             "nullable": true,
@@ -8288,7 +11920,8 @@
           "rag_refs_rewritten",
           "relations_repointed",
           "short_id_regenerated",
-          "manual_propagated"
+          "manual_propagated",
+          "media_moved"
         ]
       },
       "MergeResultDto": {
@@ -8538,6 +12171,10 @@
             "type": "object",
             "nullable": true
           },
+          "description_is_manual": {
+            "type": "boolean",
+            "description": "True when a person wrote this description by hand, so no regeneration replaces it."
+          },
           "status": {
             "type": "string"
           },
@@ -8573,19 +12210,30 @@
           "last_seen": {
             "type": "object",
             "nullable": true
+          },
+          "image": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/EntityImageDto"
+              }
+            ]
           }
         },
         "required": [
           "short_id",
           "name",
           "description",
+          "description_is_manual",
           "status",
           "abilities",
           "weaknesses",
           "resistances",
           "variants",
           "notes",
-          "last_seen"
+          "last_seen",
+          "image"
         ]
       },
       "PaginatedBestiaryListDto": {
@@ -8638,6 +12286,10 @@
             "type": "object",
             "nullable": true
           },
+          "session_number": {
+            "type": "object",
+            "nullable": true
+          },
           "timestamp": {
             "type": "object",
             "nullable": true
@@ -8649,6 +12301,7 @@
           "event_type",
           "description",
           "session_id",
+          "session_number",
           "timestamp"
         ]
       },
@@ -8679,6 +12332,61 @@
           "offset"
         ]
       },
+      "SessionLostFragmentDto": {
+        "type": "object",
+        "properties": {
+          "filename": {
+            "type": "string"
+          },
+          "userId": {
+            "type": "string",
+            "nullable": true
+          },
+          "characterName": {
+            "type": "string",
+            "nullable": true
+          },
+          "timestamp": {
+            "type": "number",
+            "nullable": true
+          },
+          "macroLocation": {
+            "type": "string",
+            "nullable": true
+          },
+          "microLocation": {
+            "type": "string",
+            "nullable": true
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true
+          },
+          "skipped": {
+            "type": "boolean"
+          },
+          "engineText": {
+            "type": "string",
+            "nullable": true
+          },
+          "hallucinationReason": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "filename",
+          "userId",
+          "characterName",
+          "timestamp",
+          "macroLocation",
+          "microLocation",
+          "reason",
+          "skipped",
+          "engineText",
+          "hallucinationReason"
+        ]
+      },
       "SessionTranscriptEntryDto": {
         "type": "object",
         "properties": {
@@ -8703,6 +12411,29 @@
           "microLocation": {
             "type": "string",
             "nullable": true
+          },
+          "sceneTitle": {
+            "type": "string",
+            "nullable": true
+          },
+          "filename": {
+            "type": "string",
+            "nullable": true
+          },
+          "offsetStart": {
+            "type": "number",
+            "nullable": true
+          },
+          "offsetEnd": {
+            "type": "number",
+            "nullable": true
+          },
+          "hallucinationReason": {
+            "type": "string",
+            "nullable": true
+          },
+          "verified": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -8711,21 +12442,150 @@
           "characterName",
           "timestamp",
           "macroLocation",
-          "microLocation"
+          "microLocation",
+          "sceneTitle",
+          "filename",
+          "offsetStart",
+          "offsetEnd",
+          "hallucinationReason",
+          "verified"
         ]
       },
       "SessionTranscriptDto": {
         "type": "object",
         "properties": {
+          "lostFragments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionLostFragmentDto"
+            }
+          },
           "items": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/SessionTranscriptEntryDto"
             }
+          },
+          "unarchivedFragments": {
+            "type": "number",
+            "nullable": true
+          },
+          "recoverableFragments": {
+            "type": "number"
+          },
+          "blockedFragments": {
+            "type": "number"
+          },
+          "masterStartsAt": {
+            "type": "number",
+            "nullable": true
           }
         },
         "required": [
-          "items"
+          "lostFragments",
+          "items",
+          "unarchivedFragments",
+          "recoverableFragments",
+          "blockedFragments",
+          "masterStartsAt"
+        ]
+      },
+      "ManualTranscriptionDto": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "offsetStart": {
+            "type": "number",
+            "nullable": true
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "DeletedRecordingsDto": {
+        "type": "object",
+        "properties": {
+          "deleted": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "deleted"
+        ]
+      },
+      "SessionBatchStatusDto": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "description": "Gemini Batch API job state, e.g. JOB_STATE_RUNNING, JOB_STATE_SUCCEEDED."
+          },
+          "jobName": {
+            "type": "string"
+          },
+          "submittedAt": {
+            "type": "number",
+            "description": "Epoch milliseconds."
+          },
+          "model": {
+            "type": "string"
+          },
+          "fileCount": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "state",
+          "jobName",
+          "submittedAt",
+          "model",
+          "fileCount"
+        ]
+      },
+      "SessionProcessingStatusDto": {
+        "type": "object",
+        "properties": {
+          "phase": {
+            "type": "object",
+            "nullable": true,
+            "description": "SessionPhaseManager phase, e.g. TRANSCRIBING, CORRECTING, DONE."
+          },
+          "recordingCounts": {
+            "type": "object",
+            "description": "recordings.status → count, for this session."
+          },
+          "batch": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SessionBatchStatusDto"
+              }
+            ]
+          },
+          "stoppedReason": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "blocked_gave_up",
+              "failed"
+            ]
+          },
+          "automaticResume": {
+            "type": "object",
+            "nullable": true,
+            "description": "A known automatic retry after a provider rate limit."
+          }
+        },
+        "required": [
+          "phase",
+          "recordingCounts",
+          "batch",
+          "stoppedReason",
+          "automaticResume"
         ]
       },
       "SessionSummaryMetadataDto": {
@@ -8991,6 +12851,11 @@
           "userId": {
             "type": "string"
           },
+          "characterShortId": {
+            "type": "string",
+            "nullable": true,
+            "description": "The character they played that evening — not necessarily the one they play now."
+          },
           "characterName": {
             "type": "string",
             "nullable": true
@@ -9007,6 +12872,7 @@
         },
         "required": [
           "userId",
+          "characterShortId",
           "characterName",
           "image"
         ]
@@ -9024,6 +12890,166 @@
         "required": [
           "audioAvailable",
           "transcriptAvailable"
+        ]
+      },
+      "SessionFactionUpdateDto": {
+        "type": "object",
+        "properties": {
+          "short_id": {
+            "type": "string",
+            "nullable": true
+          },
+          "name": {
+            "type": "string"
+          },
+          "reputation_value": {
+            "type": "number",
+            "nullable": true
+          },
+          "reputation_reason": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "short_id",
+          "name",
+          "reputation_value",
+          "reputation_reason"
+        ]
+      },
+      "SessionCharacterGrowthDto": {
+        "type": "object",
+        "properties": {
+          "short_id": {
+            "type": "string",
+            "nullable": true
+          },
+          "name": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "short_id",
+          "name",
+          "event",
+          "type"
+        ]
+      },
+      "SessionPartyAlignmentChangeDto": {
+        "type": "object",
+        "properties": {
+          "moral_impact": {
+            "type": "number",
+            "nullable": true
+          },
+          "ethical_impact": {
+            "type": "number",
+            "nullable": true
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "moral_impact",
+          "ethical_impact",
+          "reason"
+        ]
+      },
+      "SessionArtifactDto": {
+        "type": "object",
+        "properties": {
+          "short_id": {
+            "type": "string",
+            "nullable": true
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "nullable": true
+          },
+          "description": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "short_id",
+          "name",
+          "status",
+          "description"
+        ]
+      },
+      "SessionArtifactEventDto": {
+        "type": "object",
+        "properties": {
+          "short_id": {
+            "type": "string",
+            "nullable": true
+          },
+          "name": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "short_id",
+          "name",
+          "event",
+          "type"
+        ]
+      },
+      "SessionNpcEventDto": {
+        "type": "object",
+        "properties": {
+          "short_id": {
+            "type": "string",
+            "nullable": true
+          },
+          "name": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "short_id",
+          "name",
+          "event",
+          "type"
+        ]
+      },
+      "SessionWorldEventDto": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "event",
+          "type"
         ]
       },
       "SessionDetailDto": {
@@ -9117,6 +13143,51 @@
           },
           "media": {
             "$ref": "#/components/schemas/SessionMediaDto"
+          },
+          "factionUpdates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionFactionUpdateDto"
+            }
+          },
+          "characterGrowth": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionCharacterGrowthDto"
+            }
+          },
+          "partyAlignmentChange": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SessionPartyAlignmentChangeDto"
+              }
+            ]
+          },
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionArtifactDto"
+            }
+          },
+          "artifactEvents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionArtifactEventDto"
+            }
+          },
+          "npcEvents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionNpcEventDto"
+            }
+          },
+          "worldEvents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionWorldEventDto"
+            }
           }
         },
         "required": [
@@ -9138,14 +13209,203 @@
           "travels",
           "navigation",
           "participants",
-          "media"
+          "media",
+          "factionUpdates",
+          "characterGrowth",
+          "partyAlignmentChange",
+          "artifacts",
+          "artifactEvents",
+          "npcEvents",
+          "worldEvents"
+        ]
+      },
+      "FactionRebuildSuggestionDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "number"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "MEMBER",
+              "REPUTATION"
+            ]
+          },
+          "entity_type": {
+            "type": "object",
+            "nullable": true
+          },
+          "entity_short_id": {
+            "type": "object",
+            "nullable": true
+          },
+          "entity_name": {
+            "type": "object",
+            "nullable": true
+          },
+          "role": {
+            "type": "object",
+            "nullable": true
+          },
+          "session_id": {
+            "type": "object",
+            "nullable": true
+          },
+          "reputation_change": {
+            "type": "object",
+            "nullable": true
+          },
+          "reason": {
+            "type": "object",
+            "nullable": true
+          },
+          "fragment_id": {
+            "type": "number"
+          },
+          "quote": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "PENDING",
+              "APPLIED",
+              "DISMISSED"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "entity_type",
+          "entity_short_id",
+          "entity_name",
+          "role",
+          "session_id",
+          "reputation_change",
+          "reason",
+          "fragment_id",
+          "quote",
+          "status"
+        ]
+      },
+      "FactionRebuildEstimateDto": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "READY",
+              "RUNNING",
+              "NO_FRAGMENTS"
+            ]
+          },
+          "provider": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "fragment_count": {
+            "type": "number"
+          },
+          "billable": {
+            "type": "boolean"
+          },
+          "pricing_available": {
+            "type": "boolean"
+          },
+          "estimated_tokens": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AiTokenRangeDto"
+              }
+            ]
+          },
+          "estimated_cost_usd": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AiMoneyRangeDto"
+              }
+            ]
+          },
+          "estimated_cost_eur": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AiMoneyRangeDto"
+              }
+            ]
+          },
+          "exchange_rate": {
+            "$ref": "#/components/schemas/AiExchangeRateDto"
+          }
+        },
+        "required": [
+          "status",
+          "provider",
+          "model",
+          "fragment_count",
+          "billable",
+          "pricing_available",
+          "estimated_tokens",
+          "estimated_cost_usd",
+          "estimated_cost_eur",
+          "exchange_rate"
+        ]
+      },
+      "FactionRebuildStartDto": {
+        "type": "object",
+        "properties": {
+          "job_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id"
+        ]
+      },
+      "PartyDmDto": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "string",
+            "description": "Discord user id."
+          },
+          "displayName": {
+            "type": "object",
+            "nullable": true
+          },
+          "username": {
+            "type": "object",
+            "nullable": true
+          }
+        },
+        "required": [
+          "userId"
         ]
       },
       "PartyMemberDto": {
         "type": "object",
         "properties": {
+          "shortId": {
+            "type": "string",
+            "description": "The public id: what the URL carries.",
+            "nullable": true
+          },
+          "id": {
+            "type": "number",
+            "description": "The row this character is."
+          },
           "userId": {
-            "type": "string"
+            "type": "string",
+            "description": "The player who plays this character."
           },
           "name": {
             "type": "object",
@@ -9162,7 +13422,7 @@
           "role": {
             "type": "object",
             "nullable": true,
-            "description": "Role in the party faction. Null for members with no affiliation row — the DM, typically."
+            "description": "Role in the party faction. Null when the character has no affiliation row."
           },
           "alignment": {
             "$ref": "#/components/schemas/AlignmentDto"
@@ -9182,6 +13442,8 @@
           }
         },
         "required": [
+          "shortId",
+          "id",
           "userId",
           "alignment",
           "hasBio",
@@ -9191,6 +13453,15 @@
       "PartyDto": {
         "type": "object",
         "properties": {
+          "dm": {
+            "nullable": true,
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PartyDmDto"
+              }
+            ]
+          },
           "name": {
             "type": "object",
             "nullable": true,
@@ -9278,6 +13549,41 @@
           }
         }
       },
+      "CastContributionDto": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "character",
+              "npc",
+              "location",
+              "artifact",
+              "monster",
+              "faction",
+              "party",
+              "look"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "contribution": {
+            "type": "string",
+            "enum": [
+              "image",
+              "text",
+              "name-only"
+            ],
+            "description": "`image` got a reference slot; `text` only its recorded appearance; `name-only` has neither, and will be analysed first."
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "contribution"
+        ]
+      },
       "ImageGenerationEstimateDto": {
         "type": "object",
         "properties": {
@@ -9328,6 +13634,17 @@
             "type": "boolean",
             "description": "False when selected reference-token rates cannot be estimated; the total is then unavailable."
           },
+          "cast": {
+            "description": "What each `@` mention will give the model. Shown before paying, because a name that reached the model as words rather than a picture is the difference somebody would otherwise only see in the result.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CastContributionDto"
+            }
+          },
+          "appearance_analyses": {
+            "type": "number",
+            "description": "How many mentioned subjects have no recorded appearance and will be analysed first, on the table's own account, before the picture is drawn."
+          },
           "exchange_rate": {
             "$ref": "#/components/schemas/AiExchangeRateDto"
           }
@@ -9344,6 +13661,8 @@
           "estimated_cost_eur",
           "reference_count",
           "reference_input_cost_included",
+          "cast",
+          "appearance_analyses",
           "exchange_rate"
         ]
       },
@@ -9356,6 +13675,7 @@
           },
           "roles": {
             "type": "array",
+            "deprecated": true,
             "items": {
               "type": "string",
               "enum": [
@@ -9386,13 +13706,43 @@
           },
           "priority": {
             "type": "number",
-            "minimum": 1
+            "minimum": 1,
+            "deprecated": true
           }
         },
         "required": [
-          "id",
-          "roles",
-          "priority"
+          "id"
+        ]
+      },
+      "PromptMentionDto": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "character",
+              "npc",
+              "location",
+              "artifact",
+              "monster",
+              "faction",
+              "party",
+              "look"
+            ]
+          },
+          "key": {
+            "type": "string",
+            "description": "Public id. Empty for `party`, which is the table itself."
+          },
+          "display": {
+            "type": "string",
+            "description": "The word written after the `@`, exactly as typed."
+          }
+        },
+        "required": [
+          "kind",
+          "key",
+          "display"
         ]
       },
       "GenerateEntityImageDto": {
@@ -9427,6 +13777,13 @@
             "items": {
               "$ref": "#/components/schemas/ReferenceDirectiveDto"
             }
+          },
+          "mentions": {
+            "description": "Entities named with `@` inside `prompt`. Ignored in `auto` mode.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PromptMentionDto"
+            }
           }
         },
         "required": [
@@ -9447,6 +13804,7 @@
               "awaiting_review",
               "succeeded",
               "discarded",
+              "cancelled",
               "failed",
               "expired"
             ]
@@ -9474,9 +13832,14 @@
             "type": "string",
             "enum": [
               "image",
+              "scene",
               "appearance",
               "quest-audit",
-              "character-bio"
+              "faction-rebuild",
+              "character-bio",
+              "ask",
+              "embedding-reindex",
+              "rag-sweep"
             ]
           },
           "target_type": {
@@ -9486,6 +13849,7 @@
               "location",
               "character",
               "artifact",
+              "monster",
               "campaign"
             ]
           },
@@ -9509,6 +13873,7 @@
               "awaiting_review",
               "succeeded",
               "discarded",
+              "cancelled",
               "failed",
               "expired"
             ]
@@ -9548,6 +13913,15 @@
           "seen_at": {
             "type": "object",
             "nullable": true
+          },
+          "attempts": {
+            "type": "number",
+            "description": "How many times the provider could not be reached for this job."
+          },
+          "next_attempt_at": {
+            "type": "object",
+            "nullable": true,
+            "description": "When it is due again, while it waits for a provider that was not there."
           },
           "created_at": {
             "type": "number"
@@ -9591,6 +13965,8 @@
           "pricing_available",
           "charged",
           "seen_at",
+          "attempts",
+          "next_attempt_at",
           "created_at",
           "finished_at",
           "expires_at"
@@ -9860,6 +14236,181 @@
           "fields"
         ]
       },
+      "MentionOptionDto": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "character",
+              "npc",
+              "location",
+              "artifact",
+              "monster",
+              "faction",
+              "party",
+              "look"
+            ]
+          },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string",
+            "description": "What is written after the `@`. Never contains a space."
+          },
+          "has_image": {
+            "type": "boolean",
+            "description": "There is a picture of it to hand the model."
+          },
+          "has_dossier": {
+            "type": "boolean",
+            "description": "Its appearance has been analysed, so there are words for it."
+          }
+        },
+        "required": [
+          "kind",
+          "key",
+          "name",
+          "token",
+          "has_image",
+          "has_dossier"
+        ]
+      },
+      "ReferenceSelectionDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "roles": {
+            "type": "array",
+            "deprecated": true,
+            "items": {
+              "type": "string",
+              "enum": [
+                "whole_image",
+                "subject_identity",
+                "face",
+                "body",
+                "hair",
+                "clothing",
+                "armor_equipment",
+                "architecture",
+                "landscape",
+                "materials",
+                "form",
+                "ornament",
+                "wear",
+                "pose_composition",
+                "background",
+                "style",
+                "palette"
+              ]
+            }
+          },
+          "instruction": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 300
+          },
+          "priority": {
+            "type": "number",
+            "minimum": 1,
+            "deprecated": true
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "ReferencePresetDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "entity_type": {
+            "type": "string",
+            "enum": [
+              "npc",
+              "location",
+              "character",
+              "artifact",
+              "monster"
+            ],
+            "nullable": true,
+            "description": "Whose look this is. Null for a recipe that belongs to no one subject."
+          },
+          "entity_key": {
+            "type": "string",
+            "nullable": true,
+            "description": "The subject's public id."
+          },
+          "entries": {
+            "description": "The single image used by this variant. Missing pictures are left out.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReferenceSelectionDto"
+            }
+          },
+          "created_at": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "entity_type",
+          "entity_key",
+          "entries",
+          "created_at"
+        ]
+      },
+      "SaveReferencePresetDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "description": "Saving over a name replaces it."
+          },
+          "entity_type": {
+            "type": "string",
+            "enum": [
+              "npc",
+              "location",
+              "character",
+              "artifact",
+              "monster"
+            ],
+            "nullable": true,
+            "description": "Attach this look to a subject, so it can be mentioned as one of its looks."
+          },
+          "entity_key": {
+            "type": "string",
+            "nullable": true
+          },
+          "entries": {
+            "minItems": 1,
+            "maxItems": 1,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReferenceSelectionDto"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "entries"
+        ]
+      },
       "ReferenceImageDto": {
         "type": "object",
         "properties": {
@@ -9948,6 +14499,7 @@
         "properties": {
           "roles": {
             "type": "array",
+            "deprecated": true,
             "items": {
               "type": "string",
               "enum": [
@@ -9985,10 +14537,7 @@
           "auto_select": {
             "type": "boolean"
           }
-        },
-        "required": [
-          "roles"
-        ]
+        }
       },
       "CampaignCoverDto": {
         "type": "object",
@@ -10194,38 +14743,6 @@
           "question"
         ]
       },
-      "AskAnswerDto": {
-        "type": "object",
-        "properties": {
-          "conversation": {
-            "$ref": "#/components/schemas/AskConversationDto"
-          },
-          "message": {
-            "description": "The Bard answer that was just persisted.",
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/AskMessageDto"
-              }
-            ]
-          },
-          "grounded": {
-            "type": "object",
-            "nullable": true
-          },
-          "missing": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": [
-          "conversation",
-          "message",
-          "grounded",
-          "missing"
-        ]
-      },
       "AskConversationPatchDto": {
         "type": "object",
         "properties": {
@@ -10261,6 +14778,282 @@
           "items",
           "unseen_count",
           "active_count"
+        ]
+      },
+      "SceneSubjectDto": {
+        "type": "object",
+        "properties": {
+          "entity_type": {
+            "type": "string",
+            "enum": [
+              "npc",
+              "location",
+              "character",
+              "artifact",
+              "faction"
+            ]
+          },
+          "entity_key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "entity_type",
+          "entity_key",
+          "name"
+        ]
+      },
+      "SceneDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "nullable": true
+          },
+          "prompt": {
+            "type": "string",
+            "nullable": true,
+            "description": "The description in the person's own words."
+          },
+          "width": {
+            "type": "number"
+          },
+          "height": {
+            "type": "number"
+          },
+          "imageUrl": {
+            "type": "string"
+          },
+          "subjects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SceneSubjectDto"
+            }
+          },
+          "record_sessions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "created_at": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "prompt",
+          "width",
+          "height",
+          "imageUrl",
+          "subjects",
+          "record_sessions",
+          "created_at"
+        ]
+      },
+      "GenerateSceneDto": {
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "Required: a scene has no dossier to fall back on."
+          },
+          "shape": {
+            "type": "string",
+            "enum": [
+              "portrait",
+              "landscape",
+              "square"
+            ],
+            "default": "landscape"
+          },
+          "shot": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "references": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReferenceDirectiveDto"
+            }
+          },
+          "mentions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PromptMentionDto"
+            }
+          },
+          "from_records": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "prompt"
+        ]
+      },
+      "SceneEstimateDto": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "billable": {
+            "type": "boolean"
+          },
+          "pricing_available": {
+            "type": "boolean",
+            "description": "False when we do not know the rate. That is not the same as free."
+          },
+          "estimated_cost_usd": {
+            "type": "object",
+            "nullable": true
+          },
+          "estimated_cost_eur": {
+            "type": "object",
+            "nullable": true
+          },
+          "reference_count": {
+            "type": "number"
+          },
+          "reference_input_cost_included": {
+            "type": "boolean"
+          },
+          "cast": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CastContributionDto"
+            }
+          },
+          "appearance_analyses": {
+            "type": "number"
+          },
+          "records_found": {
+            "type": "number"
+          },
+          "brief_provider": {
+            "type": "string",
+            "nullable": true,
+            "description": "Who would read the records, when there is anything to read."
+          },
+          "brief_model": {
+            "type": "string",
+            "nullable": true
+          },
+          "exchange_rate": {
+            "$ref": "#/components/schemas/AiExchangeRateDto"
+          }
+        },
+        "required": [
+          "provider",
+          "model",
+          "billable",
+          "pricing_available",
+          "estimated_cost_usd",
+          "estimated_cost_eur",
+          "reference_count",
+          "reference_input_cost_included",
+          "cast",
+          "appearance_analyses",
+          "records_found",
+          "brief_provider",
+          "brief_model",
+          "exchange_rate"
+        ]
+      },
+      "RefineSceneDto": {
+        "type": "object",
+        "properties": {
+          "correction": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "One or two sentences: what is wrong with the picture that was drawn."
+          }
+        },
+        "required": [
+          "correction"
+        ]
+      },
+      "CommitSceneDto": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 160
+          }
+        }
+      },
+      "RenameSceneDto": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "nullable": true,
+            "maxLength": 160
+          }
+        },
+        "required": [
+          "title"
+        ]
+      },
+      "CampaignMembershipDto": {
+        "type": "object",
+        "properties": {
+          "enrolled": {
+            "type": "boolean"
+          },
+          "role": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "MASTER",
+              "PLAYER"
+            ]
+          },
+          "recap_email": {
+            "type": "object",
+            "nullable": true,
+            "description": "Private recap destination for this campaign seat."
+          }
+        },
+        "required": [
+          "enrolled",
+          "role",
+          "recap_email"
+        ]
+      },
+      "CampaignMembershipPatchDto": {
+        "type": "object",
+        "properties": {
+          "recap_email": {
+            "type": "object",
+            "nullable": true,
+            "maxLength": 320
+          }
+        }
+      },
+      "CampaignDmNominationDto": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "Discord id of an already enrolled member."
+          }
+        },
+        "required": [
+          "user_id"
         ]
       },
       "CampaignMemberDto": {
@@ -10299,6 +15092,10 @@
           "added_at": {
             "type": "object",
             "nullable": true
+          },
+          "has_characters": {
+            "type": "boolean",
+            "description": "Whether this person owns any character row in the campaign, active or not."
           }
         },
         "required": [
@@ -10308,7 +15105,73 @@
           "display_name",
           "username",
           "enrolled",
-          "added_at"
+          "added_at",
+          "has_characters"
+        ]
+      },
+      "VoicePresenceDto": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "description": "Discord user id."
+          },
+          "display_name": {
+            "type": "object",
+            "nullable": true,
+            "description": "Nickname on this server, else the global name."
+          },
+          "channel_name": {
+            "type": "string",
+            "description": "The voice channel they are sitting in."
+          },
+          "has_character": {
+            "type": "boolean",
+            "description": "Whether they have a character in this campaign — what `$listen` needs to attribute their lines."
+          }
+        },
+        "required": [
+          "user_id",
+          "display_name",
+          "channel_name",
+          "has_character"
+        ]
+      },
+      "VoiceTableDto": {
+        "type": "object",
+        "properties": {
+          "bot_in_voice": {
+            "type": "boolean",
+            "description": "Whether the bot is itself in a voice channel here, i.e. a session is under way."
+          },
+          "present": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VoicePresenceDto"
+            }
+          }
+        },
+        "required": [
+          "bot_in_voice",
+          "present"
+        ]
+      },
+      "CampaignInviteDto": {
+        "type": "object",
+        "properties": {
+          "app_url": {
+            "type": "string",
+            "description": "Where a new player fills in their character sheet, which also seats them."
+          },
+          "discord_invite_url": {
+            "type": "string",
+            "nullable": true,
+            "description": "A joinable link to the Discord server, or null when the bot cannot create one."
+          }
+        },
+        "required": [
+          "app_url",
+          "discord_invite_url"
         ]
       },
       "CampaignMemberRoleDto": {
@@ -10334,6 +15197,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "is_active": {
+            "type": "boolean",
+            "description": "Whether this is the campaign the server is currently playing and recording into."
           },
           "language": {
             "type": "string",
@@ -10394,22 +15261,58 @@
             ],
             "description": "The major arcanum the campaign card is drawn as. Never null: a campaign that has never chosen one shows the card it was dealt."
           },
+          "card_ground": {
+            "type": "number",
+            "nullable": true,
+            "description": "One of the six grounds, or null for automatic."
+          },
           "cover_url": {
             "type": "object",
             "nullable": true,
             "description": "Where to fetch the cover thumbnail; null when the card shows its sigil."
+          },
+          "origin_year": {
+            "type": "object",
+            "nullable": true,
+            "description": "The year the calendar counts from: the founding event sits there and every date is measured against it."
+          },
+          "origin_event": {
+            "type": "object",
+            "nullable": true,
+            "description": "What happened in that year."
+          },
+          "expected_players": {
+            "type": "object",
+            "nullable": true,
+            "description": "People expected at this table, the one running it included. Null on campaigns made before it was asked for."
+          },
+          "current_macro_location": {
+            "type": "object",
+            "nullable": true,
+            "description": "Region or city the party is in."
+          },
+          "current_micro_location": {
+            "type": "object",
+            "nullable": true,
+            "description": "Building or room, inside the macro location."
           }
         },
         "required": [
           "id",
           "name",
+          "is_active",
           "language",
           "current_year",
           "party_name",
           "allow_auto_character_update",
           "art_direction",
           "tarot_arcana",
-          "cover_url"
+          "cover_url",
+          "origin_year",
+          "origin_event",
+          "expected_players",
+          "current_macro_location",
+          "current_micro_location"
         ]
       },
       "CampaignSettingsPatchDto": {
@@ -10473,6 +15376,40 @@
               "judgement",
               "world"
             ]
+          },
+          "card_ground": {
+            "type": "number",
+            "nullable": true
+          },
+          "current_macro_location": {
+            "type": "object",
+            "nullable": true,
+            "maxLength": 120,
+            "description": "Region or city. Null clears it."
+          },
+          "current_micro_location": {
+            "type": "object",
+            "nullable": true,
+            "maxLength": 120,
+            "description": "Building or room. Null clears it."
+          },
+          "year_zero": {
+            "type": "string",
+            "maxLength": 400,
+            "description": "Describes the event the calendar counts from. Sets the current year to 0."
+          },
+          "origin_event": {
+            "type": "string",
+            "maxLength": 400,
+            "description": "The event the calendar counts from."
+          },
+          "origin_year": {
+            "type": "number",
+            "description": "The year that event sits at. Kept as it is when only the event changes."
+          },
+          "expected_players": {
+            "type": "number",
+            "description": "People at this table, the one running it included."
           }
         }
       },
@@ -10494,15 +15431,38 @@
           "description": {
             "type": "string",
             "maxLength": 4000,
-            "description": "Hand-written biography. Setting it marks the sheet manual and shields it from AI rewrites."
+            "description": "The biography as it should read. Who keeps it up to date is `description_is_manual`."
+          },
+          "description_is_manual": {
+            "type": "boolean",
+            "description": "True to keep this biography exactly as written; false, the default, leaves it to the AI."
           }
         }
       },
       "CharacterSheetDto": {
         "type": "object",
         "properties": {
+          "short_id": {
+            "type": "string",
+            "description": "The public id: what the URL carries.",
+            "nullable": true
+          },
+          "id": {
+            "type": "number",
+            "description": "The row this character is."
+          },
+          "status": {
+            "type": "string",
+            "description": "ACTIVE | INACTIVE | RETIRED | DEAD."
+          },
+          "retired_at": {
+            "type": "object",
+            "nullable": true,
+            "description": "When they stopped being played."
+          },
           "user_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The player who plays, or played, this character."
           },
           "character_name": {
             "type": "object",
@@ -10523,16 +15483,25 @@
           },
           "is_manual": {
             "type": "boolean",
-            "description": "True when the sheet is hand-written and protected from AI rewrites."
+            "description": "True when a person made this sheet. `$rebuild` skips such a character whole."
+          },
+          "description_is_manual": {
+            "type": "boolean",
+            "description": "True when a person wrote the biography, so no regeneration replaces it."
           }
         },
         "required": [
+          "short_id",
+          "id",
+          "status",
+          "retired_at",
           "user_id",
           "character_name",
           "race",
           "class",
           "description",
-          "is_manual"
+          "is_manual",
+          "description_is_manual"
         ]
       },
       "BioRegenEstimateDto": {
@@ -10663,6 +15632,12 @@
             "description": "Ethical weight (-10..10). Only on NPC/PC/faction history.",
             "minimum": -10,
             "maximum": 10
+          },
+          "reputation_change_value": {
+            "type": "number",
+            "description": "Faction reputation change (-50..50). Only on faction history.",
+            "minimum": -50,
+            "maximum": 50
           }
         }
       },

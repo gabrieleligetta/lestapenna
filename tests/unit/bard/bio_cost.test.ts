@@ -1,5 +1,6 @@
 import { generateBio } from '../../../src/bard/bio';
-import { generateText } from '../../../src/bard/llm/generate';
+import { LlmOutputTruncatedError } from '../../../src/bard/llm/generate';
+import { generateJson } from '../../../src/bard/llm/generate';
 import {
     buildEuroCostSnapshot,
     calculateActualAiCost,
@@ -12,6 +13,7 @@ jest.mock('../../../src/bard/config', () => ({
     }),
 }));
 jest.mock('../../../src/bard/llm/generate', () => ({
+    ...jest.requireActual('../../../src/bard/llm/generate'),
     generateText: jest.fn(),
     generateJson: jest.fn(),
 }));
@@ -21,7 +23,7 @@ jest.mock('../../../src/services/aiCostTransparency', () => ({
     buildEuroCostSnapshot: jest.fn(),
 }));
 
-const mockedGenerateText = generateText as jest.MockedFunction<typeof generateText>;
+const mockedGenerateJson = generateJson as jest.MockedFunction<typeof generateJson>;
 const mockedCalculateActualAiCost = calculateActualAiCost as jest.MockedFunction<typeof calculateActualAiCost>;
 const mockedGetUsdEurRate = getUsdEurRate as jest.MockedFunction<typeof getUsdEurRate>;
 const mockedBuildEuroCostSnapshot = buildEuroCostSnapshot as jest.MockedFunction<typeof buildEuroCostSnapshot>;
@@ -29,8 +31,9 @@ const mockedBuildEuroCostSnapshot = buildEuroCostSnapshot as jest.MockedFunction
 describe('paid biography cost telemetry', () => {
     beforeEach(() => {
         jest.clearAllMocks();
-        mockedGenerateText.mockResolvedValue({
-            content: 'Biografia aggiornata',
+        mockedGenerateJson.mockResolvedValue({
+            content: '{"bio":"Biografia aggiornata"}',
+            parsed: { bio: 'Biografia aggiornata' },
             provider: 'openai',
             model: 'paid-model',
             usage: { input: 120, output: 40, cached: 10 },
@@ -72,6 +75,9 @@ describe('paid biography cost telemetry', () => {
             { input: 120, output: 40, cached: 10 },
         );
         expect(onActualCost).toHaveBeenCalledWith({ costUsd: 0.012, costEur: 0.01 });
+        expect(mockedGenerateJson).toHaveBeenCalledWith(expect.objectContaining({
+            reasoningEffort: 'medium',
+        }));
     });
 
     it('reports zero without fetching an exchange rate for a local provider', async () => {
@@ -94,5 +100,61 @@ describe('paid biography cost telemetry', () => {
 
         expect(onActualCost).toHaveBeenCalledWith({ costUsd: 0, costEur: 0 });
         expect(mockedGetUsdEurRate).not.toHaveBeenCalled();
+    });
+
+    it('rejects a text truncated after thinking instead of persisting a partial bio', async () => {
+        mockedGenerateJson.mockResolvedValue({
+            content: '{"bio":"Frammento incompl',
+            parsed: null,
+            provider: 'ollama',
+            model: 'ornith',
+            usage: { input: 400, output: 1000, cached: 0 },
+            latencyMs: 18_000,
+            finishReason: 'length',
+        });
+        mockedCalculateActualAiCost.mockReturnValue({
+            billable: false,
+            pricingAvailable: true,
+            costUsd: 0,
+            inputPricePerMillion: null,
+            outputPricePerMillion: null,
+            cachedInputPricePerMillion: null,
+            pricingSource: 'free' as const,
+        });
+
+        await expect(generateBio('CHARACTER', {
+            name: 'Piero',
+            currentDesc: 'Bio precedente',
+            throwOnError: true,
+        }, [{ description: 'Scompare in una nuvola di popcorn.', event_type: 'EVENT' }]))
+            .rejects.toBeInstanceOf(LlmOutputTruncatedError);
+    });
+
+    it('rejects an empty successful response instead of reporting a zero-character update', async () => {
+        mockedGenerateJson.mockResolvedValue({
+            content: '{"bio":""}',
+            parsed: { bio: '' },
+            provider: 'ollama',
+            model: 'ornith',
+            usage: { input: 400, output: 12, cached: 0 },
+            latencyMs: 2_000,
+            finishReason: 'stop',
+        });
+        mockedCalculateActualAiCost.mockReturnValue({
+            billable: false,
+            pricingAvailable: true,
+            costUsd: 0,
+            inputPricePerMillion: null,
+            outputPricePerMillion: null,
+            cachedInputPricePerMillion: null,
+            pricingSource: 'free' as const,
+        });
+
+        await expect(generateBio('CHARACTER', {
+            name: 'Piero',
+            currentDesc: 'Bio precedente',
+            throwOnError: true,
+        }, [{ description: 'Scompare in una nuvola di popcorn.', event_type: 'EVENT' }]))
+            .rejects.toThrow('Biography generation returned no final text for Piero');
     });
 });

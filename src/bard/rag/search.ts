@@ -12,26 +12,39 @@ import {
     createEntityRef,
     filterEntityRefsByType,
     parseEntityRefs,
-    migrateOldNpcIds,
     getCampaignLocationById,
     getCampaignById,
     findNpcDossierByName,
     getExplicitSessionNumber,
-    tenantRepository,
+    entityProfileRepository,
+    renderPersonality,
+    getCampaignCharacters,
+    listAtlasEntries,
+    listArtifacts,
 } from '../../db';
+import type { EntityProfileEntry } from '../../db/types';
 import {
     getChatClient
 } from '../config';
-import { cosineSimilarity, withRetry } from '../helpers';
-import { generateJson } from '../llm/generate';
+import { dot } from '../helpers';
+import { generateJson, generateText } from '../llm/generate';
 import { embedText } from '../llm/embeddings';
+import { isRetryableNetworkError, transientBackoffMs, transientRetryBudget } from '../llm/retry';
 import { scopeForCampaign } from '../ai/scope';
 import { campaignEmbeddingModel } from '../ai/embeddings';
-import { resolvePricing, calculateCost } from '../../monitor/costs';
+import { resolvePricingFor, costUsdFor } from '../../services/pricingSource';
+import type { AIProvider } from '../../config';
+import type { AiScope } from '../ai/types';
 import type { AiUsageLogInput } from '../../db/repositories/AiUsageRepository';
-import { RAG_QUERY_GENERATION_PROMPT, BARD_AGENTIC_PROMPT } from '../prompts';
+import { RAG_QUERY_GENERATION_PROMPT, BARD_AGENTIC_PROMPT, BARD_VOICE_PROMPT } from '../prompts';
 import { aiOutputDirective, getCampaignLocale, t } from '../../i18n';
-import { runAgent } from '../agent/runtime';
+import {
+    agentCheckpointFromError,
+    agentUsageFromError,
+    runAgent,
+    type AgentCheckpoint,
+    type AgentUsage,
+} from '../agent/runtime';
 import { createBardoTools } from '../agent/tools';
 import { ASK_OUTPUT_SCHEMA } from '../agent/outputSchemas';
 import {
@@ -39,6 +52,46 @@ import {
     getUsdEurRate,
     type UsdEurRate,
 } from '../../services/aiCostTransparency';
+
+/**
+ * Decides whether the voiced retelling is safe to show, or whether the plain
+ * answer should be kept instead.
+ *
+ * The prompt tells the voice pass not to invent and not to drop anything. That is
+ * an instruction, and this project does not settle for instructions on this point:
+ * the appearance analyst discards unevidenced traits in `normalizeAppearanceOutput`
+ * rather than asking the model nicely, and the same shape applies here. The check
+ * is on the caller's side, and its verdict is a silent fallback to text that was
+ * already correct — a dull answer is a bad outcome, a fabricated one is a broken
+ * promise.
+ *
+ * Two ways the retelling is rejected:
+ * - a number that appears in neither the answer nor the material the pass was
+ *   given (ages, heights, counts, dates — the detail most often invented, and the
+ *   one a reader is most likely to believe);
+ * - a retelling substantially shorter than the answer, which is how "retell this"
+ *   quietly turns into "summarise this" and drops half the traits that were asked for.
+ *
+ * ponytail: digits only. Names go unchecked because a case-sensitive test trips
+ * over every sentence-initial word and a dictionary one needs a dictionary; if
+ * invented proper nouns ever show up in practice, that is the next check to add.
+ */
+export function keepVoicedAnswer(original: string, voiced: string, evidence: string): string {
+    const candidate = voiced.trim();
+    if (!candidate) return original;
+
+    // Retelling should run longer than listing, never much shorter.
+    if (candidate.length < original.trim().length * 0.6) return original;
+
+    const attested = new Set((`${original} ${evidence}`.match(/\d+/g) || []));
+    const invented = (candidate.match(/\d+/g) || []).filter(n => !attested.has(n));
+    if (invented.length > 0) {
+        console.warn(`[AskBard] ⚠️ voice pass discarded: unattested numbers ${invented.join(', ')}`);
+        return original;
+    }
+
+    return candidate;
+}
 
 /**
  * Builds the cost row for an askBard LLM/agent call, so the cost of EVERY $ask
@@ -51,13 +104,19 @@ function buildAskCostEntry(
     phase: string,
     provider: string,
     model: string,
-    usage: { input: number; output: number; cached?: number }
+    usage: { input: number; output: number; cached?: number },
+    scope?: AiScope
 ): AiUsageLogInput | null {
     const isBilledProvider = provider === 'openai' || provider === 'gemini' || provider === 'anthropic';
     if (!isBilledProvider) return null;
 
-    const pricing = resolvePricing(model);
-    const costUSD = calculateCost(model, usage.input, usage.output, usage.cached);
+    // Through the pricing layer, not straight at the table committed in
+    // monitor/costs.ts: that table knows nothing of a model released after it was
+    // last edited, and answered 0 — «free» — for spend that was real. The layer
+    // asks the nightly catalogue first and, given a scope, honours a rate the
+    // table itself declared.
+    const resolved = resolvePricingFor(provider as AIProvider, model, scope);
+    const costUSD = costUsdFor(resolved, usage);
 
     return {
         phase,
@@ -66,29 +125,56 @@ function buildAskCostEntry(
         inputTokens: usage.input,
         outputTokens: usage.output,
         cachedInputTokens: usage.cached,
-        inputPricePerMillion: pricing?.input,
-        outputPricePerMillion: pricing?.output,
-        cachedInputPricePerMillion: pricing?.cachedInput,
-        costUSD,
+        inputPricePerMillion: resolved.pricing?.input,
+        outputPricePerMillion: resolved.pricing?.output,
+        cachedInputPricePerMillion: resolved.pricing?.cachedInput,
+        // The column is NOT NULL, so an unknown rate still writes 0 — and
+        // `pricingSource` is the only thing that then distinguishes it from free.
+        costUSD: costUSD ?? 0,
+        pricingSource: resolved.source,
     };
 }
 
 // ─── PER-CAMPAIGN VECTOR CACHE ───────────────────────────────────────────────
-// Parsing embedding_json (TEXT) over ALL the fragments was the dominant cost
-// of every search — and askBard fires N searches in parallel. The parsed vectors
+// Decoding the vectors of ALL the fragments was the dominant cost of every
+// search — and askBard fires N searches in parallel. The decoded vectors
 // (Float32Array) are cached per campaign and invalidated by the repository's
 // version counter; the TTL is only a backstop for the raw mutations that do
-// not go through the repository (e.g. purgeSessionData).
+// not go through the repository.
 const VECTOR_CACHE_TTL_MS = 5 * 60_000;
+
+// ─── HYBRID RANKING ──────────────────────────────────────────────────────────
+// The constant from the paper that introduced Reciprocal Rank Fusion, and the
+// depth of the lexical list fed into it: 50 is well past the handful a search
+// returns, so a fragment BM25 ranks tenth still gets its say.
+const RRF_K = 60;
+const BM25_CANDIDATES = 50;
+
+/**
+ * The lexical ranking, or nothing at all.
+ *
+ * A search must not fail because the word index is missing or a question is all
+ * stopwords: the vector ranking on its own is the behaviour this whole file had
+ * until now, so degrading to it is a worse answer, never a broken one. A real
+ * failure of the vector side still reaches the caller as `KnowledgeSearchError`.
+ */
+function lexicalMatches(query: string): Array<{ id: number }> {
+    try {
+        return knowledgeRepository.searchFragmentIdsByText(query, BM25_CANDIDATES);
+    } catch (error) {
+        console.warn('[RAG] ⚠️ lexical search unavailable, falling back to vector only:', error);
+        return [];
+    }
+}
 
 interface CachedFragment {
     id: number;
     session_id: string | null;
+    card_kind: string | null;
     content: string;
     macro_location: string | null;
     micro_location: string | null;
     associated_npcs: string | null;
-    associated_npc_ids: string | null;
     associated_entity_ids: string | null;
     vector: Float32Array;
 }
@@ -107,22 +193,39 @@ function getCampaignVectors(campaignId: number): CachedFragment[] {
     const model = campaignEmbeddingModel(campaignId);
     const rows = getKnowledgeFragments(campaignId, model); // ORDER BY id = ordine chunk
     const fragments: CachedFragment[] = [];
+    // A fragment that drops out here is a fragment the table can no longer find
+    // by asking, and nothing downstream can tell an empty answer from a missing
+    // one. Counted by reason and reported once per cache rebuild.
+    let noVector = 0;
+    let malformed = 0;
+    let lastDecodeError = '';
     for (const f of rows) {
         try {
             const vector = decodeFragmentVector(f);
-            if (!vector) continue;
+            if (!vector) { noVector++; continue; }
             fragments.push({
                 id: (f as any).id,
                 session_id: f.session_id,
+                card_kind: f.card_kind ?? null,
                 content: f.content,
                 macro_location: f.macro_location ?? null,
                 micro_location: f.micro_location ?? null,
                 associated_npcs: f.associated_npcs ?? null,
-                associated_npc_ids: (f as any).associated_npc_ids,
                 associated_entity_ids: (f as any).associated_entity_ids,
-                vector
+                vector: normalizeInPlace(vector)
             });
-        } catch { /* frammento malformato: skip */ }
+        } catch (error) {
+            malformed++;
+            lastDecodeError = (error as Error).message;
+        }
+    }
+
+    if (noVector > 0 || malformed > 0) {
+        console.warn(
+            `[RAG] ⚠️ RAG_FRAGMENTS_SKIPPED campaign=${campaignId} model=${model} ` +
+            `usable=${fragments.length}/${rows.length} noVector=${noVector} malformed=${malformed}` +
+            (lastDecodeError ? ` lastError=${lastDecodeError}` : '')
+        );
     }
 
     _fragmentCache.set(campaignId, { version, ts: Date.now(), fragments });
@@ -130,24 +233,46 @@ function getCampaignVectors(campaignId: number): CachedFragment[] {
 }
 
 /**
- * Decodes a fragment's vector: BLOB (raw Float32) when present, falling back to
- * embedding_json for the rows not backfilled yet.
+ * Decodes a fragment's vector from the BLOB, which is the only copy there is.
+ *
+ * It used to fall back to `embedding_json`, the same numbers written out as
+ * text, for the rows that had not been converted yet. The conversion finished
+ * and the column is gone: it was 64 KB a row against the BLOB's 12, half the
+ * database, for a fallback that could not have rebuilt anything the BLOB had
+ * lost. A vector that fails to decode is recomputed from its content by
+ * `npm run reindex_embeddings`, which is a real recovery rather than a copy.
+ *
  * ⚠️ better-sqlite3's Buffer lives in a pool with an arbitrary byteOffset
  * (not guaranteed to be 4-aligned): a copy is ALWAYS needed, never a view.
  */
-export function decodeFragmentVector(f: { embedding_json: string; embedding?: Buffer | null }): Float32Array | null {
+export function decodeFragmentVector(f: { embedding?: Buffer | null }): Float32Array | null {
     const blob = f.embedding;
-    if (blob && blob.length > 0 && blob.length % 4 === 0) {
-        const copy = Uint8Array.prototype.slice.call(blob) as Uint8Array;
-        return new Float32Array(copy.buffer, 0, copy.length / 4);
-    }
-    const parsed = JSON.parse(f.embedding_json);
-    if (!Array.isArray(parsed) || parsed.length === 0) return null;
-    return Float32Array.from(parsed);
+    if (!blob || blob.length === 0 || blob.length % 4 !== 0) return null;
+    const copy = Uint8Array.prototype.slice.call(blob) as Uint8Array;
+    return new Float32Array(copy.buffer, 0, copy.length / 4);
 }
 
-/** Sentinel session_id for the "always up to date" snapshots (not real game sessions). */
-const UPDATE_SNAPSHOT_SESSION_IDS = new Set(['DOSSIER_UPDATE', 'ATLAS_UPDATE', 'INVENTORY_UPDATE']);
+/**
+ * Makes the vector unit-length, so scoring can be a plain dot product.
+ *
+ * Done once when the cache is filled, never inside `decodeFragmentVector`: that
+ * one is a faithful roundtrip of what is on disk, and other callers rely on it
+ * being exactly that. In practice this changes nothing — every model in use
+ * returns normalised vectors — and that is why it is here: it turns «they happen
+ * to be normalised» into something the scoring path may rely on, including for a
+ * model that one day is not, or for truncated Matryoshka vectors, which are not.
+ */
+function normalizeInPlace(vector: Float32Array): Float32Array {
+    let sum = 0;
+    for (const value of vector) sum += value * value;
+    const norm = Math.sqrt(sum);
+    if (norm === 0 || Math.abs(norm - 1) < 1e-4) return vector;
+    for (let i = 0; i < vector.length; i++) vector[i] /= norm;
+    return vector;
+}
+
+/** The card kinds labelled as always-current records (`card_kind`; they belong to no session). */
+const ALWAYS_CURRENT_CARD_KINDS = new Set(['DOSSIER_UPDATE', 'ATLAS_UPDATE', 'INVENTORY_UPDATE']);
 
 // A light cache to avoid one query per fragment when several fragments share
 // the same real session (common, given the expansion to adjacent chunks).
@@ -166,30 +291,58 @@ function lookupSessionNumber(sessionId: string): number | null {
  * as an ally in an old session and as a traitor in a more recent one, or in its
  * official card.
  */
-function labelFragment(f: { session_id: string | null; content: string }): string {
-    if (!f.session_id) return f.content;
-
-    if (UPDATE_SNAPSHOT_SESSION_IDS.has(f.session_id)) {
-        return `[RECORD UFFICIALE SEMPRE AGGIORNATO — ha priorità su qualsiasi sessione passata]\n${f.content}`;
+function labelFragment(f: { session_id: string | null; card_kind?: string | null; content: string }): string {
+    if (f.card_kind && ALWAYS_CURRENT_CARD_KINDS.has(f.card_kind)) {
+        return `[ALWAYS-CURRENT OFFICIAL RECORD — takes priority over any past session]\n${f.content}`;
     }
+    if (!f.session_id) return f.content;
 
     const sessionNumber = lookupSessionNumber(f.session_id);
     if (sessionNumber !== null) {
-        return `[Sessione #${sessionNumber}]\n${f.content}`;
+        return `[Session #${sessionNumber}]\n${f.content}`;
     }
 
     return f.content;
 }
 
 /**
- * Searches the knowledge base (RAG)
+ * The campaign's memory could not be searched.
+ *
+ * Distinct from an empty result, and that distinction is the whole reason this
+ * class exists. A caller that receives `[]` learns «the campaign remembers nothing
+ * about this»; a caller that receives this learns «we could not ask». They lead to
+ * opposite decisions, and for a long time both arrived as `[]`.
+ */
+export class KnowledgeSearchError extends Error {
+    readonly code = 'RAG_SEARCH_FAILED';
+
+    constructor(readonly cause: unknown) {
+        super(`The campaign's memory could not be searched: ${(cause as Error)?.message ?? String(cause)}`);
+        this.name = 'KnowledgeSearchError';
+    }
+}
+
+/**
+ * Searches the knowledge base (RAG).
+ *
+ * **A failure is raised, never returned as emptiness.** It used to be swallowed
+ * here — every error caught, `[]` returned — and production showed what that costs:
+ * a 429 on the embedding model's per-minute quota reached the scene agent as «the
+ * campaign's memory holds nothing about the Dama Pallida». The agent wrote
+ * `found: false` with thirty-eight fields listed as unrecorded, that brief was
+ * cached in the job's params, and a rate limit lasting one minute became a
+ * permanently wrong answer for that scene — drawn, and paid for.
+ *
+ * `embedText` rethrows on purpose, leaving the tolerance to its callers. This is
+ * that decision, made again: ride out what heals on its own, and say so when it
+ * does not.
  */
 export async function searchKnowledge(campaignId: number, query: string, limit: number = 5): Promise<string[]> {
     try {
         // The question is embedded with the SAME model as the fragments, or the
         // cosine would compare different spaces and the scores would mean
         // nothing — with nothing flagging it.
-        const queryVector = await embedText(query, scopeForCampaign(campaignId));
+        const queryVector = await embedWithRetry(query, campaignId);
 
         // allFragments stays the COMPLETE array in chunk order: it is needed for the
         // expansion to the real neighbours. The NPC filter only produces the candidate list to score.
@@ -197,7 +350,7 @@ export async function searchKnowledge(campaignId: number, query: string, limit: 
         if (allFragments.length === 0) return [];
         let fragments = allFragments;
 
-        const allNpcs = listNpcs(campaignId, 1000);
+        const allNpcs = listNpcs(campaignId);
         const mentionedEntityRefs: string[] = [];
 
         const queryLower = query.toLowerCase();
@@ -234,14 +387,6 @@ export async function searchKnowledge(campaignId: number, query: string, limit: 
                     const fragmentNpcIds = filterEntityRefsByType(fragmentRefs, 'npc');
                     if (mentionedNpcIds.some(qId => fragmentNpcIds.includes(qId))) return true;
                 }
-                if (f.associated_npc_ids) {
-                    const migratedRefs = migrateOldNpcIds(f.associated_npc_ids);
-                    if (migratedRefs) {
-                        const fragmentRefs = parseEntityRefs(migratedRefs);
-                        const fragmentNpcIds = filterEntityRefsByType(fragmentRefs, 'npc');
-                        if (mentionedNpcIds.some(qId => fragmentNpcIds.includes(qId))) return true;
-                    }
-                }
                 if (f.associated_npcs) {
                     let parsedNpcs: string[];
                     try {
@@ -264,45 +409,57 @@ export async function searchKnowledge(campaignId: number, query: string, limit: 
         const currentMacro = currentLocation?.macro || "";
         const currentMicro = currentLocation?.micro || "";
 
-        const queryLower2 = query.toLowerCase();
-        const queryTokens = queryLower2.split(/\W+/).filter(w => w.length >= 4);
+        // The semantic ranking. The location bonuses stay inside it: they say
+        // «what is here, now», which is a statement about meaning, not about words.
+        const queryUnit = normalizeInPlace(Float32Array.from(queryVector));
+        const byVector = fragments
+            .map((f) => {
+                let score = dot(queryUnit, f.vector);
+                if (currentMacro && f.macro_location === currentMacro) score += 0.05;
+                if (currentMicro && f.micro_location === currentMicro) score += 0.10;
+                return { fragment: f, score };
+            })
+            .sort((a, b) => b.score - a.score);
 
-        const scored = fragments.map((f) => {
-            let score = cosineSimilarity(queryVector, f.vector);
+        // Reciprocal Rank Fusion of the two rankings.
+        //
+        // A cosine and a BM25 score cannot be added: one lives in [0..1], the
+        // other is unbounded and negative, and any constant chosen to bridge them
+        // is the hand-written bonus this replaces. What is fused is the POSITION
+        // in each list, where k = 60 (from the paper that introduced it) is what
+        // keeps first place in one list from burying the top three of the other.
+        const scored = new Map<number, number>();
+        const rank = (id: number, position: number) =>
+            scored.set(id, (scored.get(id) ?? 0) + 1 / (RRF_K + position));
+        byVector.forEach(({ fragment }, position) => rank(fragment.id, position));
 
-            if (currentMacro && f.macro_location === currentMacro) score += 0.05;
-            if (currentMicro && f.micro_location === currentMicro) score += 0.10;
-
-            // SMALL keyword boost: the old +0.5 on a substring of the whole query
-            // dominated the cosine (~[0..1]) and fired almost only on short queries.
-            // Now: +0.15 for an exact match, otherwise +0.03 per token (cap 0.12).
-            const contentLower = f.content.toLowerCase();
-            if (query.length > 2 && contentLower.includes(queryLower2)) {
-                score += 0.15;
-            } else if (queryTokens.length > 0) {
-                const hits = queryTokens.filter(t => contentLower.includes(t)).length;
-                score += Math.min(0.12, hits * 0.03);
-            }
-
-            return { fragment: f, score };
-        });
-
-        scored.sort((a, b) => b.score - a.score);
+        // Only the fragments that survived the NPC filter can be ranked: BM25 knows
+        // nothing about campaigns, and a hit from another table's campaign has no
+        // vector here to fuse with.
+        const eligible = new Set(fragments.map(f => f.id));
+        lexicalMatches(query)
+            .filter(row => eligible.has(row.id))
+            .forEach((row, position) => rank(row.id, position));
 
         // Expansion to the REAL ADJACENT chunks: the indexes are on allFragments
         // (ordered by id = the chunks' insertion order), not on the filtered
         // array — the neighbour of a filtered result is its true neighbour.
         const indexById = new Map(allFragments.map((f, i) => [f.id, i]));
-        const topK = scored.slice(0, limit);
+        const fragmentById = new Map(fragments.map(f => [f.id, f]));
+        const topK = Array.from(scored.entries())
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, limit)
+            .map(([id]) => ({ fragment: fragmentById.get(id)! }));
         const finalIndices = new Set<number>();
 
         topK.forEach(({ fragment }) => {
             const idx = indexById.get(fragment.id)!;
             finalIndices.add(idx);
             const prev = allFragments[idx - 1];
-            if (prev && prev.session_id === fragment.session_id) finalIndices.add(idx - 1);
+            // Neighbouring chunks of the same session; a card has no session and no neighbours.
+            if (fragment.session_id && prev?.session_id === fragment.session_id) finalIndices.add(idx - 1);
             const next = allFragments[idx + 1];
-            if (next && next.session_id === fragment.session_id) finalIndices.add(idx + 1);
+            if (fragment.session_id && next?.session_id === fragment.session_id) finalIndices.add(idx + 1);
         });
 
         const finalFragments = Array.from(finalIndices)
@@ -313,8 +470,35 @@ export async function searchKnowledge(campaignId: number, query: string, limit: 
 
     } catch (e) {
         console.error("[RAG] ❌ Errore ricerca:", e);
-        return [];
+        throw new KnowledgeSearchError(e);
     }
+}
+
+/**
+ * The query's vector, waiting out a provider that is merely busy.
+ *
+ * The same budget and ladder every other call in this project uses, for the same
+ * reason: a per-minute embedding quota is the definition of an error that heals on
+ * its own, and one retry three seconds later is the difference between an answer
+ * and a scene drawn from nothing.
+ */
+async function embedWithRetry(query: string, campaignId: number): Promise<number[]> {
+    const budget = transientRetryBudget();
+    let last: unknown;
+
+    for (let attempt = 1; attempt <= budget; attempt++) {
+        try {
+            return await embedText(query, scopeForCampaign(campaignId), 'query');
+        } catch (error) {
+            last = error;
+            if (!isRetryableNetworkError(error)) throw error;
+            // Nothing follows the last attempt, so sleeping after it only delays
+            // the failure — the same shape as the twin in geminiNativeGenerate.
+            if (attempt === budget) break;
+            await new Promise(resolve => setTimeout(resolve, transientBackoffMs(attempt, error)));
+        }
+    }
+    throw last;
 }
 
 export interface SearchQueriesResult {
@@ -323,6 +507,28 @@ export interface SearchQueriesResult {
     wantsLastSessionRecap: boolean;
     /** Cost of this call, null when it failed or the provider is local. */
     costEntry: AiUsageLogInput | null;
+    /** False only when the provider never answered and the question is the fallback query. */
+    answered: boolean;
+}
+
+/** The paid first stage of an ask exchange, small enough to keep in ai_job.params_json. */
+export type AskSearchPlan = Pick<SearchQueriesResult, 'queries' | 'wantsLastSessionRecap'>;
+
+export interface AskBardOptions {
+    /** A query-generation stage bought by an earlier durable attempt. */
+    searchPlan?: AskSearchPlan | null;
+    /** Persist the plan before the answer stage is allowed to start. */
+    onSearchPlan?: (plan: AskSearchPlan) => void | Promise<void>;
+    /** Provider-native conversation bought by an earlier durable attempt. */
+    agentCheckpoint?: AgentCheckpoint | null;
+    /** Persist every paid native turn before the next one starts. */
+    onAgentCheckpoint?: (checkpoint: AgentCheckpoint) => void | Promise<void>;
+    /** One ledger id for every attempt of the same queued exchange. */
+    usageRunId?: string;
+}
+
+function partialAgentUsage(error: unknown): AgentUsage | null {
+    return agentUsageFromError(error);
 }
 
 /**
@@ -341,18 +547,19 @@ export async function generateSearchQueries(campaignId: number, userQuestion: st
             prompt
         });
 
-        const costEntry = buildAskCostEntry('ask_query_generation', ai.provider, ai.model, ai.usage);
+        const costEntry = buildAskCostEntry('ask_query_generation', ai.provider, ai.model, ai.usage, scopeForCampaign(campaignId));
         const parsed: any = ai.parsed || {};
         // Handles both a plain array ["q1","q2"] (legacy format) and a structured object
-        if (Array.isArray(parsed)) return { queries: parsed, wantsLastSessionRecap: false, costEntry };
+        if (Array.isArray(parsed)) return { queries: parsed, wantsLastSessionRecap: false, costEntry, answered: true };
         return {
             queries: Array.isArray(parsed.queries) ? parsed.queries : [],
             wantsLastSessionRecap: parsed.wantsLastSessionRecap === true,
-            costEntry
+            costEntry,
+            answered: true,
         };
     } catch (e) {
         console.warn('[AskBard] ⚠️ Generazione query fallita, uso la domanda diretta:', (e as Error).message);
-        return { queries: [userQuestion], wantsLastSessionRecap: false, costEntry: null };
+        return { queries: [userQuestion], wantsLastSessionRecap: false, costEntry: null, answered: false };
     }
 }
 
@@ -383,17 +590,136 @@ export interface AskBardResult {
     costEur: number | null;
     /** False when the answer provider failed and the returned text is only a fallback. */
     succeeded: boolean;
+    /** At least one paid-cloud response was received during this attempt. */
+    spent: boolean;
+    /**
+     * False when a later agent turn failed after an earlier one already
+     * answered. There is no durable chat checkpoint for that turn, so replaying
+     * it would buy it again.
+     */
+    retrySafe: boolean;
+    /** Last exact native state, ready for the next durable attempt. */
+    agentCheckpoint?: AgentCheckpoint;
+    /**
+     * Who actually answered, for the caller that has to label the message.
+     *
+     * It used to be resolved a second time by the caller, and two resolutions of
+     * the same thing can disagree: a table that changed its chat model *during*
+     * an exchange had the answer produced by the new model and labelled with the
+     * old one, because the label was read once at the start of the run while
+     * `getChatClient()` is consulted again at every paid call. Null when the
+     * exchange failed before a route existed — then the caller's own guess is
+     * all there is.
+     */
+    answeredBy: { provider: string; model: string } | null;
+    /**
+     * What went wrong, when something did.
+     *
+     * The fallback text stays the answer — Discord prints it and always has —
+     * but a caller that queues the exchange has to know *why* it failed: a
+     * provider that was not there is worth waiting for, an invalid key is not.
+     * Without this the two are the same empty answer.
+     */
+    failure?: unknown;
 }
 
-export async function askBard(campaignId: number, question: string, history: { role: 'user' | 'assistant', content: string }[] = []): Promise<AskBardResult> {
+/**
+ * The recorded appearance+personality card for any entity the question names.
+ *
+ * `entity_profile` is the structured, sourced dossier the sheet renders — the
+ * ground truth for how a subject looks and behaves. It is reached by neither
+ * the RAG fragments (which hold session summaries, not the card) nor, on its
+ * own, a tool call (the "Astrid Foe" bug: a tiefling invented for a subject
+ * whose card holds white hair, golden eyes and a rapier). Pre-injected into
+ * the prompt so the data is seen without depending on a tool call, and so
+ * `grounded`/`missing` can fire against real records — but a model that
+ * reaches for `get_npc_dossier`/`find_entities` anyway (`agent/tools.ts`)
+ * instead of reading this block must land on the same data, not the bare
+ * dossier row, so those tools carry it too.
+ *
+ * `entity_key` is the public short id for npc/location/artifact and the user id
+ * for a character (PC) — see `subjectFacts` in `bard/entityFacts.ts`.
+ */
+function collectProfileMentions(campaignId: number, lookupText: string): Array<{
+    type: string; name: string; line: string;
+}> {
+    const text = lookupText.toLowerCase();
+    const out: Array<{ type: string; name: string; line: string }> = [];
+
+    const push = (type: string, name: string, entry: EntityProfileEntry | null) => {
+        if (!entry) return;
+        const appearance = (entry.appearance_text || '').trim();
+        const personality = renderPersonality(entry);
+        if (!appearance && !personality) return;
+        const tag = entry.is_manual ? ' (hand-written)' : '';
+        const body = [appearance, personality].filter(Boolean).join('; ');
+        out.push({ type, name, line: `- ${name} (${type})${tag}: ${body}` });
+    };
+
+    // npc: the dossier matcher already resolves names+aliases to short_id.
+    for (const npc of findNpcDossierByName(campaignId, lookupText)) {
+        push('npc', npc.name, entityProfileRepository.getForEntity(campaignId, 'npc', npc.short_id));
+    }
+    // character (PC): keyed by the character's short id, retired ones included —
+    // a name in an old transcript belongs to whoever bore it then.
+    for (const c of getCampaignCharacters(campaignId, { includeRetired: true })) {
+        const name = (c.character_name || '').trim();
+        if (name && c.short_id && text.includes(name.toLowerCase())) {
+            push('character', name, entityProfileRepository.getForEntity(campaignId, 'character', c.short_id));
+        }
+    }
+    // location: keyed by short_id, match the micro location name.
+    for (const l of listAtlasEntries(campaignId)) {
+        const name = (l.micro_location || '').trim();
+        if (name && text.includes(name.toLowerCase())) {
+            push('location', name, entityProfileRepository.getForEntity(campaignId, 'location', l.short_id));
+        }
+    }
+    // artifact: keyed by short_id, match the name.
+    for (const a of listArtifacts(campaignId)) {
+        const name = (a.name || '').trim();
+        if (name && a.short_id && text.includes(name.toLowerCase())) {
+            push('artifact', name, entityProfileRepository.getForEntity(campaignId, 'artifact', a.short_id));
+        }
+    }
+
+    return out.slice(0, 5);
+}
+
+export async function askBard(
+    campaignId: number,
+    question: string,
+    history: { role: 'user' | 'assistant', content: string }[] = [],
+    options: AskBardOptions = {},
+): Promise<AskBardResult> {
     const costEntries: AiUsageLogInput[] = [];
 
-    const { queries: searchQueries, wantsLastSessionRecap, costEntry: queryGenCostEntry } = await generateSearchQueries(campaignId, question, history);
+    const search = options.searchPlan
+        ? { ...options.searchPlan, costEntry: null, answered: true }
+        : await generateSearchQueries(campaignId, question, history);
+    const { queries: searchQueries, wantsLastSessionRecap, costEntry: queryGenCostEntry } = search;
     if (queryGenCostEntry) costEntries.push(queryGenCostEntry);
+    // The checkpoint comes before the second paid call. If the process dies
+    // after this write, the next runner starts from the answer rather than
+    // buying query generation again.
+    if (!options.searchPlan && search.answered && options.onSearchPlan) {
+        await options.onSearchPlan({ queries: searchQueries, wantsLastSessionRecap });
+    }
     console.log(`[AskBard] 🧠 Query generate:`, searchQueries, wantsLastSessionRecap ? '(+ recap ultima sessione)' : '');
 
     const promises = searchQueries.map(q => searchKnowledge(campaignId, q, 3));
     const settled = await Promise.allSettled(promises);
+    // A query that fails is one the answer is no longer grounded in, and the
+    // answer still gets written: shorter, vaguer, and indistinguishable from an
+    // honest "the registers do not say". Whoever reads the log needs to know the
+    // Bard was answering from a fraction of what it asked for.
+    const failed = settled.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (failed.length > 0) {
+        console.warn(
+            `[AskBard] ⚠️ RAG_QUERIES_FAILED ${failed.length}/${settled.length} campaign=${campaignId}: `
+            + failed.map(r => (r.reason as Error)?.message ?? String(r.reason)).join(' | ')
+        );
+    }
     const results = settled
         .filter((r): r is PromiseFulfilledResult<string[]> => r.status === 'fulfilled')
         .map(r => r.value);
@@ -422,18 +748,21 @@ export async function askBard(campaignId: number, question: string, history: { r
             + uniqueContext.map(c => `...\\n${c}\\n...`).join("\\n")
         : "No specific memory found.";
 
-    // The recap (when requested) is the primary source for this question — it must
-    // NEVER be the one truncated for length: everything else is trimmed instead.
-    const MAX_CONTEXT_CHARS = 12000;
-    const memoriesBudget = Math.max(0, MAX_CONTEXT_CHARS - recapText.length);
-    if (memoriesText.length > memoriesBudget) {
-        memoriesText = memoriesText.substring(0, memoriesBudget) + "\n... [TEXT TRUNCATED]";
-    }
+    // The retrieved memories arrive whole. This used to hold everything to 12000 characters —
+    // about four thousand tokens — a budget from a time when the window was 32k; the fragments are
+    // already bounded by how many the search returns, and cutting the last one mid-sentence is
+    // exactly how the Bard came to answer confidently about a passage it could not finish reading.
+    // `MAX_CONTEXT_CHARS` can come back the day a model with a small window needs it, but as a
+    // share of that window rather than as a number.
 
     const contextText = memoriesText + recapText;
 
     const loc = getCampaignLocationById(campaignId);
-    let atmosphere = "You are the campaign's Bard. Answer in a neutral but evocative way.";
+    // The default, not just the tavern special-case: this bot is branded as a
+    // literal bard, and most locations (a hospital, a market, a road) match none
+    // of the 5 keyword sets below — "neutral but evocative" left the character
+    // with no voice at all for the common case, reading as a search engine.
+    let atmosphere = "You are the campaign's Bard: a boisterous, half-drunk storyteller who has heard every tale this table has to tell and loves retelling them, oaths and tangents included. You talk TO the player, like an old friend over a drink, never AT them like a report.";
 
     if (loc) {
         const micro = (loc.micro || "").toLowerCase();
@@ -469,6 +798,17 @@ export async function askBard(campaignId: number, question: string, history: { r
         socialContext += "These dossiers are the CURRENT, up-to-date ground truth for each character's status — a character's situation can change between sessions (e.g. betrayal, death, relocation), and this dossier always reflects the latest known state. If a retrieved transcript excerpt below conflicts with this dossier (e.g. describes an earlier, since-changed status), TRUST THE DOSSIER. Use the transcripts for narrative detail and color, not to override these facts.\n";
     }
 
+    // The recorded appearance/personality card for whatever the question is about
+    // — npc, character, location or artifact. This is the only path by which the
+    // structured, sourced dossier reaches the Bard, so a question about looks is
+    // answered from the card or not at all, never paraphrased into existence.
+    const profileMentions = collectProfileMentions(campaignId, npcLookupText);
+    if (profileMentions.length > 0) {
+        socialContext += "\n\n[[RECORDED APPEARANCE PROFILES]]\n";
+        socialContext += profileMentions.map(m => m.line).join('\n') + '\n';
+        socialContext += "These profiles are the campaign's ground truth for how a subject looks and behaves — each trait was extracted from a cited record, and a hand-written one was typed by the table. They outrank any transcript fragment for appearance and manner. If a trait is absent here, the records do not describe it: say so in \"missing\" rather than supplying one. Narrate them in your persona's voice — never repeat this list back field by field.\n";
+    }
+
     // Output language = the campaign's language (prompt in canonical English).
     const systemPrompt = BARD_AGENTIC_PROMPT(atmosphere, socialContext, contextText)
         + aiOutputDirective(getCampaignLocale(campaignId));
@@ -484,31 +824,66 @@ export async function askBard(campaignId: number, question: string, history: { r
     let grounded: boolean | null = null;
     let missing: string[] = [];
     let succeeded = true;
+    let retrySafe = true;
+    let failure: unknown;
+    let agentCheckpoint: AgentCheckpoint | undefined = options.agentCheckpoint ?? undefined;
+    let answerRoute: Awaited<ReturnType<typeof getChatClient>> | null = null;
     try {
         const route = await getChatClient();
+        answerRoute = route;
         // An extra bounded layer on top of the RAG already run above: a few targeted
         // tool calls at most, not an open agentic loop — predictable cost per exchange.
         const maxToolCalls = parseInt(process.env.ASKBARD_MAX_TOOL_CALLS || '2', 10);
-        const result = await withRetry(() => runAgent({
+        // Every provider-specific agent loop already retries a failed *call*.
+        // Wrapping the whole multi-turn agent retried successful tool turns too:
+        // in production the first turn bought two tool calls, the next got a
+        // 503, and this wrapper restarted the paid first turn three more times.
+        const result = await runAgent({
             name: 'AskBard',
             client: route.client,
             model: route.model,
             provider: route.provider,
             creds: route.creds,
+            scope: route.scope,
+            temperature: route.temperature,
+            contextTokens: route.contextTokens,
             maxTurns: 4,
+            // The default on Gemini 3.x is `high`, and it is what makes an answer
+            // take two minutes: a turn here produced 154 output tokens and still
+            // spent a minute thinking. This loop picks a tool and reports whether
+            // the records support an answer — the same shape of work `bio.ts` and
+            // `entityAppearance.ts` already settled on `medium` for. The voice pass
+            // is a separate call and is not affected.
+            reasoningEffort: route.reasoningEffort ?? 'medium',
             jsonMode: true,
             outputSchema: ASK_OUTPUT_SCHEMA,
             tools: createBardoTools(campaignId),
             requireToolUse: false,
             maxToolCalls,
             systemPrompt,
-            userPrompt
-        }));
+            userPrompt,
+            checkpoint: options.agentCheckpoint,
+            onCheckpoint: options.onAgentCheckpoint,
+        });
+        agentCheckpoint = result.checkpoint;
 
-        const answerCostEntry = buildAskCostEntry('ask_answer', route.provider, route.model, result.usage);
+        const answerCostEntry = buildAskCostEntry('ask_answer', route.provider, route.model, result.usage, scopeForCampaign(campaignId));
         if (answerCostEntry) costEntries.push(answerCostEntry);
 
         answer = result.output?.answer || t(getCampaignLocale(campaignId), 'rag.bardMute');
+        if (!result.output?.answer) {
+            // Same distinction the scene brief makes: running out of turns is
+            // not an honest empty answer. The turns were nevertheless paid,
+            // and cannot be replayed without a durable agent transcript.
+            succeeded = false;
+            retrySafe = Boolean(result.checkpoint);
+            // The loop spent its local turn budget, not its durable one. A
+            // checkpoint makes the next job attempt the next batch of turns.
+            failure = Object.assign(
+                new Error('The Bard needs another checkpointed turn batch to finish the answer'),
+                { status: 503 },
+            );
+        }
         // Absent means the model did not use the field, which is not the same as
         // a claim of groundedness — null says "it did not say", and the UI shows
         // nothing rather than a reassuring badge nobody earned.
@@ -519,10 +894,56 @@ export async function askBard(campaignId: number, question: string, history: { r
                 .map((gap: string) => gap.trim())
                 .slice(0, 5)
             : [];
+
+        // The voice pass. The agentic call above answers under `responseJsonSchema`,
+        // and constrained decoding costs it the persona entirely: probed against a
+        // real campaign, temperature, schema field order and a contrastive example
+        // each changed nothing, while the identical prompt and material generated as
+        // free text came back in full voice. So the facts are settled under the
+        // schema and the telling happens outside it. `grounded`/`missing` keep the
+        // values decided above: they describe facts, and the facts do not change here.
+        // Caught separately from the exchange itself: at this point a correct,
+        // grounded answer already exists, and a second call is a second thing that
+        // can fail. A styling call that times out must cost the player the styling,
+        // never the answer — falling into the outer catch would replace it with
+        // "the bard is foggy".
+        if (result.output?.answer) {
+            try {
+                const voice = await generateText({
+                    route,
+                    label: 'ask_voice',
+                    system: BARD_VOICE_PROMPT(atmosphere, socialContext, contextText)
+                        + aiOutputDirective(getCampaignLocale(campaignId)),
+                    prompt: answer,
+                    temperature: 0.9,
+                });
+                const voiceCostEntry = buildAskCostEntry('ask_voice', route.provider, route.model, voice.usage, scopeForCampaign(campaignId));
+                if (voiceCostEntry) costEntries.push(voiceCostEntry);
+                answer = keepVoicedAnswer(answer, voice.content, socialContext + contextText);
+            } catch (voiceError) {
+                console.warn('[AskBard] ⚠️ voice pass failed, keeping the plain answer:', voiceError);
+            }
+        }
     } catch (e) {
         console.error("[Chat] Errore:", e);
+        agentCheckpoint = agentCheckpointFromError(e) ?? agentCheckpoint;
+        const partial = partialAgentUsage(e);
+        if (partial && answerRoute) {
+            const partialCostEntry = buildAskCostEntry(
+                'ask_answer_partial',
+                answerRoute.provider,
+                answerRoute.model,
+                partial,
+                scopeForCampaign(campaignId),
+            );
+            if (partialCostEntry) costEntries.push(partialCostEntry);
+        }
+        // A failure before the first paid answer is free to retry; a failure
+        // after one is safe only when that provider-native state was persisted.
+        retrySafe = !partial || Boolean(agentCheckpoint);
         answer = t(getCampaignLocale(campaignId), 'rag.bardFoggy');
         succeeded = false;
+        failure = e;
     }
 
     const totalCostUsd = costEntries.reduce((sum, e) => sum + e.costUSD, 0);
@@ -549,10 +970,7 @@ export async function askBard(campaignId: number, question: string, history: { r
                 exchangeRateFetchedAt: snapshot.exchangeRateFetchedAt,
             };
         });
-        aiUsageRepository.logSessionUsage('ASK', guildId, campaignId, entriesWithEuro);
-        if (guildId && totalCostUsd > 0) {
-            tenantRepository.addAiCost(guildId, totalCostUsd, totalEuroCost.costEur);
-        }
+        aiUsageRepository.logSessionUsage(options.usageRunId ?? 'ASK', guildId, campaignId, entriesWithEuro);
     }
 
     // The log is ALWAYS present (even at $0/local provider) — the [AskBard][COST]
@@ -568,5 +986,17 @@ export async function askBard(campaignId: number, question: string, history: { r
         `${breakdown || '(nessuna chiamata a pagamento)'}`,
     );
 
-    return { answer, grounded, missing, costUsd: totalCostUsd, costEur: totalEuroCost.costEur, succeeded };
+    return {
+        answer,
+        grounded,
+        missing,
+        costUsd: totalCostUsd,
+        costEur: totalEuroCost.costEur,
+        succeeded,
+        spent: costEntries.length > 0,
+        retrySafe,
+        ...(agentCheckpoint ? { agentCheckpoint } : {}),
+        answeredBy: answerRoute ? { provider: answerRoute.provider, model: answerRoute.model } : null,
+        failure,
+    };
 }

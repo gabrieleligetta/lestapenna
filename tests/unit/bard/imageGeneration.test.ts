@@ -17,6 +17,12 @@ jest.mock('../../../src/bard/ai/credentials', () => ({
     flagCredential: (...args: unknown[]) => mockFlagCredential(...args),
 }));
 
+const mockCreateInteraction: any = jest.fn();
+jest.mock('../../../src/bard/ai/geminiInteractions', () => ({
+    ...jest.requireActual('../../../src/bard/ai/geminiInteractions'),
+    createInteraction: (...a: unknown[]) => mockCreateInteraction(...a),
+}));
+
 const mockGenerateImages: any = jest.fn();
 const mockGenerateContent: any = jest.fn();
 jest.mock('../../../src/bard/geminiNativeGenerate', () => ({
@@ -28,7 +34,10 @@ jest.mock('../../../src/bard/geminiNativeGenerate', () => ({
     }),
 }));
 
-import { generateImage, ImageRefusedError, MAX_REFERENCE_IMAGES } from '../../../src/bard/llm/image';
+import { generateImage, ImageRefusedError } from '../../../src/bard/llm/image';
+import { wipeDatabase } from '../../../src/db/maintenance';
+import { tenantAiSettingsRepository } from '../../../src/db/repositories/TenantAiSettingsRepository';
+import { MAX_REFERENCE_IMAGES_CEILING } from '../../../src/bard/imageReferences';
 import type { ProviderRoute } from '../../../src/bard/llm/generate';
 
 const scope = { guildId: 'g1' };
@@ -53,6 +62,10 @@ const PIXEL = Buffer.from('a picture').toString('base64');
 
 beforeEach(() => {
     jest.clearAllMocks();
+    // The image route now asks which Gemini API this table speaks, and that
+    // question is answered from `tenant_ai_settings`. Wiping is also what keeps
+    // the transport chosen by one case out of the next one.
+    wipeDatabase();
 });
 
 describe('generateImage', () => {
@@ -134,7 +147,9 @@ describe('generateImage', () => {
                 // Both modalities: asking for IMAGE alone makes some models in
                 // this family answer with a written description instead.
                 responseModalities: ['TEXT', 'IMAGE'],
-                imageConfig: expect.objectContaining({ aspectRatio: '3:4' }),
+                // The ratio the card renders a portrait in, so nothing is
+                // trimmed by the slot after the picture has been paid for.
+                imageConfig: expect.objectContaining({ aspectRatio: '4:5' }),
             }),
         }));
     });
@@ -280,7 +295,10 @@ describe('reference images', () => {
         expect(parts.filter((part: any) => part.inlineData)
             .map((part: any) => Buffer.from(part.inlineData.data, 'base64').toString()))
             .toEqual(['house style', 'livery', 'her last portrait']);
-        expect(parts[0].text).toContain('Allowed roles: whole_image');
+        // Named where it is attached, not only in the contract at the far end of
+        // the prompt: this is the one place the model is looking at the picture.
+        expect(parts[0].text).toBe('Input image 1 follows: house style.'
+            + ' Allowed roles for house style: whole_image.');
         // The final instruction carries both the requested picture and the
         // provider-neutral contract that limits what each input contributes.
         expect(parts[parts.length - 1].text).toContain('her portrait');
@@ -302,19 +320,61 @@ describe('reference images', () => {
         expect(mockGenerateContent.mock.calls[0][0].contents).toBe('her portrait');
     });
 
-    it('rejects references above the product cap instead of silently dropping paid inputs', async () => {
+    it('rejects references above what the model takes, instead of silently dropping paid inputs', async () => {
         mockGenerateContent.mockResolvedValue({
             candidates: [{ content: { parts: [{ inlineData: { data: PIXEL, mimeType: 'image/png' } }] } }],
             usageMetadata: {},
         });
 
+        // Twelve is inside this model's fourteen inputs but far outside its five
+        // identities, and the default role is `whole_image` — an identity tag.
         await expect(generateImage({
             route: geminiRoute('gemini-3-pro-image'),
             prompt: 'her portrait',
             shape: 'portrait',
             referenceImages: Array.from({ length: 12 }, (_, index) => reference(`ref-${index}`)),
-        })).rejects.toThrow(`At most ${MAX_REFERENCE_IMAGES}`);
+        })).rejects.toThrow('at most 5 identity references');
         expect(mockGenerateContent).not.toHaveBeenCalled();
+    });
+
+    it('refuses a list no model could take', async () => {
+        await expect(generateImage({
+            route: geminiRoute('gemini-3-pro-image'),
+            prompt: 'her portrait',
+            shape: 'portrait',
+            referenceImages: Array.from({ length: 17 }, (_, index) => reference(`ref-${index}`)),
+        })).rejects.toThrow(`At most ${MAX_REFERENCE_IMAGES_CEILING}`);
+        expect(mockGenerateContent).not.toHaveBeenCalled();
+    });
+
+    /*
+     * The cap used to be six for everybody, which is a number of ours mistaken
+     * for a number of theirs: a party of five plus the artefact plus the room is
+     * seven, and it was refused by us, not by Google.
+     */
+    it('lets a whole cast through on a model that takes fourteen inputs', async () => {
+        mockGenerateContent.mockResolvedValue({
+            candidates: [{ content: { parts: [{ inlineData: { data: PIXEL, mimeType: 'image/png' } }] } }],
+            usageMetadata: {},
+        });
+
+        const cast = [
+            ...Array.from({ length: 5 }, (_, index) => ({
+                ...reference(`pc-${index}`),
+                roles: ['subject_identity' as const],
+            })),
+            { ...reference('artefact'), roles: ['form' as const] },
+            { ...reference('room'), roles: ['background' as const] },
+        ];
+
+        await generateImage({
+            route: geminiRoute('gemini-3-pro-image'),
+            prompt: 'the party finds it',
+            shape: 'landscape',
+            referenceImages: cast,
+        });
+
+        expect(mockGenerateContent).toHaveBeenCalledTimes(1);
     });
 
     it('asks for a bigger picture only where the model honours the request', async () => {
@@ -467,5 +527,94 @@ describe('a provider having a bad minute', () => {
 
         expect(mockGenerateContent).toHaveBeenCalledTimes(1);
         expect(mockFlagCredential).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('the Interactions transport, when the table selects it', () => {
+    /** The table's setting is what routes the call; nothing else changes. */
+    function onInteractions() {
+        tenantAiSettingsRepository.put('guild', scope.guildId, {
+            features: { geminiTransport: 'interactions', serviceTier: 'flex' },
+        } as any);
+    }
+
+    it('draws through interactions.create and never touches generateContent', async () => {
+        onInteractions();
+        mockCreateInteraction.mockResolvedValue({
+            id: 'v1_a',
+            status: 'completed',
+            steps: [{ type: 'model_output', content: [{ type: 'image', mime_type: 'image/jpeg', data: PIXEL }] }],
+            usage: {
+                total_input_tokens: 1140,
+                total_output_tokens: 1439,
+                output_tokens_by_modality: [{ modality: 'image', tokens: 1120 }],
+            },
+        });
+
+        const result = await generateImage({
+            route: geminiRoute('gemini-3.1-flash-lite-image'),
+            prompt: 'a plush on a doorstep',
+            shape: 'landscape',
+        });
+
+        expect(mockGenerateContent).not.toHaveBeenCalled();
+        expect(result.mimeType).toBe('image/jpeg');
+        // The picture's own tokens, which generateContent cannot separate from the
+        // prose the model wrote around it.
+        expect(result.imageTokens).toBe(1120);
+
+        const request = mockCreateInteraction.mock.calls[0][1];
+        expect(request.image).toEqual({ aspect_ratio: '16:9', image_size: '1K' });
+        expect(request.serviceTier).toBe('flex');
+    });
+
+    it('sends the references before the words, as the other transport does', async () => {
+        onInteractions();
+        mockCreateInteraction.mockResolvedValue({
+            id: 'v1_a',
+            status: 'completed',
+            steps: [{ type: 'model_output', content: [{ type: 'image', data: PIXEL }] }],
+        });
+
+        await generateImage({
+            // A model that may carry identity references: the lite one refuses them,
+            // and that refusal belongs to the contract, not to the transport.
+            route: geminiRoute('gemini-3-pro-image'),
+            prompt: 'her portrait',
+            shape: 'portrait',
+            referenceImages: [{
+                bytes: Buffer.from('ref'),
+                mimeType: 'image/png',
+                roles: ['subject_identity'],
+                id: 'media:1',
+                scope: 'entity',
+                label: 'Kishot',
+                instruction: null,
+                priority: 1,
+            }],
+        });
+
+        const input = mockCreateInteraction.mock.calls[0][1].input;
+        expect(input[0]).toMatchObject({
+            type: 'text',
+            text: 'Input image 1 follows: Kishot. Allowed roles for Kishot: subject_identity.',
+        });
+        expect(input[1]).toMatchObject({ type: 'image', mime_type: 'image/png' });
+        // The words are the instruction and the pictures are the material.
+        expect(input[input.length - 1]).toMatchObject({ type: 'text', text: expect.stringContaining('her portrait') });
+    });
+
+    it('treats a reply with no picture as a refusal, not as an empty success', async () => {
+        onInteractions();
+        mockCreateInteraction.mockResolvedValue({ id: 'v1_a', status: 'failed', steps: [] });
+
+        // No status, so `worthAnotherAttempt` says no and this fails at once
+        // rather than paying for two more draws.
+        await expect(generateImage({
+            route: geminiRoute('gemini-3.1-flash-lite-image'),
+            prompt: 'her portrait',
+            shape: 'portrait',
+        })).rejects.toBeInstanceOf(ImageRefusedError);
+        expect(mockCreateInteraction).toHaveBeenCalledTimes(1);
     });
 });

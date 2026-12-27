@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Paginated, page, paginateArray, type PaginationParams } from '../../common/pagination';
+import { sessionRepository } from '../../../db/repositories/SessionRepository';
 
 /**
  * The common shape of every `*_history` row.
@@ -21,6 +22,15 @@ export class HistoryEventDto {
     @ApiPropertyOptional({ nullable: true })
     session_id!: string | null;
 
+    /**
+     * The number of the session the event came from, resolved from `session_id`.
+     * The id is a UUID and means nothing to a reader; the number is what the
+     * diary, the Discord recap and the table itself call that evening.
+     * `null` when the session has no number yet, or is gone.
+     */
+    @ApiPropertyOptional({ nullable: true })
+    session_number!: number | null;
+
     @ApiPropertyOptional({ nullable: true, description: 'Epoch milliseconds.' })
     timestamp!: number | null;
 
@@ -31,7 +41,7 @@ export class HistoryEventDto {
      * This event's contribution to the entity's alignment.
      *
      * It exists only on `npc_history`, `character_history` and `faction_history`:
-     * it is the −10..+10 scale that `computeAggregatedAlignmentScore` averages to
+     * it is the −10..+10 scale that `computeAggregatedAlignmentScore` sums to
      * produce the score the bar shows. Until now neither interface showed it, so
      * the bar looked handed down from above and there was no way to understand —
      * nor to correct — which event had moved it.
@@ -42,6 +52,28 @@ export class HistoryEventDto {
 
     @ApiPropertyOptional({ nullable: true, minimum: -10, maximum: 10 })
     ethical_weight!: number | null;
+
+    @ApiPropertyOptional({ nullable: true, minimum: -50, maximum: 50 })
+    reputation_change_value!: number | null;
+
+    /**
+     * Set on a faction's timeline for a member's action on its behalf: the
+     * event lives in that member's history (and is corrected there), and is
+     * shown here because the faction's alignment is computed from it too.
+     */
+    @ApiPropertyOptional({ type: () => HistoryEventSourceDto, nullable: true })
+    source?: HistoryEventSourceDto | null;
+}
+
+export class HistoryEventSourceDto {
+    @ApiProperty({ enum: ['npcs', 'characters'] })
+    entityType!: 'npcs' | 'characters';
+
+    @ApiPropertyOptional({ nullable: true })
+    shortId!: string | null;
+
+    @ApiProperty()
+    name!: string;
 }
 
 export class PaginatedHistoryEventDto extends Paginated(HistoryEventDto) {}
@@ -56,6 +88,8 @@ interface HistoryRow {
     is_manual?: number;
     moral_weight?: number | null;
     ethical_weight?: number | null;
+    reputation_change_value?: number | null;
+    source?: HistoryEventSourceDto | null;
 }
 
 /**
@@ -74,16 +108,23 @@ interface HistoryRow {
  */
 export function toEventPage(rows: HistoryRow[], pagination: PaginationParams) {
     const sorted = [...rows].sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0) || (b.id ?? 0) - (a.id ?? 0));
-    const items = paginateArray(sorted, pagination).map(
+    const pageRows = paginateArray(sorted, pagination);
+    const numbers = sessionRepository.getSessionNumbers(
+        pageRows.map((row) => row.session_id).filter((id): id is string => Boolean(id)),
+    );
+    const items = pageRows.map(
         (row): HistoryEventDto => ({
             id: row.id ?? 0,
             description: row.description,
             event_type: row.event_type,
             session_id: row.session_id ?? null,
+            session_number: (row.session_id && numbers.get(row.session_id)) || null,
             timestamp: row.timestamp ?? null,
             is_manual: row.is_manual ?? 0,
             moral_weight: row.moral_weight ?? null,
             ethical_weight: row.ethical_weight ?? null,
+            reputation_change_value: row.reputation_change_value ?? null,
+            ...(row.source ? { source: row.source } : {}),
         }),
     );
     return page(items, rows.length, pagination);

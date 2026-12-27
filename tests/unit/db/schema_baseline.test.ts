@@ -12,6 +12,8 @@ import { db, initDatabase } from '../../../src/db';
 import { wipeDatabase } from '../../../src/db/maintenance';
 import { campaignRepository } from '../../../src/db/repositories/CampaignRepository';
 import { bestiaryRepository } from '../../../src/db/repositories/BestiaryRepository';
+import { createHash } from 'crypto';
+import { MIGRATIONS } from '../../../src/db/migrations';
 
 function columnNames(table: string): string[] {
     return (db.pragma(`table_info(${table})`) as Array<{ name: string }>).map(c => c.name);
@@ -44,8 +46,24 @@ describe('Schema baseline', () => {
         expect(after).toEqual(before);
     });
 
-    it('parte da user_version 0: non esiste alcuna migrazione da applicare', () => {
-        expect(db.pragma('user_version', { simple: true })).toBe(0);
+    it('keeps the exact fresh-schema contract while its source is reorganized', () => {
+        // FTS shadow tables are SQLite implementation details and their stored
+        // SQL changes between engine builds. The virtual table is our contract;
+        // the engine-owned `knowledge_fts_*` tables are not.
+        const objects = db.prepare(
+            `SELECT type, name, sql FROM sqlite_master
+             WHERE name NOT LIKE 'sqlite_%'
+               AND (name = 'knowledge_fts' OR name NOT GLOB 'knowledge_fts_*')
+             ORDER BY type, name`,
+        ).all();
+        const digest = createHash('sha256').update(JSON.stringify(objects)).digest('hex');
+
+        expect(digest).toBe('be74fbdc9c2979bed00ba2a4697adcb5b2d13fdbeaced2188d26491b76cdb3f6');
+    });
+
+    it('ends at the last migration: user_version records every step applied', () => {
+        const last = Math.max(1000, ...MIGRATIONS.map(migration => migration.version));
+        expect(db.pragma('user_version', { simple: true })).toBe(last);
     });
 
     it('no longer carries the legacy bestiary.count column', () => {
@@ -54,7 +72,7 @@ describe('Schema baseline', () => {
         const campaignId = campaignRepository.createCampaign('guild-bestiary-fresh', 'Fresh Bestiary');
         bestiaryRepository.upsertMonster(campaignId, 'Goblin', 'ALIVE', 'session-fresh');
 
-        const monster = bestiaryRepository.getMonsterByName(campaignId, 'Goblin');
+        const monster = bestiaryRepository.findMonsterByName(campaignId, 'Goblin');
         expect(monster).toMatchObject({ name: 'Goblin', status: 'ALIVE', session_id: 'session-fresh' });
         expect(monster).not.toHaveProperty('count');
     });
@@ -107,9 +125,13 @@ describe('Schema baseline', () => {
         db.prepare('UPDATE campaigns SET embedding_model = NULL, embedding_dimension = NULL WHERE id = ?')
             .run(campaignId);
         db.prepare(`
-            INSERT INTO knowledge_fragments (campaign_id, content, embedding_json, embedding_model, vector_dimension)
-            VALUES (?, 'un ricordo', '[0.1]', 'nomic-embed-text', 768)
+            INSERT INTO knowledge_fragments (campaign_id, content, embedding, embedding_model, vector_dimension)
+            VALUES (?, 'un ricordo', X'0000803F', 'nomic-embed-text', 768)
         `).run(campaignId);
+
+        // A database from before the runner: user_version below 1000.
+
+        db.pragma('user_version = 0');
 
         initDatabase();
 
@@ -119,8 +141,53 @@ describe('Schema baseline', () => {
         expect(campaign.embedding_dimension).toBe(768);
     });
 
+    /**
+     * The vector lived twice: as a BLOB and as the same numbers in text. The
+     * text copy was 64 KB a row against the BLOB's 12 — half of the production
+     * database — and the migration that drops it must never be the thing that
+     * loses somebody's memory.
+     */
+    describe('dropping the redundant embedding_json', () => {
+        it('is gone from a database built from the baseline, and stays gone', () => {
+            expect(columnNames('knowledge_fragments')).not.toContain('embedding_json');
+            // A database from before the runner: user_version below 1000.
+            db.pragma('user_version = 0');
+            initDatabase(); // idempotent: a second pass finds nothing to drop
+            expect(columnNames('knowledge_fragments')).not.toContain('embedding_json');
+        });
+
+        it('refuses to drop it while a fragment has no usable BLOB', () => {
+            // The one case where the text copy is the only vector there is. The
+            // migration has to leave it alone and say so, because the way out is
+            // recomputing the vector, not deleting the row.
+            db.exec('ALTER TABLE knowledge_fragments ADD COLUMN embedding_json TEXT');
+            db.prepare('DELETE FROM knowledge_fragments').run();
+            const campaignId = campaignRepository.createCampaign('gilda-senza-blob', 'Campagna a metà');
+            db.prepare(`
+                INSERT INTO knowledge_fragments (campaign_id, content, embedding, embedding_json, embedding_model, vector_dimension)
+                VALUES (?, 'un ricordo', NULL, '[0.1]', 'nomic-embed-text', 768)
+            `).run(campaignId);
+
+            // A database from before the runner: user_version below 1000.
+
+            db.pragma('user_version = 0');
+
+            initDatabase();
+            expect(columnNames('knowledge_fragments')).toContain('embedding_json');
+
+            // Once every fragment has its BLOB, the same migration goes through.
+            db.prepare('UPDATE knowledge_fragments SET embedding = X\'0000803F\'').run();
+            // A database from before the runner: user_version below 1000.
+            db.pragma('user_version = 0');
+            initDatabase();
+            expect(columnNames('knowledge_fragments')).not.toContain('embedding_json');
+        });
+    });
+
     it('does not invent a model for a campaign that never indexed anything', () => {
         const campaignId = campaignRepository.createCampaign('gilda-vuota', 'Campagna nuova');
+        // A database from before the runner: user_version below 1000.
+        db.pragma('user_version = 0');
         initDatabase();
 
         const campaign = db.prepare('SELECT embedding_model FROM campaigns WHERE id = ?')

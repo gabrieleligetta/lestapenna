@@ -36,9 +36,8 @@ export class AiScopeMissingError extends Error {
 
     constructor() {
         super(
-            'Nessuno scope AI ambientale: non si sa quale tavolo paga questa ' +
-            'chiamata. Il punto d\'ingresso deve entrare in runWithAiScope() ' +
-            'con la gilda giusta.',
+            'No ambient AI scope: there is no way to tell which table pays for this ' +
+            'call. The entry point has to enter runWithAiScope() with the right guild.',
         );
         this.name = 'AiScopeMissingError';
     }

@@ -1,0 +1,4 @@
+# The Redis tag can lag Alpine security fixes, including BusyBox.
+FROM redis:8-alpine
+ARG OS_PATCH_DATE
+RUN apk upgrade --no-cache

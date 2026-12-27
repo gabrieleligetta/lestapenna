@@ -15,7 +15,7 @@
 <main class="legal-shell">
 <a class="legal-back" href="/">← Back to Lestapenna</a>
 <h1>Terms of Service</h1>
-<p class="legal-meta">Last updated: 12 August 2026</p>
+<p class="legal-meta">Last updated: 27 December 2026</p>
 
 <h2>1. The service</h2>
 <p>Lestapenna ("the Bot") records tabletop role-playing sessions held in Discord
@@ -37,21 +37,24 @@ that licence grants you; where the two disagree, the licence prevails.</p>
 
 <h2>2. Eligibility and responsibility</h2>
 <ul>
-    <li><strong>You must be at least 13 years old</strong>, or older if the law of your
-        country sets a higher minimum age, both to use the Bot and to take part in a
-        recorded session. This mirrors Discord's own Terms of Service, and it applies to
-        everyone in the voice channel, not only to whoever runs the commands.</li>
+    <li><strong>You must be at least 18 years old</strong> to use the Bot or the web app and
+        to be recorded. You declare it before doing any of them, and it applies to
+        everyone who agrees to be recorded, not only to whoever runs the commands. A
+        false declaration is a violation of these terms.</li>
     <li>You must comply with Discord's own Terms of Service and Community Guidelines.</li>
-    <li>Server administrators are responsible for obtaining participants' consent to
-        recording, as described in the <a href="/privacy">Privacy Policy</a>.</li>
+    <li>The Bot records only the people who press the button to agree, as described in the
+        <a href="/privacy">Privacy Policy</a>. Server administrators must tell their table
+        beforehand, and must not pressure anyone into agreeing.</li>
+    <li>The operator may limit the instance to authorised servers. On the others the Bot
+        neither records nor answers, except to give people their data or erase it.</li>
     <li>You may not use the Bot to record people without their knowledge or for any
         unlawful purpose.</li>
 </ul>
 
 <h2>2a. Reporting a problem</h2>
 <p>If something is broken, or if the Bot is being misused on a server, tell us:
-<code>$report</code> (<code>$segnala</code>) from Discord, the red button in the web
-app, or the address in section 9. Reports are read and acted on.</p>
+the red button in the web app, or the address in section 9, which needs no
+account. Reports are read and acted on.</p>
 
 <h2>3. AI keys and what they cost you</h2>
 <ul>
@@ -66,6 +69,17 @@ app, or the address in section 9. Reports are read and acted on.</p>
     <li>Keys you entrust to the instance are encrypted at rest and are never returned by
         any endpoint. You can replace or delete them at any time. Their validity, their
         credit and their spending limits remain your responsibility.</li>
+    <li><strong>You bring your own storage too.</strong> The recordings and the pictures
+        your table generates go to a bucket on an account you hold, with the provider
+        and in the region you choose. The instance keeps no copy of them. A free plan
+        is enough for a table, and nothing can be recorded until you have connected
+        one — there is no shared storage to fall back on. The credentials, like the AI
+        keys, are encrypted at rest and never returned by any endpoint; their validity,
+        their capacity and their bill remain yours.</li>
+    <li><strong>Follow your provider's own terms.</strong> In particular, Google requires
+        everyone who uses the Gemini API to be 18 or older, and its paid services for
+        applications offered in the European Economic Area, Switzerland or the United
+        Kingdom.</li>
     <li>If you self-host, no key of yours reaches us at all.</li>
     <li>Voluntary sponsorship through GitHub Sponsors is a donation to the author's work.
         It buys no feature, no priority and no service level: everything is free for
@@ -81,27 +95,32 @@ buck — it is the correct allocation, and it comes with obligations on our side
 <ul>
     <li><strong>Purpose limitation.</strong> Audio and transcripts are processed only to
         produce the transcript, the recap and the campaign archive of that table. They
-        are never used to train models, never sold, never shared for anyone's marketing.</li>
-    <li><strong>Retention.</strong> Raw audio is deleted automatically after 30 days, or
-        sooner once the session archive exists. Transcripts and campaign data are kept
-        while the server keeps using the Bot, so its archive keeps working.</li>
+        are not used to train models, unless the recording notice of your server says so
+        before you agree; never sold, never shared for anyone's marketing.</li>
+    <li><strong>Retention is yours to set, because the storage is yours.</strong> By
+        default raw audio is deleted automatically after 30 days, or sooner once the
+        session archive exists. A server administrator may lengthen that period, or
+        switch the automatic cleanup off altogether — in which case nothing is removed
+        for you, the recordings of your players' voices stay on your bucket until you
+        delete them, and keeping them no longer than you need them becomes your duty as
+        controller rather than a default we apply on your behalf. The choice is recorded
+        with who made it and when. Transcripts and campaign data are kept while the
+        server keeps using the Bot, so its archive keeps working.</li>
     <li><strong>Sub-processors</strong> are listed in full in the
         <a href="/privacy">Privacy Policy</a>. Where you self-host, most of them disappear.</li>
     <li><strong>Security.</strong> Provider keys are encrypted at rest with per-tenant
         derived keys; no endpoint ever returns their value.</li>
     <li><strong>Deletion.</strong> Anyone at the table can erase their own data with
-        <code>$forgetme</code>, and get a copy of it with <code>$mydata</code>, without
-        asking us or anyone else. An administrator can erase the whole server with
-        <code>$eraseserver</code>. <strong>Removing the Bot from a server erases that
+        <code>/forgetme</code>, and get a copy of it with <code>/mydata</code>, without
+        asking us or anyone else. <strong>Removing the Bot from a server erases that
         server's data automatically</strong> — recordings, transcripts, recaps and every
         stored file.</li>
 </ul>
 <p><strong>What remains yours to do:</strong> tell the people at your table that the
-session is being recorded, and let anyone who does not want to take part step out. The
-Bot makes this as visible as it can — it marks its own name while recording, refuses to
-record at all if it cannot display that marker, and posts a notice in the channel
-naming the commands to get a copy of your data or erase it — but it cannot obtain
-consent on your behalf.</p>
+sessions are recorded, respect whoever does not want to be, and — since the bucket is
+yours — keep what is on it no longer than you need it. The Bot asks each person for their
+consent, records nobody who has not given it, marks its own name while recording, and
+refuses to start if it can show neither that marker nor the notice.</p>
 
 <h2>4. AI-generated content</h2>
 <p>Summaries, transcripts, and other generated content may contain errors. The
@@ -137,7 +156,7 @@ general obligation to monitor them. That is the honest description of how this w
 and it is the reason section 4b exists: we cannot know that something should not be
 there until somebody tells us, and when somebody does, we act.</p>
 <p>You can delete any picture yourself from the sheet it is attached to. Everything you
-uploaded also goes with <code>$forgetme</code>, with the campaign, and with the server
+uploaded also goes with <code>/forgetme</code>, with the campaign, and with the server
 when the Bot is removed — from the database and from the file storage alike.</p>
 <p>If a third party brings a claim against us because of material you uploaded, you
 are responsible for it and will hold us harmless, <strong>to the extent the applicable
@@ -169,6 +188,33 @@ we are not liable for it — the position the Digital Services Act (Regulation (
 2022/2065, Article 6) gives a hosting service. Acting promptly once we <em>do</em> know
 is the other half of that arrangement, and it is the half we owe you.</p>
 
+<p>Generated content is labelled as such where you see it: the recaps posted
+in Discord and sent by email say they were written by AI, pictures drawn by a model
+carry an «AI» mark in the application, and the Bard's chat says that you are talking
+to an AI. Pictures drawn by a model also carry the mark inside the file itself, as
+the standard IPTC <em>DigitalSourceType</em> field, so that software can recognise
+them too.</p>
+
+<h2>4c. The EU AI Act</h2>
+<p>Lestapenna is an AI system within the meaning of the EU Artificial Intelligence
+Act (Regulation (EU) 2024/1689). It is not a high-risk system, and it does none of
+the things the Act prohibits: no emotion recognition, no biometric identification —
+who said what is known from the separate audio stream Discord gives each participant,
+never from their voice. What applies is the transparency obligation of Article 50,
+and section 4 above is how we meet it.</p>
+<p>Two things are yours, not ours:</p>
+<ul>
+    <li><strong>Publishing outside your table.</strong> If you take a picture
+        drawn here and publish it, and it shows a real person — because you used
+        their photograph as a reference — you must disclose that it was generated by
+        AI (Article 50(4)). A portrait of an invented character used at your own table
+        is not that case. Remember too that section 4a forbids uploading photographs
+        of people who have not agreed to be there.</li>
+    <li><strong>Self-hosting.</strong> If you run your own instance for others,
+        you are the provider of that instance under the Act, and these obligations
+        are yours for it. The marking described above is in the code you run.</li>
+</ul>
+
 <h2>5. Availability and limitations</h2>
 <p>The service is provided <strong>"as is" and "as available", without warranty of any
 kind</strong>, express or implied, including any warranty of merchantability, fitness for
@@ -194,7 +240,7 @@ be limited by law, including for wilful misconduct or gross negligence.</p>
 
 <h2>8. Changes</h2>
 <p>We may update these terms; material changes will be announced via the Bot or
-the website. Continued use after changes constitutes acceptance.</p>
+the website, and the web app asks you to accept the new version before you go on.</p>
 
 <h2>9. Contact</h2>
 <p>Operator of Lestapenna — <a href="mailto:info@lestapenna.quest">info@lestapenna.quest</a></p>

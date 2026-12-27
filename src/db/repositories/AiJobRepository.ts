@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { db } from '../client';
+import { resourceProtection } from '../../services/resourceProtection';
 
 /**
  * The register of on-demand AI work.
@@ -11,14 +12,45 @@ import { db } from '../client';
  *  - the partial unique index `idx_ai_job_active` makes a second live job on the
  *    same target impossible, which is what the per-process `Set`s could not do
  *    across a restart;
- *  - there is no method that re-runs anything. `failInterrupted()` closes jobs a
- *    crash left behind and closes them as *failed*, because a call that may
- *    already have been charged must never be repeated on its own.
+ *  - nothing re-runs a call that may have been charged. `failInterrupted()`
+ *    closes what a crash left behind as *failed*, and `requeue()` — the one
+ *    path back to `queued` — is reserved by the runner for a provider that was
+ *    never there.
  */
 
-export type AiJobKind = 'image' | 'appearance' | 'quest-audit' | 'character-bio';
+/**
+ * Every kind of work the register knows, in one list.
+ *
+ * A list and not a bare union: the API's schema enumerates it too, and when the
+ * two were written out separately the DTO quietly went one kind out of date.
+ */
+export const AI_JOB_KINDS = [
+    'image',
+    /** A picture of the campaign that belongs to no one entity. */
+    'scene',
+    'appearance',
+    'quest-audit',
+    'faction-rebuild',
+    'character-bio',
+    /** One exchange with the Bard, from the web chat. */
+    'ask',
+    /** Rewriting a campaign's memory onto another embedding model. */
+    'embedding-reindex',
+    /**
+     * Writing the cards the memory still owed.
+     *
+     * The only kind nobody asks for: an hourly pass enqueues it when a campaign has
+     * entities waiting. A job like the others on purpose — it spends on the table's
+     * provider account, so it belongs where every other spend is already visible, with the
+     * same cost line, the same retries and the same cancel. Its `requested_by` is empty
+     * because it belongs to the table rather than to whoever happened to be logged in.
+     */
+    'rag-sweep',
+] as const;
 
-export type AiJobTargetType = 'npc' | 'location' | 'character' | 'artifact' | 'campaign';
+export type AiJobKind = typeof AI_JOB_KINDS[number];
+
+export type AiJobTargetType = 'npc' | 'location' | 'character' | 'artifact' | 'monster' | 'campaign';
 
 export type AiJobStatus =
     /** Written, not yet picked up. Nothing has been spent. */
@@ -29,6 +61,8 @@ export type AiJobStatus =
     | 'awaiting_review'
     | 'succeeded'
     | 'discarded'
+    /** The requester stopped it while it was still waiting in the queue. */
+    | 'cancelled'
     | 'failed'
     /** Nobody decided in time; the artifact is gone, the record stays. */
     | 'expired';
@@ -50,7 +84,7 @@ export type AiJobErrorKind =
 
 /** The states from which nothing more happens on its own. */
 export const TERMINAL_AI_JOB_STATUSES: readonly AiJobStatus[] = [
-    'succeeded', 'discarded', 'failed', 'expired',
+    'succeeded', 'discarded', 'cancelled', 'failed', 'expired',
 ];
 
 export interface AiJobRow {
@@ -63,6 +97,10 @@ export interface AiJobRow {
     requested_by: string;
     status: AiJobStatus;
     params_json: string;
+    /** How many times the provider could not be reached for this row. */
+    attempts: number;
+    /** When it is due again, while it waits for a provider that was not there. */
+    next_attempt_at: number | null;
     result_json: string | null;
     result_original_key: string | null;
     result_display_key: string | null;
@@ -106,6 +144,25 @@ export class ActiveJobExistsError extends Error {
 
 const ACTIVE = `status IN ('queued', 'running')`;
 
+/**
+ * Work nobody asked for, at a table this person runs.
+ *
+ * A job with no requester belongs to the campaign rather than to a person — today that is
+ * the card sweep, which the system queues on its own and which spends on the table's
+ * provider account. It has to reach somebody, or an automatic charge would appear on an
+ * invoice with nothing in the app that accounts for it.
+ *
+ * Masters only. A player has no say over the campaign's provider settings and cannot switch
+ * the sweep off, so telling them what it cost would be noise in the one place that must stay
+ * worth looking at; the person who can act on it is the one who is told.
+ */
+const BELONGS_TO_MY_TABLE = `(
+    COALESCE(requested_by, '') = ''
+    AND campaign_id IN (
+        SELECT campaign_id FROM campaign_members WHERE user_id = ? AND role = 'MASTER'
+    )
+)`;
+
 export const aiJobRepository = {
     /**
      * Records a job, refusing a second live one for the same target.
@@ -119,6 +176,9 @@ export const aiJobRepository = {
         const id = randomUUID();
 
         return db.transaction(() => {
+            const campaign = db.prepare('SELECT guild_id FROM campaigns WHERE id = ?')
+                .get(input.campaignId) as { guild_id: string | null } | undefined;
+            if (campaign?.guild_id) resourceProtection.assertAdmission(campaign.guild_id);
             const existing = aiJobRepository.activeFor(
                 input.campaignId, input.kind, input.targetType, input.targetKey,
             );
@@ -176,10 +236,115 @@ export const aiJobRepository = {
         `).run(now, now, id).changes === 1;
     },
 
-    listClaimable(limit: number): AiJobRow[] {
+    listClaimable(limit: number, now = Date.now()): AiJobRow[] {
         return db.prepare(
-            `SELECT * FROM ai_job WHERE status = 'queued' ORDER BY created_at ASC LIMIT ?`,
-        ).all(limit) as AiJobRow[];
+            `SELECT j.* FROM ai_job j JOIN campaigns c ON c.id = j.campaign_id
+             WHERE j.status = 'queued' AND (j.next_attempt_at IS NULL OR j.next_attempt_at <= ?)
+             AND NOT EXISTS (SELECT 1 FROM resource_incident i WHERE i.guild_id = c.guild_id AND i.status = 'open')
+             ORDER BY j.created_at ASC LIMIT ?`,
+        ).all(now, limit) as AiJobRow[];
+    },
+
+    /**
+     * Writes back what a run has already bought, so a retry does not buy it twice.
+     *
+     * The params are the frozen request, and they stay that — except for the
+     * pieces a run pays for on its way: a scene that read the records keeps the
+     * brief here, and the attempt after an unreachable provider re-uses it
+     * instead of paying the analyst a second time. It is the other half of
+     * `rerunsWithoutRepaying`: the flag is a claim, and this is what makes it true.
+     */
+    rememberParams(id: string, params: unknown): void {
+        db.prepare('UPDATE ai_job SET params_json = ?, updated_at = ? WHERE id = ?')
+            .run(JSON.stringify(params ?? {}), Date.now(), id);
+    },
+
+    /**
+     * Parks a job that found nobody at the other end.
+     *
+     * Back to `queued`, with the attempt counted and a time it is due again —
+     * the row keeps its place in the register, its params and its notifications,
+     * and the person watching sees «waiting for the provider» rather than a
+     * failure they would have to undo by hand. Only the runner calls this, and
+     * only when nothing was charged.
+     */
+    requeue(id: string, attempts: number, nextAttemptAt: number, reason: string | null): void {
+        db.prepare(`
+            UPDATE ai_job
+            SET status = 'queued', started_at = NULL, attempts = ?, next_attempt_at = ?,
+                error_message = ?, updated_at = ?
+            WHERE id = ?
+        `).run(attempts, nextAttemptAt, reason, Date.now(), id);
+    },
+
+    /**
+     * Puts back the jobs of one guild that failed only because a dependency was
+     * broken, once it is not broken any more.
+     *
+     * This is the automatic path `retryFailed` below deliberately is not, so it
+     * is narrower in the two ways that matter. `usage_run_id IS NULL` keeps the
+     * rule intact — the register knows only that *something* was bought, so a
+     * row that was charged is never re-run without a person deciding. And the
+     * only kinds it touches are the ones a repair actually fixes: a provider
+     * that was unreachable or out of credit, a phase with no key configured, a
+     * picture that could not be filed. A refusal or a bad reference is not
+     * repaired by topping up an account, and re-running it would fail again.
+     */
+    resumeBlockedJobs(guildId: string, now = Date.now()): number {
+        return db.prepare(`
+            UPDATE ai_job SET
+                status = 'queued', attempts = 0, next_attempt_at = ?,
+                error_kind = NULL, error_message = NULL,
+                started_at = NULL, finished_at = NULL, updated_at = ?
+            WHERE status = 'failed'
+              AND usage_run_id IS NULL
+              AND error_kind IN ('provider', 'not_configured', 'storage')
+              AND campaign_id IN (SELECT id FROM campaigns WHERE guild_id = ?)
+        `).run(now, now, guildId).changes;
+    },
+
+    /**
+     * Puts a failed job back in the queue, at somebody's explicit request.
+     *
+     * `failInterrupted` deliberately does not do this, and neither does the
+     * runner once a row carries `usage_run_id`: the register knows only that
+     * *something* was paid, so no automatic path may buy it a second time. A
+     * person looking at the card and pressing the button is the one case where
+     * that is settled — they can see what it already cost, and they are the one
+     * who would pay again.
+     *
+     * The attempt count goes back to zero so the backoff starts short again:
+     * this is a fresh decision, not the continuation of the one that failed.
+     * `usage_run_id` is left alone — it is the ledger pointer, and a retry does
+     * not unspend what was spent.
+     */
+    retryFailed(id: string, now = Date.now()): boolean {
+        return db.prepare(`
+            UPDATE ai_job SET
+                status = 'queued', attempts = 0, next_attempt_at = ?,
+                error_kind = NULL, error_message = NULL,
+                started_at = NULL, finished_at = NULL, updated_at = ?
+            WHERE id = ? AND status = 'failed'
+        `).run(now, now, id).changes === 1;
+    },
+
+    /**
+     * Cancels only work that has not reached a provider in this attempt.
+     *
+     * The status predicate closes the race with `claim`: either cancellation
+     * wins and the runner can no longer claim the row, or claim wins and this
+     * returns false. Pretending to cancel a running Gemini request would be
+     * dishonest—the SDK documents that aborting its client does not cancel the
+     * server operation and it may still be charged.
+     */
+    cancelQueued(id: string, now = Date.now()): boolean {
+        return db.prepare(`
+            UPDATE ai_job SET
+                status = 'cancelled', next_attempt_at = NULL,
+                error_kind = NULL, error_message = NULL,
+                finished_at = ?, updated_at = ?
+            WHERE id = ? AND status = 'queued'
+        `).run(now, now, id).changes === 1;
     },
 
     /**
@@ -291,11 +456,16 @@ export const aiJobRepository = {
     listForCampaign(campaignId: number, options: {
         requestedBy?: string;
         statuses?: AiJobStatus[];
+        kind?: AiJobKind;
         limit?: number;
     } = {}): AiJobRow[] {
         const filters: string[] = ['campaign_id = ?'];
         const params: unknown[] = [campaignId];
 
+        if (options.kind) {
+            filters.push('kind = ?');
+            params.push(options.kind);
+        }
         if (options.requestedBy) {
             filters.push('requested_by = ?');
             params.push(options.requestedBy);
@@ -311,18 +481,21 @@ export const aiJobRepository = {
         ).all(...params) as AiJobRow[];
     },
 
-    /** Everything a person started, wherever they started it. */
+    /** Everything a person started, plus the work their table did on its own. */
     listForUser(userId: string, limit = 20): AiJobRow[] {
         return db.prepare(`
-            SELECT * FROM ai_job WHERE requested_by = ? ORDER BY created_at DESC LIMIT ?
-        `).all(userId, Math.min(Math.max(limit, 1), 100)) as AiJobRow[];
+            SELECT * FROM ai_job
+            WHERE requested_by = ? OR ${BELONGS_TO_MY_TABLE}
+            ORDER BY created_at DESC LIMIT ?
+        `).all(userId, userId, Math.min(Math.max(limit, 1), 100)) as AiJobRow[];
     },
 
     countUnseen(userId: string): number {
         const row = db.prepare(`
             SELECT COUNT(*) AS n FROM ai_job
-            WHERE requested_by = ? AND seen_at IS NULL AND status NOT IN ('queued', 'running')
-        `).get(userId) as { n: number };
+            WHERE (requested_by = ? OR ${BELONGS_TO_MY_TABLE})
+              AND seen_at IS NULL AND status NOT IN ('queued', 'running')
+        `).get(userId, userId) as { n: number };
         return row.n;
     },
 

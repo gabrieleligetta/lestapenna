@@ -15,6 +15,9 @@ export interface SortState {
     key: string;
     direction: 'asc' | 'desc';
     onSort: (key: string) => void;
+    label: string;
+    ascendingLabel: string;
+    descendingLabel: string;
 }
 
 interface Props<T> {
@@ -89,7 +92,37 @@ export function DataTable<T>({
     }
 
     if (!isWide) {
+        const sortableColumns = sort ? columns.filter((column) => column.sortKey) : [];
+        const directionLabel = sort?.direction === 'desc' ? sort.descendingLabel : sort?.ascendingLabel;
         return (
+            <>
+            {sort && sortableColumns.length > 0 && (
+                <div className="data-card-sort">
+                    <label>
+                        <span>{sort.label}</span>
+                        <select
+                            aria-label={sort.label}
+                            value={sort.key}
+                            onChange={(event) => sort.onSort(event.currentTarget.value)}
+                        >
+                            <option value="" disabled>{sort.label}</option>
+                            {sortableColumns.map((column) => (
+                                <option key={column.key} value={column.sortKey}>{column.label}</option>
+                            ))}
+                        </select>
+                    </label>
+                    <button
+                        type="button"
+                        disabled={!sort.key}
+                        aria-label={directionLabel}
+                        title={directionLabel}
+                        onClick={() => sort.key && sort.onSort(sort.key)}
+                    >
+                        <span aria-hidden="true">{sort.direction === 'asc' ? '↑' : '↓'}</span>
+                        {directionLabel}
+                    </button>
+                </div>
+            )}
             <ul className="data-cards">
                 {rows.map((row, rowIndex) => {
                     const [first, ...rest] = columns;
@@ -117,6 +150,7 @@ export function DataTable<T>({
                     );
                 })}
             </ul>
+            </>
         );
     }
 

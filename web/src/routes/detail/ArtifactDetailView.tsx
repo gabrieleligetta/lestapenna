@@ -1,6 +1,7 @@
 import { useEntityDetail } from '../../api/hooks';
 import type { ArtifactDetail } from '../../api/types';
-import { useT } from '../../i18n';
+import { useLocale, useT } from '../../i18n';
+import { formatCellValue } from '../entityConfig';
 import { EntityMedia } from '../../components/EntityMedia';
 import { ErrorState, Loading } from '../../components/StateViews';
 import { Icon } from '../../components/icons';
@@ -11,6 +12,7 @@ import arcaneSigil from '../../assets/arcane-sigil.svg';
 import { EntityMediaManager } from '../../components/EntityMediaManager';
 import { EntityProfilePanel } from '../../components/EntityProfilePanel';
 import { EntityDetailHeader } from '../../components/EntityDetailHeader';
+import { DescriptionOwnership } from '../../components/DescriptionOwnership';
 
 export function ArtifactDetailView({
     campaignId,
@@ -26,6 +28,7 @@ export function ArtifactDetailView({
     actions?: React.ReactNode;
 }) {
     const t = useT();
+    const { locale } = useLocale();
     const { data: artifact, isLoading, isError, error } = useEntityDetail<ArtifactDetail>(
         campaignId,
         'artifacts',
@@ -94,6 +97,7 @@ export function ArtifactDetailView({
                             <div>
                                 <h2>{t.fields.description}</h2>
                                 <p>{artifact.description}</p>
+                                <DescriptionOwnership isManual={artifact.description_is_manual} />
                             </div>
                         </section>
                     )}
@@ -119,13 +123,13 @@ export function ArtifactDetailView({
                         fields={[
                             { key: 'owner', label: t.fields.owner, value: artifact.owner_name },
                             { key: 'whereabouts', label: t.overview.location, value: whereabouts || null },
-                            { key: 'updated', label: t.fields.updated, value: artifact.last_updated },
+                            { key: 'updated', label: t.fields.updated, value: formatCellValue(artifact.last_updated, 'last_updated', locale) },
                             { key: 'id', label: t.fields.id, value: artifact.short_id },
                         ]}
                     />
                 </div>
 
-                <aside className="artifact-history" aria-labelledby="artifact-history-title">
+                <aside className="artifact-history detail-panel-surface" aria-labelledby="artifact-history-title">
                     <h2 id="artifact-history-title">
                         <Icon name="timeline" />
                         {t.fields.history}

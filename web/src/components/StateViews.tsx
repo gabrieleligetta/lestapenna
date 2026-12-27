@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { ApiError } from '../api/client';
 import { useT } from '../i18n';
 import { Icon } from './icons';
@@ -12,12 +13,13 @@ export function Loading() {
     );
 }
 
-export function Empty({ message }: { message?: string }) {
+export function Empty({ message, action }: { message?: string; action?: ReactNode }) {
     const t = useT();
     return (
         <div className="status state-view">
             <Icon name="empty" className="state-view__icon" />
             <p>{message ?? t.common.empty}</p>
+            {action}
         </div>
     );
 }
@@ -29,7 +31,16 @@ export function Empty({ message }: { message?: string }) {
  * not yours. Rendering it as "something went wrong" invites the user to reload
  * forever, so it gets its own copy.
  */
-export function ErrorState({ error }: { error?: unknown }) {
+export function ErrorState({
+    error,
+    message,
+    onRetry,
+}: {
+    error?: unknown;
+    message?: string;
+    /** Query-specific retry when available; a full reload is the safe fallback. */
+    onRetry?: () => void;
+}) {
     const t = useT();
 
     if (error instanceof ApiError && error.status === 403) {
@@ -54,7 +65,10 @@ export function ErrorState({ error }: { error?: unknown }) {
     return (
         <div className="status status-error state-view" role="alert">
             <Icon name="error" className="state-view__icon" />
-            <p>{t.common.error}</p>
+            <p>{message ?? t.common.error}</p>
+            <button type="button" onClick={onRetry ?? (() => window.location.reload())}>
+                {t.common.retry}
+            </button>
         </div>
     );
 }

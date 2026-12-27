@@ -37,26 +37,27 @@ export const scratchReferenceRepository = {
         `).get(campaignId, id) as ScratchReferenceEntry | undefined) ?? null;
     },
 
-    attachToJob(campaignId: number, id: string, jobId: string, expiresAt: number): boolean {
-        return db.prepare(`
-            UPDATE image_reference_scratch
-            SET job_id = ?, expires_at = ?
-            WHERE campaign_id = ? AND id = ? AND job_id IS NULL AND expires_at > ?
-        `).run(jobId, expiresAt, campaignId, id, Date.now()).changes === 1;
-    },
-
-    /** All-or-nothing attachment: one missing input must not strand the rest. */
+    /**
+     * All-or-nothing attachment: one missing input must not strand the rest.
+     *
+     * A reference may be attached again, to a later job: «generate again» is the
+     * ordinary next click after looking at a picture, and asking for the same
+     * file to be uploaded once per attempt made that button a dead end. What
+     * bounds the upload is the expiry, refreshed here, and the decision that
+     * ends the flow — not a one-shot flag. `job_id` therefore names the job
+     * currently using the bytes, which is the job entitled to delete them.
+     */
     attachManyToJob(campaignId: number, ids: string[], jobId: string, expiresAt: number): boolean {
         if (ids.length === 0) return true;
         return db.transaction(() => {
             const now = Date.now();
             for (const id of ids) {
                 const row = scratchReferenceRepository.getById(campaignId, id);
-                if (!row || row.job_id !== null || row.expires_at <= now) return false;
+                if (!row || row.expires_at <= now) return false;
             }
             const statement = db.prepare(`
                 UPDATE image_reference_scratch SET job_id = ?, expires_at = ?
-                WHERE campaign_id = ? AND id = ? AND job_id IS NULL AND expires_at > ?
+                WHERE campaign_id = ? AND id = ? AND expires_at > ?
             `);
             for (const id of ids) {
                 if (statement.run(jobId, expiresAt, campaignId, id, now).changes !== 1) {
@@ -66,6 +67,24 @@ export const scratchReferenceRepository = {
                 }
             }
             return true;
+        })();
+    },
+
+    /**
+     * Shortens the lease on inputs whose job ended without a decision to take.
+     *
+     * A failed generation is usually followed by another attempt with the same
+     * pictures, so they are kept; but nobody will ever press keep or discard on
+     * that job, so they must not hold the job-length lease either.
+     */
+    refreshExpiry(campaignId: number, ids: string[], expiresAt: number): void {
+        if (ids.length === 0) return;
+        const statement = db.prepare(`
+            UPDATE image_reference_scratch SET expires_at = ?
+            WHERE campaign_id = ? AND id = ?
+        `);
+        db.transaction(() => {
+            for (const id of ids) statement.run(expiresAt, campaignId, id);
         })();
     },
 

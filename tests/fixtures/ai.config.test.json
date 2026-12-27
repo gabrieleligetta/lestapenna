@@ -2,6 +2,8 @@
   "features": {
     "enableAiCorrection": true,
     "enableAgenticSummary": false,
-    "enableLocalStructuredPipeline": false
+    "enableLocalStructuredPipeline": false,
+    "toolCalling": "json",
+    "geminiTransport": "chats"
   }
 }

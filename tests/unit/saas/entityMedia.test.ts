@@ -8,13 +8,13 @@ jest.mock('ioredis', () => {
             return 'OK';
         }),
         del: jest.fn(async (key: string) => (store.delete(key) ? 1 : 0)),
-        ttl: jest.fn(async (key: string) => (store.has(key) ? 3600 : -2)),
+        ttl: jest.fn(async (key: string) => (store.has(key) ? 3600 : -2))
     }));
 });
 
 jest.mock('../../../src/services/backup', () => ({
     ...jest.requireActual('../../../src/services/backup'),
-    cloudObjectExists: jest.fn().mockResolvedValue(false),
+    cloudObjectExists: jest.fn().mockResolvedValue(false)
 }));
 
 import { promises as fs } from 'fs';
@@ -30,15 +30,21 @@ import { characterRepository } from '../../../src/db/repositories/CharacterRepos
 import { npcRepository } from '../../../src/db/repositories/NpcRepository';
 import { locationRepository } from '../../../src/db/repositories/LocationRepository';
 import { artifactRepository } from '../../../src/db/repositories/ArtifactRepository';
+import { bestiaryRepository } from '../../../src/db/repositories/BestiaryRepository';
 import { inventoryRepository } from '../../../src/db/repositories/InventoryRepository';
 import { sessionRepository } from '../../../src/db/repositories/SessionRepository';
 import { entityMediaRepository } from '../../../src/db/repositories/EntityMediaRepository';
 import { config } from '../../../src/config';
 import { db } from '../../../src/db';
+import { TEMP_ROOT } from '../../tempRoot';
+import { seedNpc, seedPlace } from '../../fixtures/entities';
 
 const GUILD_ID = 'entity-media-guild';
 const MANAGER_ID = 'entity-media-manager';
 const OWNER_ID = 'entity-media-owner';
+/** The Archivist's own public id, filled in once the sheet exists. */
+let archivistId: string;
+let monsterShortId: string;
 const READER_ID = 'entity-media-reader';
 
 function webSession(discordUserId: string, canManage: boolean): WebSessionData {
@@ -51,7 +57,7 @@ function webSession(discordUserId: string, canManage: boolean): WebSessionData {
         refreshToken: 'irrelevant',
         tokenExpiresAt: Date.now() + 999_999_999,
         guilds: [{ id: GUILD_ID, name: 'Media Guild', icon: null, canManage }],
-        guildsFetchedAt: Date.now(),
+        guildsFetchedAt: Date.now()
     };
 }
 
@@ -98,12 +104,12 @@ describe('Entity media API (VIS-06)', () => {
 
         campaignId = campaignRepository.createCampaign(GUILD_ID, 'Entity Media Campaign');
         const unique = `${process.pid}-${Date.now()}`;
-        npcRepository.updateNpcEntry(
+        seedNpc(
             campaignId,
             `Media NPC ${unique}`,
             'Keeper of an illustrated archive',
         );
-        locationRepository.updateAtlasEntry(
+        seedPlace(
             campaignId,
             `Media Region ${unique}`,
             'Moonlit Library',
@@ -116,7 +122,19 @@ describe('Entity media API (VIS-06)', () => {
             undefined,
             { description: 'An illuminated codex' },
         );
+        const monsterName = `Media Monster ${unique}`;
+        bestiaryRepository.upsertMonster(
+            campaignId,
+            monsterName,
+            'ALIVE',
+            undefined,
+            { description: 'A many-eyed guardian' },
+        );
+        monsterShortId = bestiaryRepository.findMonsterByName(campaignId, monsterName)!.short_id!;
         characterRepository.updateUserCharacter(OWNER_ID, campaignId, 'character_name', 'The Archivist');
+        // A picture belongs to a character, not to the player: one person can
+        // have had several here, and they do not share a face.
+        archivistId = characterRepository.getActiveCharacter(OWNER_ID, campaignId)!.short_id!;
 
         managerCookie = 'entity-media-manager-session';
         ownerCookie = 'entity-media-owner-session';
@@ -130,14 +148,14 @@ describe('Entity media API (VIS-06)', () => {
                 width: 900,
                 height: 600,
                 channels: 4,
-                background: { r: 40, g: 20, b: 90, alpha: 1 },
-            },
+                background: { r: 40, g: 20, b: 90, alpha: 1 }
+            }
         }).png().toBuffer();
     });
 
     afterAll(async () => {
         await app.close();
-        if (config.mediaStorage.localDirectory.includes('lestapenna_test_media_')) {
+        if (config.mediaStorage.localDirectory.startsWith(TEMP_ROOT)) {
             await fs.rm(config.mediaStorage.localDirectory, { recursive: true, force: true });
         }
     });
@@ -161,9 +179,9 @@ describe('Entity media API (VIS-06)', () => {
             headers: {
                 ...cookieHeader(cookie),
                 'content-type': `multipart/form-data; boundary=${multipart.boundary}`,
-                ...extraHeaders,
+                ...extraHeaders
             },
-            payload: multipart.body,
+            payload: multipart.body
         });
     }
 
@@ -183,16 +201,16 @@ describe('Entity media API (VIS-06)', () => {
         expect(invalid.statusCode).toBe(400);
 
         const crossSite = await upload('npc', npc.short_id, managerCookie, png, {}, {
-            origin: 'https://attacker.example',
+            origin: 'https://attacker.example'
         });
         expect(crossSite.statusCode).toBe(400);
 
-        const otherCharacter = await upload('character', OWNER_ID, readerCookie);
+        const otherCharacter = await upload('character', archivistId, readerCookie);
         expect(otherCharacter.statusCode).toBe(403);
 
         const ownedCharacter = await upload(
             'character',
-            OWNER_ID,
+            archivistId,
             ownerCookie,
             png,
             { focalX: '35', focalY: '65', altText: 'The Archivist' },
@@ -201,7 +219,7 @@ describe('Entity media API (VIS-06)', () => {
         expect(JSON.parse(ownedCharacter.payload)).toMatchObject({
             focalX: 35,
             focalY: 65,
-            altText: 'The Archivist',
+            altText: 'The Archivist'
         });
     });
 
@@ -229,9 +247,18 @@ describe('Entity media API (VIS-06)', () => {
         );
         const locationUpload = await upload('location', location.short_id, managerCookie);
         const artifactUpload = await upload('artifact', artifact.short_id, managerCookie);
-        expect([npcUpload.statusCode, locationUpload.statusCode, artifactUpload.statusCode]).toEqual([200, 200, 200]);
+        const monsterUpload = await upload('monster', monsterShortId, managerCookie);
+        expect([
+            npcUpload.statusCode,
+            locationUpload.statusCode,
+            artifactUpload.statusCode,
+            monsterUpload.statusCode,
+        ]).toEqual([200, 200, 200, 200]);
 
         const npcImage = JSON.parse(npcUpload.payload);
+        const locationImage = JSON.parse(locationUpload.payload);
+        const artifactImage = JSON.parse(artifactUpload.payload);
+        const monsterImage = JSON.parse(monsterUpload.payload);
         expect(npcImage).toMatchObject({
             thumbnailUrl: `/api/v1/campaigns/${campaignId}/media/${npcImage.id}/thumbnail`,
             displayUrl: `/api/v1/campaigns/${campaignId}/media/${npcImage.id}/display`,
@@ -240,7 +267,36 @@ describe('Entity media API (VIS-06)', () => {
             focalX: 25,
             focalY: 75,
             altText: 'Archive keeper',
+            referenceRoles: [
+                'subject_identity',
+                'face',
+                'body',
+                'hair',
+                'clothing',
+                'armor_equipment',
+            ]
         });
+        expect(locationImage.referenceRoles).toEqual([
+            'subject_identity',
+            'architecture',
+            'materials',
+            'landscape',
+        ]);
+        expect(artifactImage.referenceRoles).toEqual([
+            'subject_identity',
+            'form',
+            'materials',
+            'ornament',
+            'wear',
+        ]);
+        expect(monsterImage.referenceRoles).toEqual([
+            'subject_identity',
+            'face',
+            'body',
+            'hair',
+            'clothing',
+            'armor_equipment',
+        ]);
 
         const thumbnail = await get(npcImage.thumbnailUrl);
         expect(thumbnail.statusCode).toBe(200);
@@ -267,6 +323,8 @@ describe('Entity media API (VIS-06)', () => {
         expect(JSON.parse(artifactList.payload).items[0].image).not.toBeNull();
         expect(JSON.parse(artifactDetail.payload).image).not.toBeNull();
 
+        // The session exists before anything is written under it, as in the pipeline.
+        sessionRepository.createSession('entity-media-session', GUILD_ID, campaignId);
         inventoryRepository.addLoot(campaignId, artifact.name, 1, 'entity-media-session');
         const inventoryList = await get(`/api/v1/campaigns/${campaignId}/inventory`);
         const inventoryItem = JSON.parse(inventoryList.payload).items.find(
@@ -302,6 +360,8 @@ describe('Entity media API (VIS-06)', () => {
             'The Archivist',
             JSON.stringify([npc.name]),
         );
+        // The session meets the NPC through its history: a name frozen in present_npcs links nobody.
+        npcRepository.addNpcEvent(npc.id, sessionId, 'Met the archivist.', 'INTERACTION', false, Date.now());
 
         const party = await get(`/api/v1/campaigns/${campaignId}/party`);
         const partyMember = JSON.parse(party.payload).members.find(
@@ -317,6 +377,37 @@ describe('Entity media API (VIS-06)', () => {
         expect(sessionBody.inventory.find((item: { item_name: string }) => item.item_name === artifact.name).image)
             .not.toBeNull();
 
+        // An artifact found tonight has no id in analyst_data: ingestion creates it afterwards.
+        db.prepare('UPDATE sessions SET analyst_data = ?, summary_data = ? WHERE session_id = ?').run(
+            JSON.stringify({
+                artifacts: [{ name: artifact.name }],
+                artifact_events: [{ name: artifact.name, event: 'Found', type: 'DISCOVERY' }],
+            }),
+            JSON.stringify({}),
+            sessionId,
+        );
+        const withAnalysis = JSON.parse((await get(`/api/v1/campaigns/${campaignId}/sessions/${sessionId}`)).payload);
+        expect(withAnalysis.artifacts[0].short_id).toBe(artifact.short_id);
+        expect(withAnalysis.artifactEvents[0].short_id).toBe(artifact.short_id);
+
+        // Same for every other list the book links: NPC moments, factions, character growth.
+        const faction = db.prepare('SELECT short_id, name FROM factions WHERE campaign_id = ? LIMIT 1').get(campaignId) as
+            { short_id: string; name: string } | undefined;
+        const character = db.prepare('SELECT short_id, character_name FROM characters WHERE campaign_id = ? LIMIT 1').get(campaignId) as
+            { short_id: string; character_name: string };
+        db.prepare('UPDATE sessions SET analyst_data = ? WHERE session_id = ?').run(
+            JSON.stringify({
+                npc_events: [{ name: npc.name, event: 'Spoke', type: 'GENERIC' }],
+                character_growth: [{ name: character.character_name, event: 'Grew', type: 'GOAL' }],
+                faction_updates: faction ? [{ name: faction.name, reputation_change: { value: 5, reason: 'Helped' } }] : [],
+            }),
+            sessionId,
+        );
+        const others = JSON.parse((await get(`/api/v1/campaigns/${campaignId}/sessions/${sessionId}`)).payload);
+        expect(others.npcEvents[0].short_id).toBe(npc.short_id);
+        expect(others.characterGrowth[0].short_id).toBe(character.short_id);
+        if (faction) expect(others.factionUpdates[0].short_id).toBe(faction.short_id);
+
         const existing = entityMediaRepository.getForEntity(campaignId, 'npc', String(npc.id))!;
         const configuredDriver = config.mediaStorage.driver;
         try {
@@ -326,7 +417,7 @@ describe('Entity media API (VIS-06)', () => {
             const disabledDelete = await fastify.inject({
                 method: 'DELETE',
                 url: `/api/v1/campaigns/${campaignId}/npc/${npc.short_id}/image`,
-                headers: cookieHeader(managerCookie),
+                headers: cookieHeader(managerCookie)
             });
             expect(disabledDelete.statusCode).toBe(503);
             expect(entityMediaRepository.getForEntity(campaignId, 'npc', String(npc.id))?.id).toBe(existing.id);
@@ -342,6 +433,10 @@ describe('Entity media API (VIS-06)', () => {
         const replacementBody = JSON.parse(replacement.payload);
         expect(replacementBody.id).not.toBe(existing.id);
         expect(replacementBody.isPrimary).toBe(false);
+        // Every picture of a subject is a complete record of it, first or not:
+        // nobody tags a gallery by hand any more.
+        expect(replacementBody.referenceRoles)
+            .toEqual(['subject_identity', 'face', 'body', 'hair', 'clothing', 'armor_equipment']);
 
         const oldRead = await get(`/api/v1/campaigns/${campaignId}/media/${existing.id}/display`);
         expect(oldRead.statusCode).toBe(200);
@@ -355,7 +450,7 @@ describe('Entity media API (VIS-06)', () => {
         const promoted = await fastify.inject({
             method: 'POST',
             url: `/api/v1/campaigns/${campaignId}/media/${replacementBody.id}/primary`,
-            headers: cookieHeader(managerCookie),
+            headers: cookieHeader(managerCookie)
         });
         expect(promoted.statusCode).toBe(201);
         expect(JSON.parse(promoted.payload).isPrimary).toBe(true);
@@ -367,7 +462,7 @@ describe('Entity media API (VIS-06)', () => {
         const removedOne = await fastify.inject({
             method: 'DELETE',
             url: `/api/v1/campaigns/${campaignId}/media/${replacementBody.id}`,
-            headers: cookieHeader(managerCookie),
+            headers: cookieHeader(managerCookie)
         });
         expect(removedOne.statusCode).toBe(204);
         expect(entityMediaRepository.getForEntity(campaignId, 'npc', String(npc.id))?.id).toBe(existing.id);
@@ -377,7 +472,7 @@ describe('Entity media API (VIS-06)', () => {
         await fastify.inject({
             method: 'POST',
             url: `/api/v1/campaigns/${campaignId}/media/${restoredBody.id}/primary`,
-            headers: cookieHeader(managerCookie),
+            headers: cookieHeader(managerCookie)
         });
         replacementBody.id = restoredBody.id;
 
@@ -386,21 +481,21 @@ describe('Entity media API (VIS-06)', () => {
             url: `/api/v1/campaigns/${campaignId}/media/${replacementBody.id}`,
             headers: {
                 ...cookieHeader(managerCookie),
-                'content-type': 'application/json',
+                'content-type': 'application/json'
             },
-            payload: JSON.stringify({ focalX: 12, focalY: 88, altText: 'Adjusted portrait' }),
+            payload: JSON.stringify({ focalX: 12, focalY: 88, altText: 'Adjusted portrait' })
         });
         expect(updated.statusCode).toBe(200);
         expect(JSON.parse(updated.payload)).toMatchObject({
             focalX: 12,
             focalY: 88,
-            altText: 'Adjusted portrait',
+            altText: 'Adjusted portrait'
         });
 
         const deleted = await fastify.inject({
             method: 'DELETE',
             url: `/api/v1/campaigns/${campaignId}/npc/${npc.short_id}/image`,
-            headers: cookieHeader(managerCookie),
+            headers: cookieHeader(managerCookie)
         });
         expect(deleted.statusCode).toBe(204);
         expect(entityMediaRepository.getForEntity(campaignId, 'npc', String(npc.id))).toBeNull();
@@ -418,9 +513,9 @@ describe('Entity media API (VIS-06)', () => {
                 headers: {
                     ...cookieHeader(cookie),
                     'content-type': `multipart/form-data; boundary=${multipart.boundary}`,
-                    ...extraHeaders,
+                    ...extraHeaders
                 },
-                payload: multipart.body,
+                payload: multipart.body
             });
         }
 
@@ -455,7 +550,7 @@ describe('Entity media API (VIS-06)', () => {
             expect.objectContaining({
                 id: campaignId,
                 coverUrl: `/api/v1/campaigns/${campaignId}/cover/thumbnail`,
-                canWrite: true,
+                canWrite: true
             }),
         );
         const asReader = await get(`/api/v1/guilds/${GUILD_ID}/campaigns`, readerCookie);
@@ -466,7 +561,7 @@ describe('Entity media API (VIS-06)', () => {
         const removed = await fastify.inject({
             method: 'DELETE',
             url: `/api/v1/campaigns/${campaignId}/cover`,
-            headers: cookieHeader(managerCookie),
+            headers: cookieHeader(managerCookie)
         });
         expect(removed.statusCode).toBe(204);
         expect(campaignRepository.getCampaignById(campaignId)?.cover_object_key ?? null).toBeNull();

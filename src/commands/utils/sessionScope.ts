@@ -20,9 +20,11 @@
  */
 
 import { CommandContext } from '../types';
-import { sessionRepository } from '../../db';
+import { getCampaignById, sessionRepository } from '../../db';
 import { errorReply } from './embeds';
 import { t } from '../../i18n';
+import { canWriteCampaign } from '../../services/campaignAccess';
+import { isGuildOperator } from '../../utils/permissions';
 
 /** Allowed alphabet for a session id: no slashes, dots or spaces. */
 const SAFE_SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -71,4 +73,18 @@ export async function assertSessionInActiveCampaign(ctx: CommandContext, session
     }
 
     return true;
+}
+
+/** Authorizes a mutation against the campaign that owns the session itself. */
+export async function assertSessionWrite(ctx: CommandContext, sessionId: string): Promise<boolean> {
+    if (!await assertSessionInGuild(ctx, sessionId)) return false;
+    const campaignId = sessionRepository.getSessionCampaignId(sessionId);
+    const operator = isGuildOperator(ctx.message.author.id, ctx.guildId, ctx.message.member);
+    if (campaignId && canWriteCampaign(campaignId, ctx.message.author.id, { guildCanManage: operator })) {
+        return true;
+    }
+    if (operator) return true;
+    const campaign = campaignId ? getCampaignById(campaignId) : undefined;
+    await errorReply(ctx, t(ctx.locale, 'crud.notAMember', { campaign: campaign?.name || '—' }));
+    return false;
 }

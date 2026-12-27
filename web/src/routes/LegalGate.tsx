@@ -7,21 +7,21 @@ import { FormFeedback } from '../components/FormFeedback';
 /**
  * Acceptance of the legal documents, before entering.
  *
- * Two **separate** checkboxes, and this is not legal pedantry:
+ * Three **separate** checkboxes, and this is not legal pedantry:
  *
+ *  - being **18 or older** is declared, and nothing else is asked about it;
  *  - the **terms** are a contract and are accepted;
  *  - the **privacy notice** is not. Under GDPR it is an information duty, not a
  *    contract: «I accept the privacy notice» confuses transparency with
  *    consent — which here is not even the legal basis used — and it is a
  *    practice the authorities consider unfair. We record an acknowledgement.
  *
- * It blocks **the web app only**. The Discord commands keep working: the bot is
- * already on the server, and switching it off mid-evening for a bureaucratic
- * reason would give a marginal legal gain against real damage to use.
+ * It blocks **the web app only**. Discord asks for the age on its own, with a button, and the
+ * same declaration counts for both.
  *
  * ⚠️ This collects the acceptance of **whoever logs in**, who is not whoever
  * gets recorded. The safeguard for the players at the table is on Discord — the
- * nickname marked `[REC]` and the notice in the channel — because that is where
+ * notice in the channel and its consent buttons — because that is where
  * those people are.
  */
 export function LegalGate() {
@@ -29,6 +29,7 @@ export function LegalGate() {
     const status = useLegalStatus();
     const actions = useAcceptLegal();
 
+    const [adult, setAdult] = useState(false);
     const [terms, setTerms] = useState(false);
     const [privacy, setPrivacy] = useState(false);
 
@@ -49,9 +50,20 @@ export function LegalGate() {
                 {/* Someone who had already accepted deserves to know that
                     something changed, rather than meeting the same modal with no
                     explanation. */}
-                {isUpdate && <p className="status" role="status">{t.legal.updated}</p>}
+                {isUpdate && (
+                    <p className="inline-feedback inline-feedback--success" role="status">{t.legal.updated}</p>
+                )}
 
                 <p className="settings-hint">{t.legal.recordingWarning}</p>
+
+                <label className="settings-form__check">
+                    <input
+                        type="checkbox"
+                        checked={adult}
+                        onChange={(event) => setAdult(event.target.checked)}
+                    />
+                    <span>{t.legal.declareAdult}</span>
+                </label>
 
                 <label className="settings-form__check">
                     <input
@@ -86,8 +98,8 @@ export function LegalGate() {
                 <button
                     type="button"
                     className="primary"
-                    disabled={!terms || !privacy || actions.busy}
-                    onClick={() => actions.accept(['terms', 'privacy'])}
+                    disabled={!adult || !terms || !privacy || actions.busy}
+                    onClick={() => actions.accept(['adult', 'terms', 'privacy'])}
                 >
                     {t.legal.continueLabel}
                 </button>

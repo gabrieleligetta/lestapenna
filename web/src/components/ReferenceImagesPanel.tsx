@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { useReferenceImages } from '../api/hooks';
 import type { ReferenceImage, ReferenceRole, ReferenceScope } from '../api/types';
+import { Icon } from './icons';
 import { useT } from '../i18n';
+import { ZoomableImage } from './ZoomableImage';
 import { ConfirmModal } from './ConfirmModal';
 import { Empty } from './StateViews';
 import { FormFeedback } from './FormFeedback';
@@ -110,10 +112,14 @@ export function ReferenceImagesPanel({
                 <ul className="reference-images__list">
                     {references.map((reference) => (
                         <li key={reference.id} className="reference-images__item">
-                            <img
+                            <ZoomableImage
                                 src={reference.imageUrl}
                                 alt={reference.label ?? t.references.title}
                                 loading="lazy"
+                                images={references.map((entry) => ({
+                                    src: entry.imageUrl,
+                                    alt: entry.label ?? t.references.title,
+                                }))}
                             />
                             {reference.label && <span className="card-meta">{reference.label}</span>}
                             {canEdit && (
@@ -148,6 +154,7 @@ export function ReferenceImagesPanel({
             {canEdit && (
                 <div className="reference-images__add">
                     <label className="reference-images__choose">
+                        <Icon name="image" />
                         <span>{draft ? t.references.chooseAnother : t.references.chooseImage}</span>
                         <input
                             ref={fileInput}

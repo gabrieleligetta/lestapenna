@@ -89,10 +89,7 @@ const appendExchangeTransaction = db.transaction((input: AppendExchangeInput): A
 /**
  * Conversations between a user and the Bardo, per campaign.
  *
- * Separate from `chat_history` (which stays exclusive to the bot): that one is
- * keyed on the Discord channel and knows nothing about campaign, user or
- * thread. Here we also need explicit sharing with the table and per-exchange
- * telemetry.
+ * Explicit sharing with the table and per-exchange telemetry live here too.
  */
 export const askConversationRepository = {
     /** The title starts empty: the first `appendExchange` sets it. */

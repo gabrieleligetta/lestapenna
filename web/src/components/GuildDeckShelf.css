@@ -1,0 +1,391 @@
+/*
+ * The table of decks: one server, one deck, laid out the way the campaigns are
+ * laid out on the page after it.
+ *
+ * The grammar is deliberately the shelf's — `safe center`, snap, edge padding
+ * measured after layout — because the two pages are one gesture: a deck is
+ * chosen here and its cards land there. Two rules are load-bearing rather than
+ * decorative, and both were paid for once already on the campaign cards: the
+ * lift and the lean belong to the pile, never to the link that contains it, and
+ * the pointer is asked of the deck's place in the row, never of the deck.
+ */
+.guild-decks {
+    /* 42vw, not 46: on a 360px phone two decks and the gap between them come to
+       326px, which fits — at 46 they missed by ten pixels and a table with two
+       servers had to swipe to see the second one. */
+    --deck-width: min(42vw, 11rem);
+    position: relative;
+    margin-inline: -0.25rem;
+    container: guild-decks / inline-size;
+}
+
+.guild-decks__track {
+    display: flex;
+    /* Once the decks outgrow the row, centring alone would push the first one
+       into the unreachable space to the left of scroll position zero. */
+    justify-content: safe center;
+    gap: var(--space-5);
+    overflow-x: auto;
+    overscroll-behavior-inline: contain;
+    scroll-snap-type: inline mandatory;
+    scroll-padding-inline: var(--deck-edge-padding, 0px);
+    /* Room for the lift and the glow, neither of which may be clipped by the
+       scroll container. */
+    margin: 0;
+    padding: 1rem max(0.25rem, var(--deck-edge-padding, 0px)) var(--space-4);
+    perspective: 70rem;
+    list-style: none;
+}
+
+/*
+ * A deck's place on the table, and the deck fills it exactly.
+ *
+ * This element answers for the deck being hovered — it is the only box here the
+ * lift and the lean do not move — so any part of it the deck does not cover
+ * would light a deck up from a pointer that is not on it.
+ */
+.guild-decks__item {
+    display: flex;
+    flex: 0 0 var(--deck-width);
+    min-width: 0;
+    scroll-snap-align: center;
+    scroll-snap-stop: always;
+}
+
+/*
+ * The link: the whole deck, name and count included, and it never moves.
+ *
+ * Every pixel of what a reader would call «the deck» has to be the link while
+ * the deck is lifting, leaning and catching the light. That only holds if the
+ * anchor stays exactly on its seat and the movement happens inside it.
+ */
+.guild-deck {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+    color: var(--text);
+    text-decoration: none;
+}
+
+.guild-deck__stack {
+    position: relative;
+    display: block;
+    width: 100%;
+    /* A card, not a square: the same proportion as the campaign cards, so what
+       is dealt has the shape of what it came out of. */
+    aspect-ratio: 2 / 3;
+    transform-style: preserve-3d;
+    transition: transform var(--motion-base) ease;
+    animation: guild-deck-place 620ms cubic-bezier(0.24, 0.9, 0.3, 1) var(--place-delay, 0ms) backwards;
+}
+
+/*
+ * Laid on the table, one deck after another — the same stagger as the deal on
+ * the page after, so arriving at the shelf feels like the next beat of this.
+ */
+@keyframes guild-deck-place {
+    from {
+        opacity: 0;
+        transform: translate3d(0, -1.2rem, 6rem) rotate(-4deg) scale(0.9);
+    }
+
+    to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+    }
+}
+
+/*
+ * One card of the pile. `--pile-index` counts down from the deepest to the top
+ * card at zero, and it is the number of campaigns that decides how deep the
+ * pile goes: a server's deck is as thick as what it holds.
+ */
+.guild-deck__card {
+    position: absolute;
+    inset: 0;
+    border: 1px solid color-mix(in srgb, var(--tarot-edge) 55%, var(--border));
+    border-radius: var(--radius-3);
+    background: linear-gradient(150deg, var(--tarot-cover), var(--tarot-cover-deep));
+    box-shadow:
+        inset 0 0 1.6rem color-mix(in srgb, var(--shadow-ink) 45%, transparent),
+        0 0.4rem 1rem color-mix(in srgb, var(--shadow-ink) 26%, transparent);
+    /* `translate` and `rotate` rather than one `transform`: the top card adds
+       its own nudge on hover without having to restate the pile's offset. */
+    translate: calc(var(--pile-index, 0) * 0.16rem) calc(var(--pile-index, 0) * -0.2rem);
+    rotate: calc(var(--pile-index, 0) * -0.9deg);
+    transition:
+        translate var(--motion-base) ease,
+        rotate var(--motion-base) ease,
+        box-shadow var(--motion-base) ease;
+}
+
+.guild-deck__card--top {
+    z-index: 1;
+    border-color: color-mix(in srgb, var(--tarot-edge) 72%, var(--border));
+}
+
+/* The sheen of a varnished card, in the fixed band the campaign cards settled
+   on: what travels is the light inside it, never the element. */
+.guild-deck__card--top::after {
+    content: '';
+    position: absolute;
+    z-index: 2;
+    inset: 0;
+    border-radius: var(--radius-3);
+    background: linear-gradient(
+        105deg,
+        transparent 42%,
+        color-mix(in srgb, var(--tarot-ink) 14%, transparent) 48%,
+        color-mix(in srgb, var(--tarot-ink) 4%, transparent) 54%,
+        transparent 60%
+    );
+    background-size: 320% 100%;
+    background-position: var(--sheen-position, 50%) 0;
+    background-repeat: no-repeat;
+    opacity: 0;
+    transition:
+        opacity var(--motion-base) ease,
+        background-position 620ms ease;
+    pointer-events: none;
+}
+
+/*
+ * Lifted, and leaning towards the pointer — on the pile, not on the link.
+ *
+ * This is the lesson of the campaign cards, kept: transforming the anchor swung
+ * it out from under the pointer it was leaning towards, and left a card lit up
+ * while its surface was no longer there to be clicked.
+ */
+.guild-decks__item:hover .guild-deck__stack,
+.guild-deck:focus-visible .guild-deck__stack {
+    transform:
+        translateY(-0.35rem)
+        scale(1.02)
+        rotateX(var(--tilt-x, 0deg))
+        rotateY(var(--tilt-y, 0deg));
+}
+
+/* The top card slides off the pile by a hair, the way a deck answers a finger. */
+.guild-decks__item:hover .guild-deck__card--top,
+.guild-deck:focus-visible .guild-deck__card--top {
+    translate: 0.14rem -0.4rem;
+    rotate: 1.4deg;
+    box-shadow:
+        inset 0 0 1.6rem color-mix(in srgb, var(--shadow-ink) 42%, transparent),
+        0 0.9rem 1.8rem color-mix(in srgb, var(--shadow-ink) 34%, transparent),
+        0 0 1.4rem color-mix(in srgb, var(--tarot-edge) 28%, transparent);
+}
+
+.guild-decks__item:hover .guild-deck__card--top::after,
+.guild-deck:focus-visible .guild-deck__card--top::after {
+    opacity: 1;
+    /* Follows the pointer when there is one; sits mid-sweep for a deck reached
+       by keyboard, which has no pointer to follow. */
+    background-position: var(--sheen-position, 70%) 0;
+}
+
+.guild-deck:focus-visible {
+    outline: none;
+}
+
+.guild-deck:focus-visible .guild-deck__card--top {
+    outline: 2px solid var(--tarot-edge);
+    outline-offset: 0.25rem;
+}
+
+/* The mark of a server that cannot record yet: a red dot on the corner of its
+   deck, over the pile rather than beside it, so it is seen while looking for
+   the server and not while reading. */
+.guild-deck__alert {
+    position: absolute;
+    top: calc(var(--space-2) * -1);
+    right: calc(var(--space-2) * -1);
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    width: 1.6rem;
+    height: 1.6rem;
+    border-radius: 50%;
+    background: var(--danger);
+    color: var(--surface);
+    font-weight: 700;
+    line-height: 1;
+    box-shadow: var(--shadow-sm);
+}
+
+.guild-deck__label {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--space-1);
+    margin-top: var(--space-2);
+}
+
+.guild-deck__name {
+    font-family: var(--font-display);
+    font-size: var(--fs-2);
+    font-weight: 700;
+    line-height: 1.2;
+    text-align: center;
+    text-wrap: balance;
+    /* Reserve two lines so one-line titles align across cards. */
+    min-height: calc(1.2em * 2);
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    width: 100%;
+}
+
+.guild-deck__count {
+    color: var(--text-muted);
+    font-size: var(--fs-1);
+    text-align: center;
+    /* Same height whether or not the count is below an Admin badge, so the
+     * row sits at a stable y across cards with/without manage. */
+    min-height: 1.5em;
+}
+
+.guild-decks__controls {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: var(--space-2);
+    margin: var(--space-3) 0 0;
+    padding-inline: 0.25rem;
+}
+
+.guild-decks__button {
+    display: inline-grid;
+    place-items: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-pill);
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: 0 0.35rem 1rem color-mix(in srgb, var(--shadow-ink) 8%, transparent);
+    transition:
+        border-color var(--motion-fast) ease,
+        box-shadow var(--motion-fast) ease,
+        transform var(--motion-fast) ease;
+}
+
+.guild-decks__button:hover:not(:disabled) {
+    border-color: var(--gold);
+    box-shadow:
+        0 0.35rem 1rem color-mix(in srgb, var(--shadow-ink) 10%, transparent),
+        0 0 1rem color-mix(in srgb, var(--gold) 32%, transparent);
+    transform: translateY(-1px);
+}
+
+.guild-decks__button:disabled {
+    cursor: default;
+    opacity: 0.38;
+}
+
+.guild-decks__counter {
+    min-width: 3.8rem;
+    color: var(--text-muted);
+    font-size: var(--fs-1);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+}
+
+/*
+ * The hand being drawn, over the page and out of everyone's way.
+ *
+ * Fixed and in a portal because the row it comes out of scrolls, and a scroll
+ * container clips what leaves it; under the dialogs (20) and never a target for
+ * a pointer, because the click that started this is still travelling to a link.
+ */
+.guild-deck-draw {
+    position: fixed;
+    z-index: 15;
+    pointer-events: none;
+}
+
+.guild-deck-draw__card {
+    position: absolute;
+    inset: 0;
+    border: 1px solid color-mix(in srgb, var(--tarot-edge) 65%, var(--border));
+    border-radius: var(--radius-3);
+    background: linear-gradient(150deg, var(--tarot-cover), var(--tarot-cover-deep));
+    box-shadow:
+        inset 0 0 1.6rem color-mix(in srgb, var(--shadow-ink) 45%, transparent),
+        0 0.6rem 1.4rem color-mix(in srgb, var(--shadow-ink) 34%, transparent);
+    animation: guild-deck-draw 520ms cubic-bezier(0.24, 0.9, 0.3, 1) var(--draw-delay, 0ms) backwards;
+}
+
+/*
+ * Off the deck, into a fan, and away towards the middle of the screen — which
+ * is where the shelf on the next page deals its cards from. `--draw-spread`
+ * runs from −0.5 at the left of the fan to +0.5 at the right; `--draw-to-x/y`
+ * is the distance from this deck to the centre, measured on the click.
+ *
+ * The same curve as the deal, on purpose: two halves of one movement, drawn by
+ * the same hand.
+ */
+@keyframes guild-deck-draw {
+    from {
+        opacity: 0;
+        transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
+    }
+
+    18% {
+        opacity: 1;
+    }
+
+    to {
+        opacity: 0;
+        transform:
+            translate3d(
+                calc(var(--draw-to-x, 0px) + var(--draw-spread, 0) * 9rem),
+                calc(var(--draw-to-y, 0px) - 1.5rem),
+                7rem
+            )
+            rotate(calc(var(--draw-spread, 0) * 22deg))
+            scale(0.88);
+    }
+}
+
+@container guild-decks (min-width: 34rem) {
+    .guild-decks {
+        --deck-width: 12.5rem;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .guild-deck__stack,
+    .guild-deck__card,
+    .guild-decks__button {
+        transition: none;
+    }
+
+    .guild-deck__stack,
+    .guild-deck-draw__card {
+        animation: none;
+    }
+
+    .guild-decks__item:hover .guild-deck__stack,
+    .guild-deck:focus-visible .guild-deck__stack,
+    .guild-decks__button:hover:not(:disabled) {
+        transform: none;
+    }
+
+    .guild-decks__item:hover .guild-deck__card--top,
+    .guild-deck:focus-visible .guild-deck__card--top {
+        translate: 0;
+        rotate: 0deg;
+    }
+
+    .guild-decks__item:hover .guild-deck__card--top::after,
+    .guild-deck:focus-visible .guild-deck__card--top::after {
+        opacity: 0;
+    }
+}

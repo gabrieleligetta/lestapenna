@@ -19,6 +19,7 @@ import { aiJobEvents } from '../../services/aiJobs/events';
 import { AiJobFailure, type AiJobHandler, type AiJobOutcome } from '../../services/aiJobs/types';
 import { aiUsageRepository } from '../../db/repositories/AiUsageRepository';
 import { campaignRepository } from '../../db/repositories/CampaignRepository';
+import { characterRepository } from '../../db/repositories/CharacterRepository';
 import { logger } from '../../utils/logger';
 
 const log = logger('CharacterBio');
@@ -36,7 +37,7 @@ const log = logger('CharacterBio');
 export class CharacterBioService implements AiJobHandler {
     enqueue(
         request: AuthenticatedRequest,
-        userId: string,
+        characterId: number,
         characterName: string | null,
     ): { jobId: string } {
         const campaignId = request.campaignId!;
@@ -44,13 +45,15 @@ export class CharacterBioService implements AiJobHandler {
             const job = aiJobRepository.enqueue({
                 campaignId,
                 kind: 'character-bio',
-                // A character is keyed by the player's Discord id here as it is
-                // in `entity_media`: it is what the sheet's URL carries.
+                // The character, not the player. Keyed on the player, the lock
+                // read «one rewrite per person at a time» and the rewrite itself
+                // landed on whichever sheet they play now — so asking to rebuild
+                // the biography of a character who died rewrote their heir's.
                 targetType: 'character',
-                targetKey: userId,
+                targetKey: String(characterId),
                 targetLabel: characterName,
                 requestedBy: request.webSession.discordUserId,
-                params: { userId },
+                params: { characterId },
             });
             aiJobEvents.emitEnqueued();
             return { jobId: job.id };
@@ -63,8 +66,16 @@ export class CharacterBioService implements AiJobHandler {
     }
 
     async run(job: AiJobRow): Promise<AiJobOutcome> {
-        const params = parseAiJobParams<{ userId: string }>(job);
+        const params = parseAiJobParams<{ characterId?: number; userId?: string }>(job);
         if (!params) throw new AiJobFailure('internal', 'This job has no readable request');
+
+        // `userId` is what jobs enqueued before this release carry: resolve it to
+        // the sheet that player is playing, which is what those jobs meant.
+        const characterId = params.characterId
+            ?? (params.userId
+                ? characterRepository.getCharacterRowId(params.userId, job.campaign_id) ?? undefined
+                : undefined);
+        if (!characterId) throw new AiJobFailure('internal', 'This job names no character');
 
         let costUsd: number | null = 0;
         let costEur: number | null = 0;
@@ -73,7 +84,7 @@ export class CharacterBioService implements AiJobHandler {
             costEur = costEur === null || cost.costEur === null ? null : costEur + cost.costEur;
         };
 
-        const regenerated = await resetAndRegenerateCharacterBio(job.campaign_id, params.userId, collect);
+        const regenerated = await resetAndRegenerateCharacterBio(job.campaign_id, characterId, collect);
         if (regenerated === null) {
             throw new AiJobFailure('provider', 'The biography could not be regenerated');
         }

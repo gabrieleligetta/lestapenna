@@ -58,6 +58,13 @@ if (!('EventSource' in globalThis)) {
     });
 }
 
+// jsdom implements no scrolling, so any component that moves the reader to a
+// place inside a long document — a transcript jumping to a scene or a search
+// result — would throw on a method the browser has always had.
+if (!Element.prototype.scrollIntoView) {
+    Element.prototype.scrollIntoView = () => {};
+}
+
 // Vitest's globals are off, so RTL's automatic cleanup (which hooks a global
 // afterEach) never registers itself — do it explicitly or DOM leaks across tests.
 afterEach(() => {

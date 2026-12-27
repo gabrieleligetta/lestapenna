@@ -13,6 +13,7 @@ import {
     UseGuards,
 } from '@nestjs/common';
 import {
+    ApiAcceptedResponse,
     ApiBadRequestResponse,
     ApiConflictResponse,
     ApiForbiddenResponse,
@@ -25,8 +26,8 @@ import { CampaignAccessGuard } from '../campaignAccess.guard';
 import { CampaignWriteGuard } from '../campaignWrite.guard';
 import { assertMutationOrigin } from '../../common/mutationOrigin';
 import { page, parsePagination } from '../../common/pagination';
+import { AiJobAcceptedDto } from '../dto/aiJob.dto';
 import {
-    AskAnswerDto,
     AskConversationDetailDto,
     AskConversationDto,
     AskConversationPatchDto,
@@ -130,12 +131,15 @@ export class AskController {
     /**
      * A question to the Bardo: the only costly action in this controller.
      *
-     * The cost has already been shown by `estimate`; here we reserve, invoke
-     * and capture or release, exactly as `$ask` does on Discord.
+     * It is **accepted**, not answered. The exchange is a row in `ai_job` like
+     * every other paid action: it outlives this request and the browser, it is
+     * retried for free while the provider is away, and its outcome is read from
+     * the bell. What comes back is the job to watch.
      */
     @Post(':campaignId/ask/conversations/:conversationId/messages')
     @UseGuards(CampaignWriteGuard)
-    @ApiOkResponse({ type: AskAnswerDto })
+    @HttpCode(202)
+    @ApiAcceptedResponse({ type: AiJobAcceptedDto })
     @ApiBadRequestResponse({ description: 'Empty or oversized question.' })
     @ApiForbiddenResponse({ description: 'Only the author can ask in this conversation.' })
     @ApiConflictResponse({ description: 'The Bard is still answering in this conversation.' })
@@ -144,14 +148,14 @@ export class AskController {
         @Req() request: AuthenticatedRequest,
         @Param('conversationId') rawId: string,
         @Body() body: AskQuestionBodyDto,
-    ): Promise<AskAnswerDto> {
+    ): AiJobAcceptedDto {
         assertMutationOrigin(request);
         const userId = request.webSession.discordUserId;
         const question = parseQuestion(body);
         // Writing requires ownership: sharing publishes read-only, and it must not
         // cause spend on the provider account of whoever opened the thread.
         const conversation = this.ask.owned(request.campaignId!, userId, parseConversationId(rawId));
-        return this.ask.ask(request.campaignId!, userId, conversation, question);
+        return this.ask.enqueue(request.campaignId!, userId, conversation, question);
     }
 
     @Patch(':campaignId/ask/conversations/:conversationId')

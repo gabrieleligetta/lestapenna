@@ -23,7 +23,6 @@ import { campaignRepository } from '../../db/repositories/CampaignRepository';
 import { questLifecycleRepository } from '../../db/repositories/QuestLifecycleRepository';
 import { questRepository } from '../../db/repositories/QuestRepository';
 import { sessionRepository } from '../../db/repositories/SessionRepository';
-import { tenantRepository } from '../../db/repositories/TenantRepository';
 import { logger } from '../../utils/logger';
 
 const log = logger('QuestAudit');
@@ -140,10 +139,11 @@ export class QuestAuditService implements AiJobHandler {
         return { status: 'succeeded', summary: { suggestions: suggestions.length } };
     }
 
-    private async recordSpend(
+    async recordSpend(
         job: AiJobRow,
         campaignId: number,
         audit: { provider?: string; model?: string; tokens: { input: number; output: number; cached?: number } },
+        usagePhase = 'quest-history-audit',
     ): Promise<void> {
         const analystConfig = phaseConfigFor('analyst', scopeForCampaign(campaignId));
         const provider = audit.provider || analystConfig.provider;
@@ -168,7 +168,7 @@ export class QuestAuditService implements AiJobHandler {
         try {
             if (actualCost.costUsd !== null) {
                 aiUsageRepository.logSessionUsage(runId, guildId, campaignId, [{
-                    phase: 'quest-history-audit',
+                    phase: usagePhase,
                     provider,
                     model,
                     inputTokens: audit.tokens.input,
@@ -184,9 +184,6 @@ export class QuestAuditService implements AiJobHandler {
                     exchangeRateDate: euroCost?.exchangeRateDate,
                     exchangeRateFetchedAt: euroCost?.exchangeRateFetchedAt,
                 }]);
-                if (guildId && actualCost.costUsd > 0) {
-                    tenantRepository.addAiCost(guildId, actualCost.costUsd, euroCost?.costEur ?? null);
-                }
             }
         } catch (costError) {
             // The audit's result must not become an error, nor be repeated, just

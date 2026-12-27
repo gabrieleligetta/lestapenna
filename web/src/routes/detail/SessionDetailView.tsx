@@ -6,6 +6,7 @@ import { Badge } from '../../components/Badge';
 import type { SessionRef } from '../../api/types';
 import type { ReactNode } from 'react';
 import { StatusBadge } from '../../components/StatusBadge';
+import { EntityDetailHeader } from '../../components/EntityDetailHeader';
 
 /** One cross-reference list: what the session produced, linked where a short_id exists. */
 function RefList<T extends SessionRef>({
@@ -44,23 +45,27 @@ export function SessionDetailView({ campaignId, base, sessionId }: { campaignId:
     return (
         <div className="detail-split">
             <div>
-                <h1>{session.title ?? session.session_id}</h1>
-                <p className="subtitle">
-                    {session.start_time ? new Date(session.start_time).toLocaleString(locale) : '—'}
-                    {session.session_number ? ` · #${session.session_number}` : ''}
-                </p>
-
-                {/* Tone, act count and token cost: recorded at generation time and
-                    never surfaced anywhere in the bot. */}
-                {session.metadata && (
-                    <div className="badge-row">
-                        {session.metadata.tone && <Badge tone="neutral">{session.metadata.tone}</Badge>}
-                        {session.metadata.acts > 1 && <Badge tone="neutral">{t.sessions.acts(session.metadata.acts)}</Badge>}
-                        {session.metadata.tokens > 0 && (
-                            <Badge tone="neutral">{t.sessions.tokens(session.metadata.tokens.toLocaleString(locale))}</Badge>
-                        )}
-                    </div>
-                )}
+                <EntityDetailHeader
+                    kicker={t.entities.sessions}
+                    title={session.title ?? session.session_id}
+                    subtitle={(
+                        <>
+                            {session.start_time ? new Date(session.start_time).toLocaleString(locale) : '—'}
+                            {session.session_number ? ` · #${session.session_number}` : ''}
+                        </>
+                    )}
+                    // Tone, act count and token cost: recorded at generation time and
+                    // never surfaced anywhere in the bot.
+                    badges={session.metadata && (
+                        <>
+                            {session.metadata.tone && <Badge tone="neutral">{session.metadata.tone}</Badge>}
+                            {session.metadata.acts > 1 && <Badge tone="neutral">{t.sessions.acts(session.metadata.acts)}</Badge>}
+                            {session.metadata.tokens > 0 && (
+                                <Badge tone="neutral">{t.sessions.tokens(session.metadata.tokens.toLocaleString(locale))}</Badge>
+                            )}
+                        </>
+                    )}
+                />
 
                 {session.brief && (
                     <section>
@@ -70,9 +75,9 @@ export function SessionDetailView({ campaignId, base, sessionId }: { campaignId:
                 )}
 
                 {session.narrative && (
-                    <section>
+                    <section className="session-narrative">
                         <h2>{t.entities.sessions}</h2>
-                        <p style={{ whiteSpace: 'pre-wrap' }}>{session.narrative}</p>
+                        <p>{session.narrative}</p>
                     </section>
                 )}
             </div>

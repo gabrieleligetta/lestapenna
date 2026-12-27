@@ -15,7 +15,7 @@
 <main class="legal-shell">
 <a class="legal-back" href="/">← Back to Lestapenna</a>
 <h1>Privacy Policy</h1>
-<p class="legal-meta">Last updated: 12 August 2026</p>
+<p class="legal-meta">Last updated: 27 December 2026</p>
 
 <p>Lestapenna ("the Bot", "we") is a Discord application that records tabletop
 role-playing sessions in voice channels, transcribes them, and generates
@@ -25,7 +25,11 @@ AI-powered narrative summaries. This policy explains what data we process and wh
 <ul>
     <li><strong>Voice recordings</strong> — captured per user, only while a recording
         session is explicitly active (started by a server member with the dedicated
-        command). The Bot never records outside an active session.</li>
+        command) and only for the people who have pressed the button to agree. The Bot
+        never records outside an active session.</li>
+    <li><strong>Consents</strong> — your declaration that you are 18 or older, your answer to
+        the recording notice on each server, and the versions of these documents you
+        accepted, each with its date. We ask for no date of birth and no document.</li>
     <li><strong>Transcriptions and derived content</strong> — text transcripts of the
         recordings and AI-generated summaries, character sheets, and campaign notes.</li>
     <li><strong>Discord identifiers</strong> — server (guild) IDs, channel IDs, user IDs,
@@ -54,44 +58,58 @@ advertising pixel and no behavioural profiling — a claim you can verify yourse
 the source is public.</p>
 
 <h2>2. Recording: how you know, and how you opt out</h2>
-<p>Recording never starts silently. A member of the server has to start it with a
-command, and while it runs the Bot makes it visible in three ways at once:</p>
+<p><strong>Your voice is not captured until you agree.</strong> When a member of the server
+starts a session, the Bot posts a notice with two buttons: one declares that you are 18 or
+older and agree to be recorded, the other says no. Until you press the first, the Bot does
+not subscribe to your audio at all, even if you join late or come back; the others at the
+table are not affected. By agreeing you direct us to send your voice and its transcript to
+the AI and storage providers named in that same notice. If the table changes providers, you
+are asked again.</p>
+<p>The recording is also visible in three ways at once:</p>
 <ul>
     <li><strong>Its nickname becomes <code>[REC] …</code></strong> in the voice channel's
         user list, for the whole duration. <strong>If it cannot display that marker, it
         does not record at all</strong> — an indicator that can be silenced is not an
         indicator, so the missing permission stops the session rather than hiding it.</li>
-    <li><strong>A notice is posted in the channel</strong> saying what is recorded, what
-        happens to it, and how to opt out. In full the first time on a server, in short
-        form afterwards.</li>
+    <li><strong>The notice itself</strong>, saying what is recorded, who receives it and how
+        to change your mind: in full while anyone present still has to choose, in short form
+        otherwise. <strong>If it cannot be delivered, nothing is recorded.</strong></li>
     <li><strong>The Bot's status</strong> says that it is recording.</li>
 </ul>
-<p><strong>To opt out, leave the voice channel.</strong> That is enough, and nobody has to
-justify it.</p>
+<p><strong>To opt out, press «Do not record me»</strong> on any of those notices, at any
+time, including weeks later. Capture stops at once, you can stay in the voice channel, and
+nobody has to justify it. What was recorded before you withdrew remains until you erase it
+as described below.</p>
 <p>Server administrators remain responsible for telling the people at their table
-that sessions are recorded — the Bot makes it as visible as it can, but it cannot
-obtain consent on anyone's behalf.</p>
+beforehand that sessions are recorded.</p>
 
 <h2>2a. Your data, and how to act on it</h2>
 <p>You do not need to write to anyone or wait for a reply. From Discord, on the server
 in question:</p>
 <ul>
-    <li><code>$mydata</code> (<code>$imieidati</code>) sends you, in a private message, a
+    <li><code>/mydata</code> (<code>/imieidati</code>) sends you, in a private message, a
         machine-readable copy of everything we hold about you: your transcripts, your
         notes, your character sheet, your conversations with the Bard.</li>
-    <li><code>$forgetme</code> (<code>$dimenticami</code>) erases it: your audio files, the
-        transcripts of what you said, your notes, your questions and your character
+    <li><code>/forgetme</code> (<code>/dimenticami</code>) erases it: your audio files and any
+        copy kept to review a doubtful fragment, the mixed audio of the sessions you speak
+        in, the transcripts of what you said, your lines in the archived transcripts, your notes, your questions and your character
         sheet. The session recaps and the campaign's world stay — they are the whole
         table's work, and they no longer contain anyone's words verbatim.</li>
-    <li>A server administrator can erase the <em>entire</em> server's archive with
-        <code>$eraseserver</code> (<code>$cancellaserver</code>).</li>
+    <li>Both are also in the web app, on the page about your data.</li>
+    <li>A server administrator erases the <em>entire</em> server's archive by removing the Bot
+        from the server.</li>
 </ul>
+<p><strong>What is left after an erasure:</strong> the shared recaps, and the register of
+your declarations, consents and withdrawals (your Discord user ID, what you answered, and
+when). We keep it because we must be able to show that a recording had been agreed to, and
+that you later withdrew. It contains nothing you said. If a storage provider refuses or
+cannot be reached, the files still to be deleted stay on a list and the deletion is tried
+again every night: you are told that it is incomplete, never that it is done.</p>
 <p><strong>Removing the Bot from a server erases that server's data.</strong> Recordings,
 transcripts, recaps, campaigns and every stored file go, automatically and without
 anyone having to ask.</p>
 <p>To have data <strong>corrected</strong> rather than deleted, ask the server
-administrator — they decide what is recorded and are the data controller — or write
-to the address in section 8. Campaign entries you edit by hand are marked as manual
+administrator or write to the address in section 8. Campaign entries you edit by hand are marked as manual
 and are never overwritten by the AI afterwards.</p>
 
 <h2>3. How data is processed</h2>
@@ -114,26 +132,53 @@ you configured, and nothing more.</p>
         to be in the gallery: an unticked picture never leaves our storage.</li>
 </ul>
 <p>The operator's own hardware is not used to process other tables' content.</p>
+<p>None of this makes decisions about you: there is no automated decision-making
+with legal or similarly significant effects (Article 22 GDPR), no profiling, and no
+biometric processing — speech is attributed from the audio stream Discord gives
+each participant, not by recognising voices.</p>
 
 <h2>4. Storage and retention</h2>
 <ul>
-    <li>Data is stored on Oracle Cloud Infrastructure in the EU (Milan region),
-        encrypted at rest.</li>
-    <li><strong>Raw per-speaker audio is deleted after 30 days</strong>, or as soon as
-        the mixed session archive exists and storage is under pressure — whichever
-        comes first. This runs automatically every night; it is not conditional on
-        anyone remembering to ask.</li>
+    <li><strong>Recordings and pictures are stored on object storage your own server
+        provides.</strong> Each table connects a bucket on an account it holds — with
+        the provider and region of its choosing — and from that moment its recordings
+        and its generated pictures live there and nowhere else. The operator holds no
+        copy. Nothing can be recorded until a server has connected one, because there
+        is no shared storage to fall back to.</li>
+    <li><strong>How long the raw per-speaker audio is kept is your server's decision.</strong>
+        By default it is deleted after 30 days, or as soon as the mixed session archive
+        exists and the bucket is filling up — whichever comes first — and that runs
+        automatically every night without anyone having to ask. A server administrator
+        may change that period, or switch the automatic cleanup off entirely, in which
+        case <em>nothing</em> is removed for you and the recordings stay on your bucket
+        until you delete them yourself. That choice is recorded with who made it and
+        when. Two things happen regardless, because neither is retention: temporary
+        upload files left behind by an interrupted job are always swept, and a deletion
+        you ask for is always carried out.</li>
     <li>Transcripts, summaries, and campaign data are retained for as long as the
         server uses the Bot, so the campaign archive keeps working — and go when the
-        Bot is removed, when someone uses <code>$forgetme</code>, or when an
-        administrator erases the server.</li>
+        Bot is removed, or, for one person's part of them, when that person uses
+        <code>/forgetme</code>.</li>
+    <li><strong>Review copies.</strong> Only on a server whose recording notice says so (see
+        <a href="#training">5a</a>), a copy of the fragments reviewed or in doubt is kept on
+        the same storage, and by whoever runs the Bot. It goes with the same deletions: yours, the campaign's
+        and the server's.</li>
     <li><strong>Pictures</strong> are kept while the campaign they belong to exists. A sheet
         holds at most 12 and a reference set at most 6, so uploading beyond that drops the
         oldest. A picture drawn by the AI and never accepted is deleted after 7 days.
         <strong>Deleting a picture, an entity, a campaign or a server deletes the stored
         file itself</strong>, not merely the record pointing at it, and so does
-        <code>$forgetme</code> for the pictures you uploaded.</li>
-    <li>Database backups are kept for 7 days.</li>
+        <code>/forgetme</code> for the pictures you uploaded.</li>
+    <li>Database backups are kept for 7 days, on the operator's own storage. The
+        database is the one place a table's words — the transcripts and the summaries —
+        still live on the operator's infrastructure rather than on the table's own
+        bucket: it is a single database, and it is what makes the web app work. It goes
+        the way everything else does, with <code>/forgetme</code> or the Bot being removed.
+        An erasure acts on the live database at once; <strong>copies already made
+        still contain the erased data until they expire</strong>. Besides the daily ones, a
+        copy is made before an update changes the structure of the database, and is
+        kept on the same server for as long as it is needed to undo that update. Backups
+        are used only to recover from a failure.</li>
 </ul>
 
 <h2>5. Sharing and sub-processors</h2>
@@ -146,8 +191,17 @@ or profiling.</strong> There is no advertising business here to sell it to.</p>
         We send nothing back to Discord beyond what the Bot posts in your own channels:
         the recaps, the notices and the replies to commands. Discord holds those the
         way it holds any other message in your server.</li>
-    <li><strong>Oracle Cloud Infrastructure</strong> — object storage and the server, in
-        the EU (Milan region). Holds audio, backups and the database.</li>
+    <li><strong>The storage provider you choose</strong> — Backblaze, Cloudflare,
+        Scaleway, Oracle, Amazon, or anything else that speaks the S3 protocol,
+        including a computer in your own home. It holds your recordings and your
+        generated pictures under <em>your</em> account and <em>your</em> agreement with
+        them, in the region you picked. We are not a party to it. Your credentials are
+        encrypted at rest here and are never returned by any interface.</li>
+    <li><strong>Oracle Cloud Infrastructure</strong> — the server, in the EU (Milan
+        region). It holds the database and its backups, and the bug reports with any
+        screenshot attached to them. It holds no recordings and no generated pictures:
+        those are on each table's own storage, and the ones made before that change
+        were moved there and removed from here on 2 September 2026.</li>
     <li><strong>The AI provider you choose</strong> — OpenAI, Google, Anthropic or Ollama
         Cloud, depending on what your table configures. It receives what that phase
         needs (audio, text, or the reference pictures you ticked) under <em>your</em>
@@ -156,18 +210,30 @@ or profiling.</strong> There is no advertising business here to sell it to.</p>
     <li><strong>Porkbun</strong> — outbound email, if you ask for session recaps by mail.</li>
 </ul>
 <p>There is no other recipient. Self-hosting removes Oracle and Porkbun from this list
-as well: only Discord and your chosen provider remain.</p>
+as well: only Discord, your chosen AI provider and your own storage remain.</p>
 
-<h2>5a. A warning about free AI tiers</h2>
-<p>We never use your content to train any model, and we never let anyone else do so on
-our behalf. But because the AI runs on <em>your</em> key, one thing is outside our
+<h2 id="training">5a. A warning about free AI tiers</h2>
+<p>We do not use your content to train any model, and we never let anyone else do so on
+our behalf. The only exception is a server whose recording notice
+says otherwise before anyone agrees: there, whoever runs the Bot keeps reviewed or doubtful
+fragments, audio and words, to train a model that spots transcription errors.</p>
+<p>Because the AI runs on <em>your</em> key, one thing is outside our
 control and you should know about it: <strong>several providers train on the content
 submitted through their free tiers.</strong> Google's free AI Studio tier is the
 clearest example — content sent with a free key may be used to improve Google's
 products, including its models.</p>
-<p>If that matters to your table, use a paid API key (where the major providers do not
+<p>Google also requires its <em>paid</em> services for an application that serves people in
+the European Economic Area, Switzerland or the United Kingdom. A table there must not use
+a free Gemini key.</p>
+<p>Use a paid API key (where the major providers do not
 train on API content by default) or run the models on your own hardware. The Bot warns
 you about this where the key is entered.</p>
+
+<h2>5b. If something goes wrong</h2>
+<p>Credentials are encrypted at rest and connections are encrypted in transit. If we learn
+of unauthorised access to personal data, we notify Discord and the people affected without
+undue delay, on Discord or by the contact we have, and the supervisory authority within 72
+hours where the GDPR requires it.</p>
 
 <h2>6. Your rights (GDPR)</h2>
 <p>You have the right to access your data, to receive a copy of it, to have it
@@ -177,14 +243,18 @@ to the address below; you also have the right to lodge a complaint with your nat
 data protection authority.</p>
 
 <h2>7. Age</h2>
-<p>Lestapenna is not directed at children. In line with Discord's own Terms of Service,
-you must be <strong>at least 13 years old</strong>, or older where the law of your
-country requires it, to use the Bot or to appear in a recorded session. We do not
-knowingly process the data of anyone below that age; if you believe we have, write to
+<p>Lestapenna is for adults. You must be <strong>at least 18 years old</strong> to use the
+Bot or the web app, or to appear in a recorded session, and you declare it before doing
+either. This is stricter than Discord's own minimum, also because some of the AI providers
+a table can choose require it. We do not knowingly process the data of anyone below that
+age; if you believe we have, write to
 us and it will be deleted.</p>
 
 <h2>8. Contact</h2>
-<p>Data controller: the operator of Lestapenna — <a href="mailto:info@lestapenna.quest">info@lestapenna.quest</a></p>
+<p>The administrator of your server decides whether and why sessions are recorded, and is
+the data controller for that content; the operator of Lestapenna processes it on their
+instructions. For the accounts, the consent register and the security of this instance, the
+data controller is the operator of Lestapenna — <a href="mailto:info@lestapenna.quest">info@lestapenna.quest</a></p>
 
 <footer class="legal-footer">Lestapenna — “Il Bardo Digitale”. See also our <a href="/terms">Terms of Service</a> and how to <a href="/notice">report content</a>.</footer>
 </main>

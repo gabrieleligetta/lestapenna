@@ -18,13 +18,14 @@
  */
 
 import { db } from '../db/client';
-import { getNpcEntry, getNpcHistory } from '../db';
+import { getNpc } from '../db';
 import { reassessNpcMoralWeights, MoralReassessmentCandidate } from '../bard/moralReassessment';
 
 interface NonZeroHistoryRow {
     id: number;
     campaign_id: number;
     npc_name: string;
+    entity_id: number;
     event_type: string;
     description: string;
     moral_weight: number;
@@ -50,11 +51,11 @@ async function run() {
     }
 
     const rows = db.prepare(`
-        SELECT id, campaign_id, npc_name, event_type, description, moral_weight, ethical_weight
+        SELECT id, campaign_id, npc_name, entity_id, event_type, description, moral_weight, ethical_weight
         FROM npc_history
-        WHERE (moral_weight != 0 OR ethical_weight != 0)
+        WHERE (moral_weight != 0 OR ethical_weight != 0) AND entity_id IS NOT NULL
         ${campaignId !== null ? 'AND campaign_id = ?' : ''}
-        ORDER BY campaign_id, npc_name, timestamp ASC
+        ORDER BY campaign_id, entity_id, timestamp ASC
     `).all(...(campaignId !== null ? [campaignId] : [])) as NonZeroHistoryRow[];
 
     if (rows.length === 0) {
@@ -62,10 +63,10 @@ async function run() {
         return;
     }
 
-    // Group by campaign + npc name, so each NPC's events share dossier description + siblings as context.
+    // Group by NPC, so each NPC's events share dossier description + siblings as context.
     const byNpc = new Map<string, NonZeroHistoryRow[]>();
     for (const row of rows) {
-        const key = `${row.campaign_id}::${row.npc_name}`;
+        const key = `${row.entity_id}`;
         if (!byNpc.has(key)) byNpc.set(key, []);
         byNpc.get(key)!.push(row);
     }
@@ -74,9 +75,8 @@ async function run() {
     let totalUnchanged = 0;
 
     for (const [key, npcRows] of byNpc) {
-        const [campId, npcName] = key.split('::');
-        const cId = Number(campId);
-        const npc = getNpcEntry(cId, npcName);
+        const npc = getNpc(Number(key));
+        const npcName = npc?.name ?? npcRows[0].npc_name;
         const dossierDescription = npc?.description || '';
 
         const candidates: MoralReassessmentCandidate[] = npcRows.map(row => {
@@ -96,7 +96,7 @@ async function run() {
             };
         });
 
-        console.log(`\n=== ${npcName} (campagna ${cId}) — ${candidates.length} evento/i non-zero ===`);
+        console.log(`\n=== ${npcName} (campagna ${npcRows[0].campaign_id}) — ${candidates.length} evento/i non-zero ===`);
         const reassessed = await reassessNpcMoralWeights(candidates);
 
         for (let i = 0; i < npcRows.length; i++) {

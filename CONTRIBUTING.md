@@ -29,7 +29,7 @@ e non è un dettaglio di configurazione.
 
 ```bash
 npx tsc --noEmit        # deve essere pulito
-npx jest --silent       # backend
+npm test -- --silent    # backend (bare `npx jest` lacks the vm-modules flag)
 cd web && npm test      # frontend
 npm run build           # in entrambi
 ```

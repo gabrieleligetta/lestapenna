@@ -2,6 +2,7 @@ import { CanActivate, ExecutionContext, ForbiddenException, Injectable, NotFound
 import { SessionAccessService } from '../auth/sessionAccess.service';
 import { AuthenticatedRequest } from '../auth/types';
 import { campaignRepository } from '../../db';
+import { isGuildServed } from '../../utils/guildAccess';
 
 /**
  * Authorizes access to a `:campaignId` route param by resolving the
@@ -32,6 +33,10 @@ export class CampaignAccessGuard implements CanActivate {
         const membership = session.guilds.find((g) => g.id === campaign.guild_id);
         if (!membership) {
             throw new ForbiddenException('Not a member of this campaign\'s guild');
+        }
+
+        if (!isGuildServed(campaign.guild_id)) {
+            throw new ForbiddenException('This server is not authorised');
         }
 
         request.guildAccess = { guildId: campaign.guild_id, canManage: membership.canManage };

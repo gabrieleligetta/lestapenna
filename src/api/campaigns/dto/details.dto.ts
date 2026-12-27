@@ -58,11 +58,22 @@ export class LocationDetailDto {
 }
 
 export class CharacterDetailDto {
-    @ApiProperty() userId!: string;
+    @ApiProperty({ description: 'The public id: what the URL carries and what `#xxxxx` names.' })
+    short_id!: string | null;
+    @ApiProperty({ description: 'The row this character is; what its pictures are filed under.' })
+    id!: number;
+    @ApiProperty({ description: 'The player who plays, or played, this character.' })
+    userId!: string;
+    @ApiProperty({ description: 'ACTIVE | INACTIVE | RETIRED | DEAD.' })
+    status!: string;
+    @ApiPropertyOptional({ nullable: true, description: 'When they stopped being played.' })
+    retired_at!: number | null;
     @ApiPropertyOptional({ nullable: true }) character_name!: string | null;
     @ApiPropertyOptional({ nullable: true }) race!: string | null;
     @ApiPropertyOptional({ nullable: true }) class!: string | null;
     @ApiPropertyOptional({ nullable: true }) description!: string | null;
+    @ApiProperty({ description: 'Whether a person owns the biography text.' })
+    description_is_manual!: boolean;
 
     @ApiPropertyOptional({
         nullable: true,

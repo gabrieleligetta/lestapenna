@@ -69,7 +69,6 @@ describe('GET /api/v1/campaigns/:id/party', () => {
             isParty: true,
         })!;
         const factionId = faction.id;
-        db.prepare('UPDATE factions SET moral_score = ?, ethical_score = ? WHERE id = ?').run(60, -40, factionId);
 
         for (const [userId, role] of [
             ['pc-1', 'LEADER'],
@@ -78,6 +77,8 @@ describe('GET /api/v1/campaigns/:id/party', () => {
             const rowid = characterRepository.getCharacterRowId(userId, withFaction)!;
             factionRepository.addAffiliation(factionId, 'pc', rowid, { role });
         }
+        // After the affiliations: a new member recomputes the faction's alignment.
+        db.prepare('UPDATE factions SET moral_score = ?, ethical_score = ? WHERE id = ?').run(60, -40, factionId);
 
         characterRepository.updateUserCharacter('pc-9', withoutFaction, 'character_name', 'Solo');
         db.prepare('UPDATE campaigns SET party_moral_score = ?, party_ethical_score = ? WHERE id = ?')

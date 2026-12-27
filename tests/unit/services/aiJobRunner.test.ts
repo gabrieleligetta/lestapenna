@@ -23,13 +23,18 @@ describe('ai job runner', () => {
         try { deleteCampaign(campaignId); } catch { /* already gone */ }
     });
 
-    /** A runner wired to one handler, standing in for all four kinds. */
+    /** A runner wired to one handler, standing in for every kind. */
     function runnerWith(handler: AiJobHandler): AiJobRunner {
         return new AiJobRunner({
             'image': handler,
+            'scene': handler,
             'appearance': handler,
             'quest-audit': handler,
+            'faction-rebuild': handler,
             'character-bio': handler,
+            'ask': handler,
+            'embedding-reindex': handler,
+            'rag-sweep': handler,
         });
     }
 
@@ -105,6 +110,112 @@ describe('ai job runner', () => {
         await runner.waitForIdle();
 
         expect(run).toHaveBeenCalledTimes(1);
+    });
+
+    /*
+     * The one retry there is, and the three conditions that gate it.
+     *
+     * A provider that answered nothing charged nothing, so a question can go
+     * back in the queue and be asked again. Everything else stays as it was:
+     * repeating a call that *did* answer would be a second charge on somebody's
+     * own account, and no flag on a handler may buy its way past that.
+     */
+    it('parks a job whose provider was not there, instead of failing it', async () => {
+        const unreachable = Object.assign(new Error('fetch failed'), { status: 503 });
+        const run = jest.fn().mockRejectedValue(unreachable);
+        const job = enqueue('parked');
+
+        await runnerWith({ run, retryOnTransient: true }).waitForIdle();
+
+        const parked = aiJobRepository.getById(job.id)!;
+        expect(parked.status).toBe('queued');
+        expect(parked.attempts).toBe(1);
+        // Not immediately: the wait is what keeps a dead provider from being
+        // hammered by everything that was queued for it.
+        expect(parked.next_attempt_at).toBeGreaterThan(Date.now());
+        expect(run).toHaveBeenCalledTimes(1);
+    });
+
+    /*
+     * Somebody is watching this one.
+     *
+     * A parked session can afford a quarter-hour ceiling; a card with a spinner
+     * on it cannot, because a provider that recovers in a minute would still
+     * leave the person staring for fourteen more. One attempt a minute, the
+     * cadence a transcription fragment already waits at. The wait is also what
+     * the jitter is measured against: subtracted, so the ceiling is the worst
+     * case and not a midpoint.
+     */
+    it('never parks a job for longer than the ceiling, however many attempts it has', async () => {
+        const unreachable = Object.assign(new Error('fetch failed'), { status: 503 });
+        const run = jest.fn().mockRejectedValue(unreachable);
+        const job = enqueue('ceiling');
+        // Twenty attempts in: doubling from five seconds would be weeks.
+        aiJobRepository.requeue(job.id, 20, Date.now() - 1_000, 'still down');
+
+        await runnerWith({ run, retryOnTransient: true }).waitForIdle();
+
+        const parked = aiJobRepository.getById(job.id)!;
+        const wait = parked.next_attempt_at! - Date.now();
+        expect(wait).toBeGreaterThan(0);
+        expect(wait).toBeLessThanOrEqual(60_000);
+    });
+
+    it('fails the same error for a kind that has not declared itself safe to re-run', async () => {
+        const run = jest.fn().mockRejectedValue(Object.assign(new Error('fetch failed'), { status: 503 }));
+        const job = enqueue('notoptedin');
+
+        await runnerWith({ run }).waitForIdle();
+
+        expect(aiJobRepository.getById(job.id)!.status).toBe('failed');
+    });
+
+    it('never parks a job the provider was already paid for, whatever flag it carries', async () => {
+        const job = enqueue('paid');
+        const run = jest.fn(async () => {
+            // The order the real handlers use: the money is recorded the moment
+            // the call returns, before anything is done with what it returned.
+            aiJobRepository.recordSpend(job.id, {
+                usageRunId: 'ASK:paid', provider: 'openai', model: 'gpt', pricingAvailable: true,
+            });
+            throw Object.assign(new Error('fetch failed'), { status: 503 });
+        });
+
+        await runnerWith({ run: run as never, retryOnTransient: true }).waitForIdle();
+
+        expect(aiJobRepository.getById(job.id)!.status).toBe('failed');
+        expect(run).toHaveBeenCalledTimes(1);
+    });
+
+    /*
+     * The one way past that refusal, and what it costs to claim it.
+     *
+     * A job that spends in stages — a scene buys an appearance analysis, then
+     * the reading of the records, then the picture — cannot be told apart from a
+     * paid one by `usage_run_id`, which only ever says «something». So it may be
+     * retried on one condition: that its handler resumes instead of restarting.
+     * The flag is that claim, and the handler earns it in its own code; what
+     * this test pins is that the claim must be *made*, because the case above
+     * shows the default is still to refuse.
+     */
+    it('parks a paid job whose handler resumes rather than restarts', async () => {
+        const job = enqueue('resumable');
+        const run = jest.fn(async () => {
+            aiJobRepository.recordSpend(job.id, {
+                usageRunId: 'AIJOB:resumable', provider: 'openai', model: 'gpt', pricingAvailable: true,
+            });
+            throw Object.assign(new Error('fetch failed'), { status: 503 });
+        });
+
+        await runnerWith({
+            run: run as never,
+            retryOnTransient: true,
+            rerunsWithoutRepaying: true,
+        }).waitForIdle();
+
+        const parked = aiJobRepository.getById(job.id)!;
+        expect(parked.status).toBe('queued');
+        expect(parked.attempts).toBe(1);
     });
 
     it('closes what a restart interrupted, and never runs it again', async () => {

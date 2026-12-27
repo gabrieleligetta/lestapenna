@@ -74,7 +74,10 @@ describe('Normalization Logic', () => {
         // then call reconcileNpcName("Pari").
         // If reconcile returns "Canonical Pari", that should be the result.
 
-        expect(reconcileNpcName).toHaveBeenCalledWith(CAMPAIGN_ID, 'Pari', expect.any(String));
+        // The last two arguments are the player-character list and the short id the Analyst
+        // declared: reconciliation now resolves by identifier before it resorts to similarity.
+        expect(reconcileNpcName).toHaveBeenCalledWith(
+            CAMPAIGN_ID, 'Pari', expect.any(String), expect.any(Array), null);
         expect(result.npc_events[0].name).toBe('Canonical Pari');
     });
 

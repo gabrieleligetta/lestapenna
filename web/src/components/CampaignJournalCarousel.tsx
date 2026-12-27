@@ -4,15 +4,16 @@ import {
     useState,
     type CSSProperties,
     type KeyboardEvent,
-    type PointerEvent,
     type UIEvent,
 } from 'react';
 import { Link } from 'react-router-dom';
-import type { CampaignSummary } from '../api/types';
+import type { CampaignSummary, DeckChoice } from '../api/types';
 import { Badge } from './Badge';
 import { Icon } from './icons';
 import { tarotFace, type TarotArcanum } from './tarot';
 import { TarotArt } from './tarotArt';
+import { TarotBack, deckPaletteStyle, paletteStyle, resolveDeck } from './tarotBacks';
+import { offsetToCentre, prefersReducedMotion, releaseTilt, tiltHandler } from './shelfTilt';
 import './CampaignJournalCarousel.css';
 
 export interface CampaignJournalCarouselLabels {
@@ -25,11 +26,19 @@ export interface CampaignJournalCarouselLabels {
     /** The name of one arcanum, in the reader's language. */
     arcanumName: (arcanum: TarotArcanum) => string;
     coverAlt: (campaignName: string) => string;
+    /** Said by the mark on a campaign whose setup is not finished. */
+    needsSetup: string;
 }
 
 interface CampaignJournalCarouselProps {
     campaigns: CampaignSummary[];
     guildId: string;
+    /**
+     * The deck these cards came out of, as the server chose it. Left out, every
+     * part of it is drawn from the server's id — which is what a server that
+     * has chosen nothing shows.
+     */
+    deck?: DeckChoice | null;
     labels: CampaignJournalCarouselLabels;
 }
 
@@ -46,54 +55,10 @@ function campaignLocation(campaign: CampaignSummary): string {
     return parts.length > 0 ? parts.join(' — ') : '—';
 }
 
-function prefersReducedMotion(): boolean {
-    return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-}
-
 /** How far a card leans towards the pointer, in degrees. */
-const MAX_TILT_DEG = 7;
+const tiltTowardsPointer = tiltHandler(7);
 
-/**
- * The lean of a card under the pointer, and the light that moves with it.
- *
- * A printed card is a physical thing: tip it and the gilt catches the light
- * somewhere else. Written straight to custom properties rather than through
- * state — this fires on every pointer move, and a render per frame would be a
- * high price for a few degrees of lean.
- */
-function tiltTowardsPointer(event: PointerEvent<HTMLElement>): void {
-    if (prefersReducedMotion()) return;
-    const card = event.currentTarget;
-    const rect = card.getBoundingClientRect();
-    const x = (event.clientX - rect.left) / rect.width - 0.5;
-    const y = (event.clientY - rect.top) / rect.height - 0.5;
-    card.style.setProperty('--tilt-y', `${(x * MAX_TILT_DEG * 2).toFixed(2)}deg`);
-    card.style.setProperty('--tilt-x', `${(-y * MAX_TILT_DEG * 2).toFixed(2)}deg`);
-    card.style.setProperty('--sheen-shift', `${(x * 60).toFixed(1)}%`);
-}
-
-function releaseTilt(event: PointerEvent<HTMLElement>): void {
-    const card = event.currentTarget;
-    card.style.removeProperty('--tilt-y');
-    card.style.removeProperty('--tilt-x');
-    card.style.removeProperty('--sheen-shift');
-}
-
-/**
- * How far the given card is from being centred in the shelf.
- *
- * Centre rather than leading edge: with two campaigns and a wide shelf, aligning
- * everything to the left padding left the pair hanging off the right-hand side
- * of an otherwise empty row — which is exactly what the page looked like when
- * somebody opened it.
- */
-function offsetToCentre(track: HTMLElement, item: HTMLElement): number {
-    const trackRect = track.getBoundingClientRect();
-    const itemRect = item.getBoundingClientRect();
-    return (itemRect.left - trackRect.left) - (trackRect.width - itemRect.width) / 2;
-}
-
-export function CampaignJournalCarousel({ campaigns, guildId, labels }: CampaignJournalCarouselProps) {
+export function CampaignJournalCarousel({ campaigns, guildId, deck, labels }: CampaignJournalCarouselProps) {
     const trackRef = useRef<HTMLOListElement>(null);
     const [currentIndex, setCurrentIndex] = useState(0);
     // Half a shelf minus half a card, on both ends — but only once the hand is
@@ -194,7 +159,9 @@ export function CampaignJournalCarousel({ campaigns, guildId, labels }: Campaign
                 onScroll={handleScroll}
             >
                 {campaigns.map((campaign, index) => {
-                    const variant = Math.abs(campaign.id) % COVER_VARIANTS;
+                    // The ground the table chose for this card, or the one its
+                    // id has always given it.
+                    const variant = campaign.cardGround ?? Math.abs(campaign.id) % COVER_VARIANTS;
                     const face = tarotFace(campaign.tarotArcanum);
                     const cardStyle = {
                         '--journal-origin': `${25 + variant * 5}%`,
@@ -210,6 +177,8 @@ export function CampaignJournalCarousel({ campaigns, guildId, labels }: Campaign
                             data-campaign-journal
                             key={campaign.id}
                             style={cardStyle}
+                            onPointerMove={tiltTowardsPointer}
+                            onPointerLeave={releaseTilt}
                         >
                             {/* The dealing motion belongs to this wrapper, so the
                                 card itself keeps its own hover and focus lift
@@ -217,22 +186,61 @@ export function CampaignJournalCarousel({ campaigns, guildId, labels }: Campaign
                                 animation that fills forwards. */}
                             <span className="tarot-deal">
                                 <Link
-                                    to={`/guilds/${guildId}/campaigns/${campaign.id}`}
-                                    className={`tarot-card tarot-card--${variant}${
-                                        campaign.isActive ? ' is-active' : ''
-                                    }`}
+                                    /*
+                                     * A campaign that cannot be played opens the
+                                     * page where it is finished, not itself: its
+                                     * overview would be a shelf of empty counters
+                                     * and a bot that refuses, with nothing saying
+                                     * why. The setup arrives pointed at this
+                                     * campaign, so steps three and four are the
+                                     * ones about the card that was clicked.
+                                     *
+                                     * For everybody at the table, not only for
+                                     * whoever runs it: step four is each
+                                     * player's own sheet, and the world above it
+                                     * is simply read-only to them.
+                                     */
+                                    to={campaign.setupComplete
+                                        ? `/guilds/${guildId}/campaigns/${campaign.id}`
+                                        : `/guilds/${guildId}/campaigns/${campaign.id}/setup`}
+                                    className={`tarot-card${campaign.isActive ? ' is-active' : ''}`}
+                                    /* The ground is the campaign's, so a shelf
+                                       is not six of the same card; the metal is
+                                       the server's, because these all came out
+                                       of one deck. */
+                                    style={paletteStyle(variant, resolveDeck(guildId, deck).metal)}
                                     tabIndex={index === currentIndex ? 0 : -1}
                                     aria-current={index === currentIndex ? 'true' : undefined}
                                     onFocus={() => setCurrentIndex(index)}
-                                    onPointerMove={tiltTowardsPointer}
-                                    onPointerLeave={releaseTilt}
                                 >
                                     {/* The back, face-up until the card turns
                                         over. It is the first thing the reader
                                         sees of a campaign — a card arriving
                                         already face-up has not been dealt, it
-                                        has just appeared. */}
-                                    <span className="tarot-card__back" aria-hidden="true" />
+                                        has just appeared.
+
+                                        It is the back of the server's deck,
+                                        palette and all: the reader has just
+                                        chosen that deck on the page before, and
+                                        these are the cards coming out of it. */}
+                                    <span
+                                        className="tarot-card__back"
+                                        style={deckPaletteStyle(guildId, deck)}
+                                        aria-hidden="true"
+                                    >
+                                        <TarotBack seed={guildId} choice={deck} />
+                                    </span>
+                                    {/* The same mark a server that cannot record
+                                        carries on the shelf, for the same reason
+                                        and in the same corner: it is seen while
+                                        looking through the hand, not while
+                                        reading a card. */}
+                                    {!campaign.setupComplete && (
+                                        <span className="tarot-card__alert" title={labels.needsSetup}>
+                                            <span aria-hidden="true">!</span>
+                                            <span className="visually-hidden">{labels.needsSetup}</span>
+                                        </span>
+                                    )}
                                     <span className="tarot-card__front">
                                         <span className="tarot-card__numeral" aria-hidden="true">
                                             {face.numeral}

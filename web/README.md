@@ -18,11 +18,26 @@ Serve il backend acceso (`cd .. && npm run dev`): la web app non ha dati propri.
 ## Verificare
 
 ```bash
-npx tsc --noEmit
+npm run typecheck # soluzione TypeScript completa
 npm run lint       # oxlint; gira anche in CI
 npm test           # Vitest + Testing Library, con MSW per le risposte API
+npm run test:e2e   # Playwright: Chromium desktop + Pixel 7, API simulate
+npm run test:e2e:crud # Playwright: browser + API e SQLite temporanei, RAG locale
+npm run test:e2e:ui # runner interattivo per critique e debug visuale
 npm run build
 ```
+
+La prima installazione richiede anche il browser gestito da Playwright:
+
+```bash
+npx playwright install chromium
+```
+
+I test browser ordinari avviano Vite da soli e intercettano le API: non
+richiedono backend, sessioni Discord, dati reali o provider IA. Il test CRUD
+avvia anche un backend isolato e un Ollama simulato. Per provarlo su una copia
+di uno snapshot SQLite, impostare `LESTAPENNA_TEST_SNAPSHOT` al suo percorso:
+la copia usata dal test viene eliminata al termine.
 
 ## Prima di aggiungere un componente
 

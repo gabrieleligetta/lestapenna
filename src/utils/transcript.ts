@@ -1,4 +1,6 @@
-import { SessionNote, getUserProfile } from '../db';
+import { SessionNote } from '../db';
+import { parseSegmentEnvelope } from './segmentEnvelope';
+import { campaignSpeakerName } from '../services/worldReadiness';
 
 export interface TranscriptEntry {
     transcription_text: string | null;
@@ -7,6 +9,12 @@ export interface TranscriptEntry {
     macro_location?: string | null;
     micro_location?: string | null;
     user_id?: string;
+    filename?: string;
+    /** Why these words are doubted, or null/absent when nobody doubts them. */
+    hallucination_reason?: string | null;
+    verified?: boolean;
+    /** What the places pass called the stretch of evening this fragment sits in. */
+    scene_title?: string | null;
 }
 
 // Segmento processato (esportato per Narrative Filter)
@@ -40,46 +48,116 @@ interface FlattenedSegment {
 }
 
 /**
- * Tries to parse a JSON string (array or object).
+ * Whisper's segment envelope, parsed leniently.
+ *
+ * Not to be confused with `bard/helpers.ts#safeJsonParse`, which it used to
+ * share a name with: that one extracts a balanced object out of an LLM's prose
+ * and accepts already-parsed input. This one slices between the outermost
+ * brackets and repairs comments and trailing commas, which is what a truncated
+ * transcription file needs and what an LLM answer must not get.
  */
-export function safeJsonParse(input: string): any {
-    if (!input) return null;
 
-    let cleaned = input.replace(/```json/gi, '').replace(/```/g, '').trim();
+/**
+ * One phrase, not one file — what a reader of the transcript actually expects a line to be.
+ *
+ * A recording only closes after ten seconds of silence (and no later than a forced three-minute
+ * rotation), so a single `.flac` holds many phrases spoken minutes apart. Collapsing it into one
+ * line anchored at the file's start time both glues distant sentences together and scrambles the
+ * order between speakers.
+ */
+export interface TranscriptLine {
+    text: string;
+    /** Wall clock: the recording's own timestamp plus the segment's offset inside the file. */
+    absoluteTime: number;
+    /** Seconds into the source fragment; null when the transcriber gave no per-segment offsets. */
+    offsetStart: number | null;
+    offsetEnd: number | null;
+    userId: string | null;
+    characterName: string | null;
+    macroLocation: string | null;
+    microLocation: string | null;
+    /** The scene's own name, when the places pass gave the stretch one. */
+    sceneTitle: string | null;
+    filename: string | null;
+    /**
+     * Why the fragment these words came from is doubted, or null.
+     *
+     * Carried on every line the fragment produced, because doubt is about the
+     * audio and a fragment can hold several phrases: marking one of them and not
+     * its neighbours would be saying something the measurement never said.
+     */
+    hallucinationReason: string | null;
+    /** A person listened to the fragment and said its words are real. */
+    verified: boolean;
+}
 
-    // Look for an array or an object
-    const firstBracket = cleaned.indexOf('[');
-    const lastBracket = cleaned.lastIndexOf(']');
-    const firstBrace = cleaned.indexOf('{');
-    const lastBrace = cleaned.lastIndexOf('}');
+// Two consecutive segments of the same recording closer than this are one breath, not two lines:
+// without the merge a continuous speech turn shatters into a dozen micro-rows on the page.
+const MERGE_GAP_MS = 1500;
 
-    // Se sembra un array, diamo priorità a quello
-    if (firstBracket !== -1 && lastBracket !== -1) {
-        // A brace before the bracket could mean an object containing an array, but here we expect an array of segments
-        if (firstBrace === -1 || firstBracket < firstBrace) {
-            cleaned = cleaned.substring(firstBracket, lastBracket + 1);
-        } else {
-            cleaned = cleaned.substring(firstBrace, lastBrace + 1);
+/**
+ * Explodes each recording's segments into their own lines and sorts them on one timeline.
+ *
+ * `entry.timestamp` is the file's first decoded audio chunk — its sample 0, the very reference
+ * `sessionMixer` uses for each stem's `adelay` — so `timestamp + start` puts the transcript on
+ * exactly the clock of the merged master: what you read is the order you hear.
+ *
+ * Same arithmetic as `processChronologicalSession` above, which the AI/email path already uses;
+ * this one keeps the per-line fields (offsets, filename) the web page needs.
+ */
+export function expandTranscriptLines(entries: TranscriptEntry[]): TranscriptLine[] {
+    const lines: TranscriptLine[] = [];
+
+    for (const entry of entries) {
+        const base = {
+            userId: entry.user_id ?? null,
+            characterName: entry.character_name,
+            macroLocation: entry.macro_location ?? null,
+            microLocation: entry.micro_location ?? null,
+            sceneTitle: entry.scene_title ?? null,
+            filename: entry.filename ?? null,
+            hallucinationReason: entry.hallucination_reason ?? null,
+            verified: entry.verified ?? false,
+        };
+
+        const parsed = parseSegmentEnvelope(entry.transcription_text || '');
+        if (!Array.isArray(parsed)) {
+            // Plain text, or unparsable: the whole recording stays one line, at the file's own time.
+            const text = (typeof parsed === 'string' ? parsed : entry.transcription_text || '').trim();
+            if (text) {
+                lines.push({ ...base, text, absoluteTime: entry.timestamp, offsetStart: null, offsetEnd: null });
+            }
+            continue;
         }
-    } else if (firstBrace !== -1 && lastBrace !== -1) {
-        cleaned = cleaned.substring(firstBrace, lastBrace + 1);
-    } else {
-        // No obvious JSON structure
-        return null;
+
+        let current: TranscriptLine | null = null;
+        for (const segment of parsed as any[]) {
+            const text = typeof segment?.text === 'string' ? segment.text.trim() : '';
+            if (!text) continue;
+
+            const start = typeof segment?.start === 'number' ? segment.start : 0;
+            const end = typeof segment?.end === 'number' ? segment.end : start;
+
+            if (current && current.offsetEnd !== null && (start - current.offsetEnd) * 1000 <= MERGE_GAP_MS) {
+                current.text += ` ${text}`;
+                current.offsetEnd = Math.max(current.offsetEnd, end);
+                continue;
+            }
+
+            current = {
+                ...base,
+                text,
+                absoluteTime: entry.timestamp + Math.round(start * 1000),
+                offsetStart: start,
+                offsetEnd: end,
+            };
+            lines.push(current);
+        }
     }
 
-    try {
-        return JSON.parse(cleaned);
-    } catch (e) {
-        try {
-            // Tentativi di riparazione base
-            let fixed = cleaned.replace(/\s*\/\/.*$/gm, ''); // Rimuovi commenti
-            fixed = fixed.replace(/,\s*([\]}])/g, '$1'); // Rimuovi trailing commas
-            return JSON.parse(fixed);
-        } catch (e2) {
-            return null;
-        }
-    }
+    // Stable sort: segments landing on the same millisecond keep the caller's file order.
+    lines.sort((a, b) => a.absoluteTime - b.absoluteTime);
+    return lines;
 }
 
 export function processChronologicalSession(
@@ -109,7 +187,7 @@ export function processChronologicalSession(
         const charName = t.character_name || 'Sconosciuto';
 
         // Tenta parsing JSON
-        let parsed = safeJsonParse(t.transcription_text || "");
+        let parsed = parseSegmentEnvelope(t.transcription_text || "");
 
         if (Array.isArray(parsed)) {
             // È un array di segmenti
@@ -144,12 +222,31 @@ export function processChronologicalSession(
         }
     }
 
-    // 2. Process Notes
+    /*
+     * 2. Process Notes
+     *
+     * The author is the name they answered to **that evening**, taken from their
+     * own lines in this same session — which already carry the recording's
+     * frozen `character_name`. Asking the database who that player is instead
+     * answers with the sheet they hold today, so a note written by somebody
+     * whose character has since died was labelled with their successor's name,
+     * inside a transcript the model reads as a record of what happened.
+     *
+     * A note from somebody who never spoke has no snapshot to take, and there
+     * the active sheet is the best available answer.
+     */
+    const spokeAs = new Map<string, string>();
+    for (const t of transcripts) {
+        if (t.user_id && t.character_name && !spokeAs.has(t.user_id)) {
+            spokeAs.set(t.user_id, t.character_name);
+        }
+    }
     for (const n of notes) {
         let authorName = "Giocatore";
-        if (campaignId && n.user_id) {
-            const profile = getUserProfile(n.user_id, campaignId);
-            if (profile.character_name) authorName = profile.character_name;
+        if (n.user_id && spokeAs.has(n.user_id)) {
+            authorName = spokeAs.get(n.user_id)!;
+        } else if (campaignId && n.user_id) {
+            authorName = campaignSpeakerName(campaignId, n.user_id) ?? authorName;
         }
 
         segments.push({

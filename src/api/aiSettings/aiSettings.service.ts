@@ -1,6 +1,12 @@
-import { BadRequestException, Injectable, ServiceUnavailableException } from '@nestjs/common';
-import axios from 'axios';
-import type { AIProvider } from '../../config';
+import { BadRequestException, ConflictException, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { localNodeAxios as localNode } from '../../bard/ai/localTransport';
+import {
+    MAX_REMOTE_CONTEXT_TOKENS,
+    REASONING_CONFIGURABLE_PROVIDERS,
+    REASONING_EFFORTS,
+    type AIProvider,
+    type ReasoningEffort,
+} from '../../config';
 import { SECRET_KEY_BY_PROVIDER, resolveCredentials } from '../../bard/ai/credentials';
 import { classifyProviderError, redactKeyLike } from '../../bard/ai/providerErrors';
 import {
@@ -12,29 +18,47 @@ import {
     transcriptionPricePerMinute,
     type ModelOption,
 } from '../../bard/ai/modelCatalog';
-import { probeProviderCredentials } from '../../bard/ai/providerFactory';
+import { probeProviderCredentials, PROVIDER_ADAPTERS } from '../../bard/ai/providerFactory';
 import { checkAiReadiness } from '../../bard/ai/readiness';
 import {
+    agentToolCallingMode,
+    chosenServiceTier,
+    explicitCacheEnabled,
+    ragSweepEnabled,
+    geminiTransport,
     getAiContext,
     invalidateTenant,
     listOllamaModels,
+    type OllamaModel,
     type TenantAiSettings,
 } from '../../bard/ai/resolver';
-import { EMBEDDING_MODELS, describeEmbedding, tenantOllamaUrl } from '../../bard/ai/embeddings';
-import { estimateReindex, reindexCampaign } from '../../bard/rag/reindex';
+import { validateCloudConcurrency, validateRemoteMachineUrl } from './remoteMachineSettings';
+import { toResourceChangeDto } from './resourceChangeDto';
+import { StorageSettingsService } from './storageSettings.service';
+
+import { EMBEDDING_MODELS, describeEmbedding, recommendEmbedding, tenantOllamaUrl } from '../../bard/ai/embeddings';
+import { estimateReindex } from '../../bard/rag/reindex';
+import { EmbeddingReindexService, type ReindexJobParams } from './embeddingReindex.service';
+import { aiJobRepository, type AiJobRow } from '../../db/repositories/AiJobRepository';
 import { estimatePhaseCost, estimateSessionCost } from '../../services/sessionCostEstimator';
 import { getUsdEurRate, usdToEur } from '../../services/aiCostTransparency';
 import { db } from '../../db/client';
 import { getActiveCampaign } from '../../db';
 import {
     TRANSCRIPTION_PROVIDERS,
+    DEFAULT_CLOUD_CONCURRENCY,
+    MAX_CLOUD_CONCURRENCY,
+    DEFAULT_BATCH_MODEL,
+    batchAccessConfirmed,
     configuredTranscription,
+    remoteMachineSettings,
+    resolveRemoteMachine,
     resolveTranscription,
     wakeSecretKey,
+    type RemoteMachineSettings,
     type TranscriptionSettings,
 } from '../../bard/ai/transcription';
-import { listWakeMethods, sendWakeRequest, wakeMethod } from '../../services/wake';
-import { hasPendingTranscriptionWork } from '../../services/remoteWhisperPower';
+import { listWakeMethods, wakeMethod } from '../../services/wake';
 import {
     ALL_AI_PHASES,
     ON_DEMAND_AI_PHASES,
@@ -42,6 +66,9 @@ import {
     type AiPhase,
     type AiScope,
     type AiTier,
+    type GeminiTransport,
+    type ServiceTier,
+    type ToolCallingMode,
 } from '../../bard/ai/types';
 import { tenantAiSettingsRepository } from '../../db/repositories/TenantAiSettingsRepository';
 import {
@@ -51,11 +78,13 @@ import {
 import { secretVault } from '../../services/secretVault';
 import {
     AI_PROVIDERS,
+    IMAGE_PROVIDERS,
     KEYED_PROVIDERS,
     type CredentialStatusDto,
     type CredentialTestResultDto,
     type GuildAiSettingsDto,
     type PhaseConfigDto,
+    type ServerDetailKey,
     type PhaseModelCostDto,
     type ModelOptionDto,
     type PhaseOverrideDto,
@@ -69,24 +98,35 @@ import {
     type ReindexEstimateDto,
     type SessionCostEstimateDto,
     type ReindexResultDto,
+    type ReindexJobDto,
     type TranscriptionProbeDto,
-    type RemotePcHealthDto,
     type RemotePcStatusDto,
     type ShutdownResultDto,
     type WakeAcceptedDto,
     type TranscriptionSettingsDto,
     type UpdateTranscriptionDto,
     type UpdateGuildAiSettingsDto,
+    type ResourceStatusDto,
+    type ResourceChangeDto,
 } from './aiSettings.dto';
+import { aiResource, OBJECT_STORAGE_RESOURCE, resourceProtection } from '../../services/resourceProtection';
+import {
+    emergencyDisableCredential as disableCredentialNow,
+    cancelCredentialChange,
+    ResourceChangeConflictError,
+    scheduleCredentialRemoval,
+    verifyAndScheduleCredentialChange,
+} from '../../services/credentialChanges';
+import { controlStorageMigration, StorageMigrationConflictError } from '../../services/storageMigration';
+import { logger } from '../../utils/logger';
+import {
+    remotePcStatus,
+    remoteTranscriptionModels,
+    shutdownRemotePc,
+    wakeTranscription,
+} from './remoteTranscription.service';
 
-/** The tiniest model to probe a key with: the test must cost close to nothing. */
-const PROBE_MODELS: Record<AIProvider, string> = {
-    openai: 'gpt-5.4-nano',
-    gemini: 'gemini-3.1-flash-lite',
-    anthropic: 'claude-haiku-4-5',
-    'ollama-cloud': 'glm-5.2:cloud',
-    ollama: 'qwen3:8b',
-};
+const log = logger('AiSettings');
 
 const MODEL_MAX_CHARS = 120;
 
@@ -110,10 +150,11 @@ const CONFIGURABLE_PHASES: readonly AiPhase[] = [...ALL_AI_PHASES, ...ON_DEMAND_
 const OVERRIDABLE_PHASES: readonly AiPhase[] = CONFIGURABLE_PHASES.filter(phase => phase !== 'embedding');
 
 /** The catalogue speaks camelCase, the API snake_case. Only the names change. */
-function toModelOptionDto(option: ModelOption): ModelOptionDto {
+function toModelOptionDto(option: ModelOption, provider: AIProvider): ModelOptionDto {
     return {
         id: option.id,
         label: option.label,
+        label_key: option.labelKey,
         recommended: option.recommended,
         input_per_million: option.inputPerMillion,
         output_per_million: option.outputPerMillion,
@@ -121,35 +162,108 @@ function toModelOptionDto(option: ModelOption): ModelOptionDto {
         per_image_usd: option.perImageUsd,
         context_tokens: option.contextTokens,
         runs_on_your_hardware: option.runsOnYourHardware,
+        size_on_disk_mb: option.sizeOnDiskMb,
+        // A model the node forwards to Ollama's cloud runs on that account's
+        // flat plan, not on the table's GPU — which is also why it is not free.
+        included_in_subscription: option.id.endsWith(':cloud'),
     };
 }
 
 /** The cheapest of the known transcription models. */
-const DEFAULT_CLOUD_TRANSCRIPTION_MODEL = 'gpt-4o-mini-transcribe';
+const DEFAULT_CLOUD_TRANSCRIPTION_MODEL = 'gemini-3.7-flash';
 
 /**
- * How long a machine is given to come up, when the table has not configured one.
+ * Where a model list came from.
  *
- * Only reached by the refusal branch of «switch it on», which still has to tell
- * the page how long it would have waited. Same figure as `resolveTranscription`.
+ * `unreachable` is the one that had to be split out of `catalog`: a table with
+ * no node configured and a table whose node is switched off both end up
+ * offering the curated list, but only the second one has something to switch
+ * back on, and telling them apart is the whole point of saying it at all.
  */
-const DEFAULT_BOOT_TIMEOUT_MS = 180_000;
+export type ModelListSource = 'live' | 'cached' | 'catalog' | 'unreachable';
+
+interface AskedModels {
+    models: OllamaModel[] | null;
+    source: ModelListSource;
+}
+
+/**
+ * An Ollama node lists everything it has pulled, embedding models included, and
+ * `/api/tags` gives no family to tell them apart. Offering `nomic-embed-text`
+ * as the model that writes the chronicle is a choice that can only fail later,
+ * so the ones we already know to be embedding-only are dropped here. Anything
+ * unrecognised stays: the machine's list is the truth, and this is a known
+ * exclusion rather than a guess about what a model is for.
+ */
+function withoutEmbeddingModels(models: OllamaModel[]): OllamaModel[] {
+    const embeddingOnly = new Set(Object.keys(EMBEDDING_MODELS));
+    return models.filter((model) => !embeddingOnly.has(model.name.replace(/:latest$/, '')));
+}
+
+/** The two per-tenant caches of a model list nobody else can enumerate. */
+type OllamaCacheKey = 'ollamaCache';
+
+/**
+ * A job row as the embedding page reads it.
+ *
+ * `done`/`total` come from `params_json`, rewritten batch by batch while the
+ * pass runs; when it is over the summary on the row is the truth, so a finished
+ * job answers with what it actually rewrote rather than with the last tick.
+ */
+export function toReindexJobDto(job: AiJobRow): ReindexJobDto {
+    const params = JSON.parse(job.params_json) as ReindexJobParams;
+    const result = job.result_json ? JSON.parse(job.result_json) as ReindexResultDto : null;
+    const progress = params.progress;
+    return {
+        job_id: job.id,
+        status: job.status,
+        model: params.model,
+        done: result?.reindexed ?? progress?.done ?? 0,
+        total: progress?.total ?? result?.reindexed ?? 0,
+        failed: result?.failed ?? progress?.failed ?? 0,
+        error_message: job.error_message,
+        attempts: job.attempts,
+        next_attempt_at: job.next_attempt_at,
+        created_at: job.created_at,
+        finished_at: job.finished_at,
+    };
+}
 
 @Injectable()
-export class AiSettingsService {
+export class AiSettingsService extends StorageSettingsService {
+    // Defaulted rather than required: the handler holds no state of its own, and
+    // half the tests in this repo build this service with `new`. Nest still
+    // injects the singleton it manages.
+    constructor(private readonly reindexJobs: EmbeddingReindexService = new EmbeddingReindexService()) {
+        super();
+    }
+
     read(guildId: string, canManage = false): GuildAiSettingsDto {
         const scope: AiScope = { guildId };
         const stored = tenantAiSettingsRepository.get<TenantAiSettings>('guild', guildId)?.settings;
         const readiness = checkAiReadiness(scope);
+        const embeddingOptions = Object.values(EMBEDDING_MODELS)
+            .filter(option => option.provider === 'ollama'
+                ? tenantOllamaUrl(scope) !== null
+                : this.credentialStatusFor(guildId, option.provider) === 'OK')
+            .map(option => ({ provider: option.provider, model: option.model }));
+        const recommendation = recommendEmbedding(scope);
 
         return {
             guild_id: guildId,
             quality: stored?.tiers?.quality ?? null,
             fast: stored?.tiers?.fast ?? null,
             image: stored?.phases?.image ?? null,
+            embedding: stored?.embedding ?? null,
+            embedding_options: embeddingOptions,
+            embedding_recommended_model: embeddingOptions.find(
+                option => option.model === recommendation?.model,
+            )?.model ?? embeddingOptions[0]?.model ?? null,
             effective: this.effectivePhases(scope),
             credentials: this.credentialStatuses(guildId),
             ready: readiness.ready,
+            can_store: readiness.canStore,
+            can_transcribe: readiness.canTranscribe,
             missing_providers: readiness.providers,
             can_manage: canManage,
         };
@@ -178,10 +292,19 @@ export class AiSettingsService {
         const phases = { ...current.phases };
         if ('image' in patch) {
             if (patch.image === null) delete phases.image;
-            else if (patch.image !== undefined) phases.image = this.validateChoice(guildId, patch.image, null);
+            else if (patch.image !== undefined) phases.image = this.validateChoice(guildId, patch.image, 'image');
         }
 
-        tenantAiSettingsRepository.put('guild', guildId, { ...current, tiers, phases }, actorUserId);
+        let embedding = current.embedding;
+        if ('embedding' in patch) {
+            embedding = patch.embedding === null
+                ? undefined
+                : patch.embedding === undefined
+                    ? embedding
+                    : this.validateEmbeddingChoice(guildId, patch.embedding);
+        }
+
+        tenantAiSettingsRepository.put('guild', guildId, { ...current, tiers, phases, embedding }, actorUserId);
         invalidateTenant(guildId);
         // Chi è arrivato fin qui ha passato GuildManageGuard.
         return this.read(guildId, true);
@@ -199,17 +322,109 @@ export class AiSettingsService {
         const trimmed = apiKey.trim();
         if (!trimmed) throw new BadRequestException('The key must not be empty');
 
+        if (tenantSecretsRepository.getMeta({
+            scope: 'guild', scopeId: guildId, secretKey,
+        })) {
+            throw new ConflictException({
+                code: 'CREDENTIAL_ROTATION_REQUIRED',
+                message: `Use verify-and-schedule to replace an active ${provider} credential safely.`,
+            });
+        }
+
         tenantSecretsRepository.put({ scope: 'guild', scopeId: guildId, secretKey }, trimmed, actorUserId);
         invalidateTenant(guildId);
     }
 
-    removeCredential(guildId: string, provider: AIProvider): void {
-        tenantSecretsRepository.remove({
-            scope: 'guild',
-            scopeId: guildId,
-            secretKey: this.secretKeyFor(provider),
+    removeCredential(guildId: string, provider: AIProvider, actorUserId: string): void {
+        try {
+            scheduleCredentialRemoval({
+                guildId,
+                provider,
+                activeSecretKey: this.secretKeyFor(provider),
+                actorUserId,
+            });
+        } catch (error) {
+            if (error instanceof ResourceChangeConflictError) {
+                throw new ConflictException({ code: 'RESOURCE_CHANGE_PENDING', message: error.message });
+            }
+            throw error;
+        }
+    }
+
+    async verifyAndScheduleCredential(
+        guildId: string,
+        provider: AIProvider,
+        apiKey: string,
+        actorUserId: string,
+    ) {
+        if (!secretVault.isEnabled()) {
+            throw new ServiceUnavailableException('The secret vault is not configured on this instance');
+        }
+        try {
+            return toResourceChangeDto(await verifyAndScheduleCredentialChange({
+                guildId,
+                provider,
+                activeSecretKey: this.secretKeyFor(provider),
+                apiKey,
+                probeModel: PROVIDER_ADAPTERS[provider].probeModel,
+                actorUserId,
+            }));
+        } catch (error) {
+            if (error instanceof ResourceChangeConflictError) {
+                throw new ConflictException({ code: 'RESOURCE_CHANGE_PENDING', message: error.message });
+            }
+            throw error;
+        }
+    }
+
+    emergencyDisableCredential(guildId: string, provider: AIProvider, actorUserId: string): void {
+        disableCredentialNow({
+            guildId,
+            provider,
+            activeSecretKey: this.secretKeyFor(provider),
+            actorUserId,
         });
-        invalidateTenant(guildId);
+    }
+
+    resourceStatus(guildId: string, userId: string): ResourceStatusDto {
+        return {
+            state: resourceProtection.state(guildId),
+            incidents: resourceProtection.openIncidents(guildId, userId).map(incident => ({
+                id: incident.id,
+                resource: incident.resource,
+                reason: incident.reason,
+                detail: incident.detail,
+                opened_at: incident.openedAt,
+                acknowledged: incident.acknowledged,
+                repair_url: `/guilds/${guildId}/ai?tab=${incident.resource === OBJECT_STORAGE_RESOURCE ? 'storage' : 'keys'}&incident=${incident.id}`,
+            })),
+            changes: resourceProtection.activeChanges(guildId).map(toResourceChangeDto),
+            recent: resourceProtection.recentlySettled(guildId, Date.now() - 60 * 60_000)
+                .map(toResourceChangeDto),
+        };
+    }
+
+    controlResourceChange(guildId: string, changeId: string, action: 'resume' | 'cancel'): ResourceChangeDto {
+        const change = resourceProtection.change(changeId, guildId);
+        if (!change) throw new BadRequestException('Change not found');
+        try {
+            if (change.resource === OBJECT_STORAGE_RESOURCE) {
+                return toResourceChangeDto(controlStorageMigration(guildId, changeId, action));
+            }
+            if (action !== 'cancel') throw new ResourceChangeConflictError('Only cancellation is supported for this change.');
+            return toResourceChangeDto(cancelCredentialChange(guildId, changeId));
+        } catch (error) {
+            if (error instanceof ResourceChangeConflictError || error instanceof StorageMigrationConflictError) {
+                throw new ConflictException({ code: 'RESOURCE_CHANGE_CONFLICT', message: error.message });
+            }
+            throw error;
+        }
+    }
+
+    acknowledgeIncident(guildId: string, incidentId: string, userId: string): void {
+        if (!resourceProtection.acknowledge(incidentId, guildId, userId)) {
+            throw new BadRequestException('Incident not found or already resolved');
+        }
     }
 
     /**
@@ -223,23 +438,40 @@ export class AiSettingsService {
      */
     async testCredential(guildId: string, provider: AIProvider): Promise<CredentialTestResultDto> {
         const secretKey = this.secretKeyFor(provider);
-        const model = PROBE_MODELS[provider];
+        const model = PROVIDER_ADAPTERS[provider].probeModel;
         const identity = { scope: 'guild' as const, scopeId: guildId, secretKey };
-
+        const version = tenantSecretsRepository.getMeta(identity)?.updatedAt;
         const probe = await this.probe(guildId, provider, model);
-
+        if (tenantSecretsRepository.getMeta(identity)?.updatedAt !== version
+            || resourceProtection.activeChanges(guildId).some(change => change.resource === aiResource(provider))) {
+            throw new ConflictException('The credential changed during verification. Verify the current credential again.');
+        }
         tenantSecretsRepository.markVerification(identity, probe.status, probe.detail ?? '');
+        if (probe.status === 'OK') {
+            resourceProtection.resolveIncident(guildId, aiResource(provider));
+        } else if (probe.status === 'AUTH_FAILED' || probe.status === 'QUOTA_EXHAUSTED'
+            || probe.status === 'UNDECRYPTABLE') {
+            resourceProtection.openIncident(guildId, aiResource(provider), probe.status, probe.detail);
+        }
         invalidateTenant(guildId);
 
         return { provider, status: probe.status, detail: probe.detail, model };
     }
 
     async models(provider: AIProvider, guildId: string): Promise<ProviderModelsDto> {
-        const installed = provider === 'ollama' ? await this.installedOllamaModels(guildId) : null;
+        // The two Ollama providers are the ones no catalogue can describe: what
+        // is on a home GPU is known only by that machine, and what a Cloud plan
+        // may run is known only by that account. Both are therefore asked, and
+        // both fall back the same way — last successful answer, then the
+        // curated starting list.
+        const asked = provider === 'ollama'
+            ? await this.installedOllamaModels(guildId)
+            : { models: null, source: 'catalog' as ModelListSource };
+        const installed = asked.models;
 
         const forTier = (tier: AiTier) => (installed ?? []).length > 0
-            ? installed!.map(id => ({
-                id,
+            ? installed!.map(model => ({
+                id: model.name,
                 label: null,
                 recommended: false,
                 inputPerMillion: null,
@@ -247,23 +479,101 @@ export class AiSettingsService {
                 perMinuteUsd: null,
                 perImageUsd: null,
                 contextTokens: null,
-                runsOnYourHardware: true,
+                runsOnYourHardware: provider === 'ollama',
+                // The machine's own answer for what this weighs on it. It is the
+                // list where the figure decides something: a 20GB text model on a
+                // 16GB card cannot load, and nothing else on this page would say so.
+                sizeOnDiskMb: model.sizeMb,
+                labelKey: null,
             }))
             : modelsFor(provider, tier);
 
         return {
             provider,
-            quality: forTier('quality').map(toModelOptionDto),
-            fast: forTier('fast').map(toModelOptionDto),
+            quality: forTier('quality').map(option => toModelOptionDto(option, provider)),
+            fast: forTier('fast').map(option => toModelOptionDto(option, provider)),
             transcription: TRANSCRIPTION_PROVIDERS.includes(provider)
-                ? transcriptionModelsFor(provider).map(toModelOptionDto)
+                ? transcriptionModelsFor(provider).map(option => toModelOptionDto(option, provider))
                 : [],
-            // Ollama is absent here for a plainer reason than preference: it has
-            // no image-generation endpoint, so the list is empty rather than an
-            // option that always fails.
-            image: imageModelsFor(provider).map(toModelOptionDto),
+            // Only providers with an image endpoint implemented by this app are
+            // queried, and the table's own computer is asked rather than looked
+            // up: what it can draw with is on its disk, not in a catalogue.
+            image: provider === 'ollama'
+                ? (await this.nodeImageModels(guildId)).map(option => toModelOptionDto(option, provider))
+                : IMAGE_PROVIDERS.includes(provider)
+                    ? imageModelsFor(provider).map(option => toModelOptionDto(option, provider))
+                    : [],
             refreshed_at: catalogRefreshedAt(),
+            // Where this list came from. Without it a curated fallback and a
+            // live read look identical, and the reader has no way to tell that
+            // their machine never answered.
+            source: (installed ?? []).length > 0
+                ? asked.source
+                : asked.source === 'unreachable' ? 'unreachable' : 'catalog',
         };
+    }
+
+    /**
+     * Rebuilds the catalogue and returns the resulting list for the asked provider.
+     *
+     * Kicked by hand from the settings page when the user feels the lists are
+     * stale; the nightly job covers the steady-state case.
+     */
+    async modelsRefresh(provider: AIProvider, guildId: string): Promise<ProviderModelsDto> {
+        const { runModelCatalogRefresh } = await import('../../services/modelCatalogRefresh');
+        await runModelCatalogRefresh();
+        return this.models(provider, guildId);
+    }
+
+
+    /**
+     * The image models the table's computer offers.
+     *
+     * Declared by whoever owns that machine (`IMAGE_MODELS` there), never
+     * discovered from a request, and asked live: a model appears in this select
+     * because it is on that disk. An unreachable machine gives an empty list —
+     * a home computer being off is its normal state, not a failure to report.
+     */
+    private async nodeImageModels(guildId: string): Promise<ModelOption[]> {
+        const machine = resolveRemoteMachine({ guildId });
+        if (!machine) return [];
+        try {
+            const response = await localNode.get(`${machine.url}/models`, {
+                timeout: machine.connectTimeoutMs,
+                headers: machine.authHeaders,
+            });
+            return (response.data?.models ?? [])
+                .filter((entry: any) => entry?.kind === 'image' && typeof entry?.id === 'string')
+                .map((entry: any) => ({
+                    id: entry.id,
+                    // What the person needs to know at the moment of choosing,
+                    // and the one thing a filename cannot say.
+                    label: entry.references === 'multi' || entry.references === 'one'
+                        ? 'Accetta immagini di riferimento'
+                        : null,
+                    recommended: false,
+                    inputPerMillion: null,
+                    outputPerMillion: null,
+                    perMinuteUsd: null,
+                    // Not zero: zero is a price. This one is not billed at all,
+                    // and `runsOnYourHardware` is how this codebase says so.
+                    perImageUsd: null,
+                    contextTokens: null,
+                    runsOnYourHardware: true,
+                    sizeOnDiskMb: null,
+                }));
+        } catch (error) {
+            // The empty list stays: a home computer being off is its normal
+            // state, as the docstring says. But a machine that IS on and answers
+            // badly produces the same empty select, and that one is a fault
+            // nobody can see from the page — so only the network codes are
+            // silent here.
+            const code = (error as { code?: string }).code ?? '';
+            if (!['ECONNREFUSED', 'ETIMEDOUT', 'ENETUNREACH', 'EHOSTUNREACH', 'ECONNABORTED'].includes(code)) {
+                log.warn(`NODE_IMAGE_MODELS_FAILED: the table's machine answered but not usefully: ${(error as Error).message}`, { guildId });
+            }
+            return [];
+        }
     }
 
     /**
@@ -271,14 +581,56 @@ export class AiSettingsService {
      *
      * No catalogue can answer this: the models on someone's home PC are known
      * only by that PC. When it does not answer — switched off, which is the
-     * normal state of a home machine — the curated list stands in, so the select
-     * is never empty and the table can still configure the thing it will turn on
-     * later.
+     * normal state of a home machine — the **last successful answer** stands
+     * in (cached in `tenant_ai_settings.ollamaCache`), and only when there is
+     * no cache at all does the curated list stand in. A successful live read
+     * also refreshes the cache, so the page is honest about what was last on
+     * the machine.
+     *
+     * Returning `null` here means "ask the curated list": a fresh table with no
+     * cache and no live answer still has a usable select.
      */
-    private async installedOllamaModels(guildId: string): Promise<string[] | null> {
+    private async installedOllamaModels(guildId: string): Promise<AskedModels> {
         const url = tenantOllamaUrl({ guildId });
-        if (!url) return null;
-        return listOllamaModels(url);
+        if (!url) return { models: null, source: 'catalog' };
+        // Ollama answers behind the companion app now, so it wants its token.
+        const live = await listOllamaModels(url, resolveRemoteMachine({ guildId })?.authHeaders ?? {});
+        if (live !== null) {
+            const usable = withoutEmbeddingModels(live);
+            this.persistOllamaCache(guildId, 'ollamaCache', url, usable);
+            return { models: usable, source: 'live' };
+        }
+        const cached = this.readOllamaCache(guildId, 'ollamaCache', url);
+        return { models: cached, source: cached ? 'cached' : 'unreachable' };
+    }
+
+    private persistOllamaCache(guildId: string, key: OllamaCacheKey, url: string, models: OllamaModel[]): void {
+        const existing = tenantAiSettingsRepository.get<TenantAiSettings>('guild', guildId);
+        const settings: TenantAiSettings = {
+            ...(existing?.settings ?? {}),
+            [key]: { models, fetchedAt: Date.now(), url },
+        };
+        tenantAiSettingsRepository.put('guild', guildId, settings, existing?.updatedBy ?? null);
+    }
+
+    private readOllamaCache(guildId: string, key: OllamaCacheKey, url: string): OllamaModel[] | null {
+        const cached = tenantAiSettingsRepository.get<TenantAiSettings>('guild', guildId)?.settings?.[key];
+        if (!cached) return null;
+        // A URL change means the cache is for a different machine or account: do
+        // not pretend we know what is on the new one.
+        if (cached.url !== url) return null;
+        // And a row written before the entries carried sizes holds bare strings.
+        // `tenant_ai_settings` is one JSON blob with no migration hook — the
+        // `schema_version` column exists and nothing has ever read it to branch —
+        // so an old row would hand strings straight through to code that expects
+        // objects, and every id would render as `undefined`. Silently: it is a
+        // cache, so the only symptom is a wrong list. Treat the old shape as no
+        // cache at all and re-read from the node.
+        if (!Array.isArray(cached.models)) return null;
+        if (cached.models.some(model => typeof model !== 'object' || model === null || typeof model.name !== 'string')) {
+            return null;
+        }
+        return cached.models;
     }
 
     // ============================================
@@ -288,15 +640,20 @@ export class AiSettingsService {
     readTranscription(guildId: string): TranscriptionSettingsDto {
         const stored = tenantAiSettingsRepository
             .get<TenantAiSettings>('guild', guildId)?.settings?.transcription ?? {};
-        const resolved = resolveTranscription({ guildId });
-        const wake = stored.remote?.wake ?? {};
+        const resolved = resolveTranscription({ guildId }, { ignoreProtection: true });
+        // The machine lives in its own block now; this reader upcasts rows that
+        // still hold it under `transcription.remote`.
+        const machine = remoteMachineSettings(guildId);
+        const wake = machine.wake ?? {};
 
         const model = stored.cloud?.model ?? DEFAULT_CLOUD_TRANSCRIPTION_MODEL;
 
         return {
-            engine: stored.engine ?? null,
+            engine: stored.engine === 'batch' && !batchAccessConfirmed(guildId, stored)
+                ? 'cloud' : stored.engine ?? null,
+            batch_paid_confirmed: batchAccessConfirmed(guildId, stored),
             remote: {
-                url: stored.remote?.url ?? null,
+                url: machine.url ?? null,
                 model: stored.remote?.model ?? null,
                 auth_token_configured: tenantSecretsRepository.getMeta({
                     scope: 'guild', scopeId: guildId, secretKey: 'remoteWhisper.authToken',
@@ -304,7 +661,7 @@ export class AiSettingsService {
                 shutdown_token_configured: tenantSecretsRepository.getMeta({
                     scope: 'guild', scopeId: guildId, secretKey: 'remoteWhisper.shutdownToken',
                 }) !== undefined,
-                shutdown_enabled: stored.power?.shutdownEnabled === true,
+                shutdown_enabled: machine.power?.shutdownEnabled === true,
                 wake: {
                     mac_address: wake.macAddress ?? null,
                     method: wake.method ?? 'udp',
@@ -315,12 +672,18 @@ export class AiSettingsService {
             cloud: {
                 provider: stored.cloud?.provider ?? providerOfTranscriptionModel(model) ?? 'openai',
                 model,
+                concurrency: stored.cloud?.concurrency ?? DEFAULT_CLOUD_CONCURRENCY,
+            },
+            batch: {
+                model: stored.batch?.model ?? DEFAULT_BATCH_MODEL,
             },
             usable: resolved.engine !== null,
             reason: resolved.engine === null ? resolved.reason : null,
             // On your own hardware it is €0, and that should be said: it still costs time and
             // electricity, and it is the only way to compare the two routes.
-            cloud_usd_per_minute: stored.engine === 'cloud' ? transcriptionPricePerMinute(model) : null,
+            cloud_usd_per_minute: (stored.engine === 'cloud'
+                || (stored.engine === 'batch' && !batchAccessConfirmed(guildId, stored)))
+                ? transcriptionPricePerMinute(model) : null,
         };
     }
 
@@ -332,12 +695,39 @@ export class AiSettingsService {
         const current = tenantAiSettingsRepository
             .get<TenantAiSettings>('guild', guildId)?.settings ?? {};
         const transcription: TranscriptionSettings = { ...current.transcription };
+        // Seeded from the upcast, so the first save of a row written before the
+        // `remoteMachine` block existed is also what migrates it. The legacy
+        // fields are dropped at the end rather than left as a stale second copy.
+        const remoteMachine: RemoteMachineSettings = { ...remoteMachineSettings(guildId) };
 
         if ('engine' in patch) {
             transcription.engine = patch.engine ?? undefined;
+        } else if (transcription.engine === 'batch' && !batchAccessConfirmed(guildId, transcription)) {
+            transcription.engine = 'cloud';
+        }
+        if ('batch_paid_confirmed' in patch) {
+            if (typeof patch.batch_paid_confirmed !== 'boolean') {
+                throw new BadRequestException('batch_paid_confirmed must be a boolean');
+            }
+            transcription.batchPaidConfirmed = patch.batch_paid_confirmed;
+            transcription.batchPaidCredentialUpdatedAt = patch.batch_paid_confirmed
+                ? tenantSecretsRepository.getMeta({
+                    scope: 'guild', scopeId: guildId, secretKey: 'gemini.apiKey',
+                })?.updatedAt
+                : undefined;
+            if (patch.batch_paid_confirmed && transcription.batchPaidCredentialUpdatedAt === undefined) {
+                throw new BadRequestException('A Gemini key is required before confirming Batch access');
+            }
+        }
+        const legacyBatch = transcription.batchPaidConfirmed === undefined
+            && current.transcription?.engine === 'batch';
+        if (transcription.engine === 'batch' && !legacyBatch
+            && (transcription.batchPaidConfirmed !== true
+                || !batchAccessConfirmed(guildId, transcription))) {
+            throw new BadRequestException('Gemini Batch requires a confirmed paid project');
         }
         if ('remote_url' in patch) {
-            transcription.remote = { ...transcription.remote, url: this.validateRemoteUrl(patch.remote_url) };
+            remoteMachine.url = validateRemoteMachineUrl(patch.remote_url, guildId) ?? undefined;
         }
         if ('remote_model' in patch) {
             // Not validated against the PC's list: that PC may be off right now,
@@ -351,33 +741,71 @@ export class AiSettingsService {
             };
         }
         if ('shutdown_enabled' in patch) {
-            transcription.power = { ...transcription.power, shutdownEnabled: patch.shutdown_enabled === true };
+            remoteMachine.power = { ...remoteMachine.power, shutdownEnabled: patch.shutdown_enabled === true };
         }
         if (patch.wake) {
-            const method = patch.wake.method ?? transcription.remote?.wake?.method ?? 'udp';
+            const method = patch.wake.method ?? remoteMachine.wake?.method ?? 'udp';
             if (!wakeMethod(method)) throw new BadRequestException(`Unknown wake method: ${method}`);
-            transcription.remote = {
-                ...transcription.remote,
-                wake: {
-                    macAddress: patch.wake.mac_address ?? undefined,
-                    method,
-                    // The fields are declared by the method: here we do not even
-                    // know their names, and that is what makes adding one
-                    // a change to a single file.
-                    options: patch.wake.options ?? {},
-                },
+            remoteMachine.wake = {
+                macAddress: patch.wake.mac_address ?? undefined,
+                method,
+                // The fields are declared by the method: here we do not even
+                // know their names, and that is what makes adding one
+                // a change to a single file.
+                options: patch.wake.options ?? {},
             };
         }
-        if (patch.cloud_provider || patch.cloud_model) {
+        if (patch.cloud_provider || patch.cloud_model || 'cloud_concurrency' in patch) {
+            if (patch.cloud_provider && !TRANSCRIPTION_PROVIDERS.includes(patch.cloud_provider)) {
+                throw new BadRequestException(`${patch.cloud_provider} cannot transcribe audio`);
+            }
             const model = (patch.cloud_model ?? transcription.cloud?.model ?? DEFAULT_CLOUD_TRANSCRIPTION_MODEL).trim();
             if (!model) throw new BadRequestException('A transcription model is required');
+            const concurrency = 'cloud_concurrency' in patch
+                ? validateCloudConcurrency(patch.cloud_concurrency, MAX_CLOUD_CONCURRENCY)
+                : transcription.cloud?.concurrency;
             transcription.cloud = {
                 provider: patch.cloud_provider ?? providerOfTranscriptionModel(model) ?? 'openai',
                 model,
+                ...(concurrency !== undefined ? { concurrency } : {}),
             };
         }
+        if (transcription.engine === 'batch' && transcription.cloud?.provider !== 'gemini') {
+            transcription.cloud = {
+                provider: 'gemini', model: DEFAULT_CLOUD_TRANSCRIPTION_MODEL,
+                concurrency: transcription.cloud?.concurrency,
+            };
+        }
+        if ('batch_model' in patch) {
+            const model = this.validateModelName(patch.batch_model) ?? DEFAULT_BATCH_MODEL;
+            transcription.batch = { model };
+        }
 
-        tenantAiSettingsRepository.put('guild', guildId, { ...current, transcription }, actorUserId);
+        // The machine's fields are written to BOTH places for one release, and
+        // the old copies are deliberately not deleted yet.
+        //
+        // Deleting them here would make this a one-way door: a rollback to the
+        // version before `remoteMachine` existed would read `transcription.remote.url`,
+        // not find it, and conclude the table has no computer — no transcription,
+        // no wake, no shutdown, no Ollama, on a row that was perfectly configured
+        // a moment earlier. Reading has a strict precedence (`remoteMachine` wins,
+        // see `remoteMachineSettings`), so a second copy is never ambiguous; it is
+        // only redundant. Dropping the legacy fields is a separate change, safe
+        // once this version has stopped being something anyone would roll back.
+        if (remoteMachine.url) {
+            transcription.remote = {
+                ...transcription.remote,
+                url: remoteMachine.url,
+                connectTimeoutMs: remoteMachine.connectTimeoutMs,
+                timeoutMs: remoteMachine.timeoutMs,
+                wake: remoteMachine.wake,
+            };
+            transcription.power = remoteMachine.power;
+        }
+
+        tenantAiSettingsRepository.put(
+            'guild', guildId, { ...current, remoteMachine, transcription }, actorUserId,
+        );
         invalidateTenant(guildId);
         return this.readTranscription(guildId);
     }
@@ -494,79 +922,10 @@ export class AiSettingsService {
      * A `GET`, because it changes nothing and the page asks it on open and on a
      * timer while the machine boots.
      */
-    async remotePcStatus(guildId: string): Promise<RemotePcStatusDto> {
-        const checkedAt = Date.now();
-        const resolved = resolveTranscription({ guildId });
-
-        if (resolved.engine !== 'remote') {
-            return {
-                status: 'NOT_CONFIGURED',
-                detail: 'Nessun PC configurato per questo tavolo.',
-                checked_at: checkedAt,
-                health: null,
-            };
-        }
-
-        try {
-            const response = await axios.get(`${resolved.remote.url}/health`, {
-                timeout: resolved.remote.connectTimeoutMs,
-                headers: resolved.remote.authHeaders,
-            });
-            return {
-                status: 'OK',
-                detail: null,
-                checked_at: checkedAt,
-                health: this.parseRemoteHealth(response.data),
-            };
-        } catch (error: any) {
-            if (error?.response?.status === 401 || error?.response?.status === 403) {
-                return {
-                    status: 'UNAUTHORIZED',
-                    detail: 'Il PC ha rifiutato il token.',
-                    checked_at: checkedAt,
-                    health: null,
-                };
-            }
-            // Being switched off is a home computer's normal state, not a fault.
-            return {
-                status: 'UNREACHABLE',
-                detail: redactKeyLike(String(error?.message ?? '')).slice(0, 300),
-                checked_at: checkedAt,
-                health: null,
-            };
-        }
+    async remotePcStatus(guildId: string, candidateUrl?: string): Promise<RemotePcStatusDto> {
+        return remotePcStatus(guildId, candidateUrl);
     }
 
-    /**
-     * The machine's own `/health` body, read defensively.
-     *
-     * Every field is optional: the table controls that machine and may be
-     * running an older build of `lesta-penna-ai-server`. A missing field is
-     * `null` — «we do not know» — never a made-up default.
-     */
-    private parseRemoteHealth(body: any): RemotePcHealthDto | null {
-        if (!body || typeof body !== 'object') return null;
-
-        const asString = (value: unknown) => (typeof value === 'string' ? value : null);
-        const asNumber = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
-        // `uptime` arrives as "3600s" from the machine, not as a number.
-        const seconds = (value: unknown) => {
-            if (typeof value === 'number' && Number.isFinite(value)) return value;
-            const match = typeof value === 'string' ? value.match(/^(\d+)\s*s$/) : null;
-            return match ? Number(match[1]) : null;
-        };
-
-        return {
-            gpu: typeof body.whisper?.gpu === 'boolean' ? body.whisper.gpu : null,
-            accelerator: asString(body.whisper?.accelerator),
-            model: asString(body.whisper?.model),
-            cpu: asString(body.hardware?.cpu),
-            cpu_cores: asNumber(body.hardware?.cpuCores),
-            total_memory: asString(body.hardware?.totalMemory),
-            free_memory: asString(body.hardware?.freeMemory),
-            uptime_seconds: seconds(body.process?.uptime),
-        };
-    }
 
     /**
      * The Whisper models installed on the table's PC.
@@ -580,33 +939,7 @@ export class AiSettingsService {
      * a failure.
      */
     async remoteTranscriptionModels(guildId: string): Promise<RemoteWhisperModelsDto> {
-        const resolved = resolveTranscription({ guildId });
-        if (resolved.engine !== 'remote') {
-            return { models: [], current: null, reason: 'NOT_REMOTE' };
-        }
-
-        try {
-            const response = await axios.get(`${resolved.remote.url}/models`, {
-                timeout: resolved.remote.connectTimeoutMs,
-                headers: resolved.remote.authHeaders,
-            });
-            const models = Array.isArray(response.data?.models)
-                ? response.data.models
-                    .map((entry: any) => (typeof entry === 'string' ? entry : entry?.id))
-                    .filter((id: unknown): id is string => typeof id === 'string')
-                : [];
-            return { models, current: response.data?.current ?? null, reason: null };
-        } catch (error: any) {
-            const status = error?.response?.status;
-            return {
-                models: [],
-                current: null,
-                // A PC running a version without /models answers 404: that is
-                // «this one cannot tell us», i.e. the same as unreachable for
-                // the purpose of filling a select.
-                reason: status === 401 || status === 403 ? 'UNAUTHORIZED' : 'UNREACHABLE',
-            };
-        }
+        return remoteTranscriptionModels(guildId);
     }
 
     /**
@@ -617,34 +950,7 @@ export class AiSettingsService {
      * something that happens in two stages better.
      */
     async wakeTranscription(guildId: string): Promise<WakeAcceptedDto> {
-        const resolved = resolveTranscription({ guildId });
-
-        if (resolved.engine !== 'remote' || !resolved.remote.wake.macAddress) {
-            return {
-                status: 'NOT_CONFIGURED',
-                detail: 'Nessun MAC configurato: non c\'è nulla da svegliare.',
-                boot_timeout_ms: DEFAULT_BOOT_TIMEOUT_MS,
-            };
-        }
-
-        const bootTimeoutMs = resolved.remote.wake.bootTimeoutMs;
-
-        // Sends and returns, instead of holding the request open for the three
-        // minutes a boot can take: a request that long dies to a proxy timeout
-        // and leaves the page unable to say whether anything happened at all.
-        // The caller polls the status endpoint, which is also what draws the
-        // progress. The worker keeps using `wakeAndWait`, because it does have
-        // to know the answer before deciding where to transcribe.
-        const sent = await sendWakeRequest({
-            macAddress: resolved.remote.wake.macAddress,
-            method: resolved.remote.wake.method,
-            options: resolved.remote.wake.options,
-            secrets: resolved.remote.wake.secrets,
-        });
-
-        return sent.sent
-            ? { status: 'WAKING', detail: null, boot_timeout_ms: bootTimeoutMs }
-            : { status: 'FAILED', detail: redactKeyLike(sent.reason).slice(0, 300), boot_timeout_ms: bootTimeoutMs };
+        return wakeTranscription(guildId);
     }
 
     /**
@@ -659,72 +965,9 @@ export class AiSettingsService {
      * different remedies into one red box.
      */
     async shutdownRemotePc(guildId: string): Promise<ShutdownResultDto> {
-        const resolved = resolveTranscription({ guildId });
-
-        if (resolved.engine !== 'remote' || !resolved.remote.url) {
-            return { status: 'NOT_CONFIGURED', detail: 'Nessun PC configurato per questo tavolo.', delay_seconds: null };
-        }
-        if (!resolved.remote.shutdownEnabled) {
-            return { status: 'DISABLED', detail: null, delay_seconds: null };
-        }
-        if (Object.keys(resolved.remote.shutdownHeaders).length === 0) {
-            return { status: 'NO_TOKEN', detail: null, delay_seconds: null };
-        }
-        if (await hasPendingTranscriptionWork()) {
-            return { status: 'BUSY', detail: null, delay_seconds: null };
-        }
-
-        const delaySeconds = resolved.remote.shutdownDelaySeconds;
-
-        try {
-            await axios.post(
-                `${resolved.remote.url}/shutdown`,
-                { shutdown: true, delaySeconds, reason: 'manual_request' },
-                {
-                    timeout: resolved.remote.connectTimeoutMs,
-                    headers: { 'Content-Type': 'application/json', ...resolved.remote.shutdownHeaders },
-                },
-            );
-            return { status: 'SCHEDULED', detail: null, delay_seconds: delaySeconds };
-        } catch (error: any) {
-            const status = error?.response?.status;
-            if (status === 401 || status === 403) {
-                // 403 is what the machine answers when its own
-                // ENABLE_REMOTE_SHUTDOWN is off: the table said yes here and no
-                // there, and only the machine's side can fix it.
-                return {
-                    status: status === 403 ? 'DISABLED' : 'UNAUTHORIZED',
-                    detail: 'Il PC ha rifiutato la richiesta di spegnimento.',
-                    delay_seconds: null,
-                };
-            }
-            return {
-                status: 'UNREACHABLE',
-                detail: redactKeyLike(String(error?.message ?? '')).slice(0, 300),
-                delay_seconds: null,
-            };
-        }
+        return shutdownRemotePc(guildId);
     }
 
-    /**
-     * The PC's URL: `http://` and private hosts are legitimate — Tailscale is
-     * the whole point. We reject schemes that are not HTTP, which would be of
-     * no use to a server and would open file-reading paths.
-     */
-    private validateRemoteUrl(raw: string | null | undefined): string | undefined {
-        const value = raw?.trim();
-        if (!value) return undefined;
-        let parsed: URL;
-        try {
-            parsed = new URL(value);
-        } catch {
-            throw new BadRequestException('The address of your machine is not a valid URL');
-        }
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-            throw new BadRequestException('Only http:// and https:// are accepted');
-        }
-        return value.replace(/\/+$/, '');
-    }
 
     /** Per-phase overrides set on this campaign. */
     campaignOverrides(campaignId: number): PhaseOverrideDto[] {
@@ -740,6 +983,9 @@ export class AiSettingsService {
                 phase: phase as AiPhase,
                 provider: choice!.provider,
                 model: choice!.model,
+                reasoning_effort: choice!.reasoningEffort ?? null,
+                temperature: choice!.temperature ?? null,
+                context_tokens: choice!.contextTokens ?? null,
             }));
     }
 
@@ -773,9 +1019,15 @@ export class AiSettingsService {
             }
             // The key check is the guild's, because the key is: a campaign
             // override moves which model, never who pays for it.
-            phases[override.phase] = this.validateChoice(
-                guildId, { provider: override.provider, model: override.model }, 'fast',
-            );
+            phases[override.phase] = {
+                ...this.validateChoice(
+                    guildId,
+                    { provider: override.provider, model: override.model },
+                    override.phase === 'image' ? 'image' : (tierOfPhase(override.phase) ?? 'fast'),
+                ),
+                ...this.validateReasoning(override),
+                ...this.validateLocalGeneration(override),
+            };
         }
 
         // Merged, not replaced: writing `{ phases }` alone used to drop the rest
@@ -814,6 +1066,10 @@ export class AiSettingsService {
             transcription.cloud = model
                 ? { model, provider: providerOfTranscriptionModel(model) ?? undefined }
                 : undefined;
+        }
+        if ('batch_model' in patch) {
+            const model = this.validateModelName(patch.batch_model);
+            transcription.batch = model ? { model } : undefined;
         }
         if ('remote_model' in patch) {
             const model = this.validateModelName(patch.remote_model);
@@ -880,7 +1136,7 @@ export class AiSettingsService {
         // What is configured, and separately whether it can run: a missing key
         // must not blank out the model the table chose.
         const configured = configuredTranscription(scope);
-        const resolved = resolveTranscription(scope);
+        const resolved = resolveTranscription(scope, { ignoreProtection: true });
 
         return {
             engine: configured.engine,
@@ -888,6 +1144,7 @@ export class AiSettingsService {
             effective_model: configured.model,
             effective_provider: configured.provider,
             cloud_model: own?.cloud?.model ?? null,
+            batch_model: own?.batch?.model ?? null,
             remote_model: own?.remote?.model ?? null,
             usd_per_minute: configured.engine === 'cloud' && configured.model
                 ? transcriptionPricePerMinute(configured.model)
@@ -907,17 +1164,58 @@ export class AiSettingsService {
         campaignId: number,
         agenticSummary: boolean,
         actorUserId: string,
-    ): boolean {
+        toolCalling?: ToolCallingMode,
+        explicitCache?: boolean,
+        geminiTransportChoice?: GeminiTransport,
+        serviceTier?: ServiceTier,
+        ragSweep?: boolean,
+    ): {
+        agenticSummary: boolean;
+        toolCalling: ToolCallingMode;
+        explicitCache: boolean;
+        geminiTransport: GeminiTransport;
+        serviceTier: ServiceTier;
+        ragSweep: boolean;
+    } {
         const current = tenantAiSettingsRepository
             .get<TenantAiSettings>('campaign', String(campaignId))?.settings ?? {};
 
         tenantAiSettingsRepository.put(
             'campaign', String(campaignId),
-            { ...current, features: { ...current.features, agenticSummary } },
+            {
+                ...current,
+                features: {
+                    ...current.features,
+                    agenticSummary,
+                    // Omitted means "leave it alone": the controls on the page are saved
+                    // together, but a client that only knows about the older ones must not
+                    // silently reset the table's choices to the instance defaults.
+                    ...(toolCalling ? { toolCalling } : {}),
+                    ...(explicitCache === undefined ? {} : { explicitCache }),
+                    ...(geminiTransportChoice ? { geminiTransport: geminiTransportChoice } : {}),
+                    ...(serviceTier ? { serviceTier } : {}),
+                    /*
+                     * Switching the sweep off means accepting a memory that stops matching
+                     * the sheets, so the choice stays attached to whoever made it — the same
+                     * shape `storage.janitor` uses, and for the same reason. Absent means
+                     * nobody has been asked, which is not the same as somebody saying no.
+                     */
+                    ...(ragSweep === undefined ? {} : {
+                        ragSweep: { enabled: ragSweep, decidedBy: actorUserId, decidedAt: Date.now() },
+                    }),
+                },
+            },
             actorUserId,
         );
         invalidateTenant(guildId);
-        return agenticSummary;
+        return {
+            agenticSummary,
+            toolCalling: agentToolCallingMode({ guildId, campaignId }),
+            explicitCache: explicitCacheEnabled({ guildId, campaignId }),
+            geminiTransport: geminiTransport({ guildId, campaignId }),
+            serviceTier: chosenServiceTier({ guildId, campaignId }),
+            ragSweep: ragSweepEnabled({ guildId, campaignId }),
+        };
     }
 
     /**
@@ -930,30 +1228,54 @@ export class AiSettingsService {
     campaignEmbedding(scope: AiScope): CampaignEmbeddingDto {
         const campaignId = scope.campaignId!;
         const current = db.prepare(
-            'SELECT embedding_model, embedding_dimension FROM campaigns WHERE id = ?',
-        ).get(campaignId) as { embedding_model: string | null; embedding_dimension: number | null };
+            'SELECT embedding_model, embedding_dimension, embedding_confirmed_at FROM campaigns WHERE id = ?',
+        ).get(campaignId) as { embedding_model: string | null; embedding_dimension: number | null; embedding_confirmed_at: number | null };
 
         const fragments = db.prepare(
             'SELECT COUNT(*) AS n FROM knowledge_fragments WHERE campaign_id = ?',
         ).get(campaignId) as { n: number };
 
         const hasOwnOllama = tenantOllamaUrl(scope) !== null;
-        const options = Object.values(EMBEDDING_MODELS)
+        const serverDefault = tenantAiSettingsRepository
+            .get<TenantAiSettings>('guild', scope.guildId)?.settings?.embedding?.model;
+        const availableProfiles = Object.values(EMBEDDING_MODELS)
             .filter(info => info.provider === 'ollama'
                 ? hasOwnOllama
-                : resolveCredentials(info.provider, scope).source !== 'none')
+                : this.credentialStatusFor(scope.guildId, info.provider) === 'OK');
+        // A legacy pin remains visible and confirmable even while its provider
+        // is not currently available. Availability is a server dependency;
+        // hiding the campaign's actual vector space would turn configuration
+        // into guesswork precisely when production is degraded.
+        const currentProfile = current?.embedding_model
+            ? EMBEDDING_MODELS[current.embedding_model]
+            : undefined;
+        if (currentProfile && !availableProfiles.some(info => info.model === currentProfile.model)) {
+            availableProfiles.unshift(currentProfile);
+        }
+        const options = availableProfiles
             .map(info => ({
                 model: info.model,
                 provider: info.provider,
                 dimension: info.dimension,
                 usd_per_million_tokens: info.usdPerMillionTokens,
+                recommended: info.model === serverDefault,
             }));
+        const recommendedModel = options.some(option => option.model === serverDefault)
+            ? serverDefault!
+            : null;
+
+        const [lastJob] = aiJobRepository.listForCampaign(campaignId, {
+            kind: 'embedding-reindex', limit: 1,
+        });
 
         return {
             model: current?.embedding_model ?? null,
+            confirmed: current?.embedding_confirmed_at !== null && current?.embedding_confirmed_at !== undefined,
             dimension: current?.embedding_dimension ?? null,
             fragments: fragments.n,
+            recommended_model: recommendedModel,
             options,
+            reindex_job: lastJob ? toReindexJobDto(lastJob) : null,
         };
     }
 
@@ -968,11 +1290,15 @@ export class AiSettingsService {
         };
     }
 
-    async reindex(guildId: string, campaignId: number, model: string): Promise<ReindexResultDto> {
-        if (!EMBEDDING_MODELS[model]) throw new BadRequestException(`Unknown embedding model: ${model}`);
-        const result = await reindexCampaign(campaignId, model);
-        invalidateTenant(guildId);
-        return result;
+    /**
+     * Accepts the work and answers immediately with something to watch.
+     *
+     * It used to run the whole pass inside this call, which made the browser tab
+     * the only place the state existed: a reload learnt nothing and a second
+     * click started a second pass over the same fragments.
+     */
+    reindex(guildId: string, campaignId: number, model: string, actorUserId: string): ReindexJobDto {
+        return toReindexJobDto(this.reindexJobs.enqueue(guildId, campaignId, model, actorUserId));
     }
 
     /**
@@ -1069,23 +1395,45 @@ export class AiSettingsService {
         // The on-demand phases are listed here but not in `ALL_AI_PHASES`: they
         // are configurable per campaign like the others, while staying out of
         // the readiness check that decides whether a table may record at all.
-        return [...ALL_AI_PHASES, ...ON_DEMAND_AI_PHASES].map(phase => {
-            // Embedding does not come from the per-phase resolver. It is pinned
-            // to the campaign at its first indexing and falls back to the key
-            // the table has, so asking `ai.config.json` produced a permanent
-            // «Ollama · nomic-embed-text» — free, on your own hardware — for
-            // tables whose indexing was in fact billed to Gemini.
+        //
+        // `transcription` is left out for the opposite reason `embedding` gets
+        // special-cased below: `correctTranscription()` runs regex hallucination
+        // filtering only, no AI call, so this phase's model never actually
+        // drives anything today. Showing it here would announce a model that is
+        // never used, same trap `embedding` avoids by not going through the
+        // per-phase resolver at all.
+        const phases = [...ALL_AI_PHASES, ...ON_DEMAND_AI_PHASES].filter(phase => phase !== 'transcription');
+        return phases.flatMap((phase): PhaseConfigDto[] => {
+            // Embedding does not come from the per-phase resolver: it is pinned
+            // to the campaign at its first indexing, in a column of its own.
+            //
+            // So the row appears only once that pin exists, and disappears
+            // entirely at guild scope, where a pin cannot exist at all — which
+            // is also what the table's own intro promises the reader.
+            // `describeEmbedding` returning null must not fall back onto
+            // `ctx.phaseConfig(phase)`: that reads `ai.config.json` and would
+            // announce «Ollama · nomic-embed-text», free and local, to a table
+            // whose indexing is billed to a cloud provider.
             if (phase === 'embedding') {
                 const embedding = describeEmbedding(scope);
-                return {
-                    phase,
-                    provider: embedding?.provider ?? ctx.phaseConfig(phase).provider,
-                    model: embedding?.model ?? ctx.phaseConfig(phase).model,
-                    tier: null,
-                };
+                if (!embedding) return [];
+                return [{
+                    phase, provider: embedding.provider, model: embedding.model, tier: null,
+                    reasoning_effort: null, temperature: null, context_tokens: null,
+                }];
             }
             const config = ctx.phaseConfig(phase);
-            return { phase, provider: config.provider, model: config.model, tier: tierOfPhase(phase) };
+            return [{
+                phase,
+                provider: config.provider,
+                model: config.model,
+                tier: tierOfPhase(phase),
+                // Null where the table chose nothing — which is not the same as
+                // «no thinking»: the call site's own level still applies.
+                reasoning_effort: config.reasoningEffort ?? null,
+                temperature: config.temperature ?? null,
+                context_tokens: config.contextTokens ?? null,
+            }];
         });
     }
 
@@ -1093,10 +1441,10 @@ export class AiSettingsService {
         guildId: string,
         provider: AIProvider,
         model: string,
-    ): Promise<{ status: SecretVerifyStatus; detail: string | null }> {
+    ): Promise<{ status: SecretVerifyStatus; detail: string | null; detail_key?: ServerDetailKey | null }> {
         const creds = resolveCredentials(provider, { guildId });
         if (creds.source === 'none') {
-            return { status: 'AUTH_FAILED', detail: 'Nessuna chiave configurata per questo provider.' };
+            return { status: 'AUTH_FAILED', detail_key: 'providerNoKey', detail: 'No key is configured for this provider.' };
         }
 
         try {
@@ -1138,12 +1486,9 @@ export class AiSettingsService {
     }
 
     private secretKeyFor(provider: AIProvider): string {
-        // Only providers that cover the whole pipeline accept a key.
-        // Storing one for Anthropic would mean keeping a credential that can
-        // never carry a session through to the end.
-        if (!KEYED_PROVIDERS.includes(provider)) {
-            throw new BadRequestException(`${provider} does not take an API key here`);
-        }
+        // This is deliberately independent from the providers offered for each
+        // model family. Ollama Cloud needs a key for text even though it cannot
+        // transcribe; local Ollama is the inverse and has no key at all.
         const secretKey = SECRET_KEY_BY_PROVIDER[provider];
         if (!secretKey) {
             throw new BadRequestException(`${provider} does not take an API key`);
@@ -1168,37 +1513,103 @@ export class AiSettingsService {
     }
 
     /**
-     * Whether this table can actually reach a provider.
+     * Whether this table has activated a provider for model selection.
      *
-     * `ollama` is the table's own hardware and takes no key, so it is always
-     * reachable; everything else needs a credential in the vault. Checked on
-     * write only: a configuration saved before a key was removed must stay
-     * readable, or the settings page would fail to load exactly when someone
-     * comes to fix it.
+     * `ollama` is the table's own hardware and takes no key. A cloud credential
+     * must exist and have passed its real probe: storing opaque text cannot by
+     * itself prove that the provider will accept it. Checked on write only: an
+     * old configuration must remain readable after its key fails, so the page
+     * can still open where someone comes to repair it.
      */
-    private hasCredentialFor(guildId: string, provider: AIProvider): boolean {
+    private credentialStatusFor(
+        guildId: string,
+        provider: AIProvider,
+    ): 'KEYLESS' | SecretVerifyStatus | null | undefined {
         const secretKey = SECRET_KEY_BY_PROVIDER[provider];
-        if (!secretKey) return true;
-        return tenantSecretsRepository.getMeta({ scope: 'guild', scopeId: guildId, secretKey }) !== undefined;
+        if (!secretKey) return 'KEYLESS';
+        return tenantSecretsRepository.getMeta({
+            scope: 'guild', scopeId: guildId, secretKey,
+        })?.verifyStatus;
     }
 
-    /** `tier` is null for a choice that is not one of the two groups, like the image model. */
-    private validateChoice(guildId: string, choice: TierChoiceDto, tier: AiTier | null): TierChoiceDto {
-        if (!AI_PROVIDERS.includes(choice.provider)) {
+    /** The model family decides which providers are meaningful for the choice. */
+
+    /**
+     * The thinking level, when the provider is one whose level a table may set.
+     *
+     * Refused rather than dropped where it means nothing: a request that carries
+     * a level for a provider that does not take one is a client that believes it
+     * has changed something, and silence would let it go on believing it.
+     */
+    private validateReasoning(override: PhaseOverrideDto): { reasoningEffort?: ReasoningEffort } {
+        const effort = override.reasoning_effort;
+        if (effort === undefined || effort === null) return {};
+        if (!REASONING_EFFORTS.includes(effort)) {
+            throw new BadRequestException(`Unknown reasoning effort: ${effort}`);
+        }
+        if (!REASONING_CONFIGURABLE_PROVIDERS.includes(override.provider)) {
+            throw new BadRequestException(
+                `The reasoning level cannot be chosen for ${override.provider}: `
+                + `it is a setting of ${REASONING_CONFIGURABLE_PROVIDERS.join(', ')} models`,
+            );
+        }
+        return { reasoningEffort: effort };
+    }
+
+    private validateLocalGeneration(
+        override: PhaseOverrideDto,
+    ): { temperature?: number; contextTokens?: number } {
+        const temperature = override.temperature;
+        const contextTokens = override.context_tokens;
+        if (temperature == null && contextTokens == null) return {};
+        if (override.provider !== 'ollama' || override.phase === 'image') {
+            throw new BadRequestException('Temperature and context can only be chosen for remote Ollama text models');
+        }
+
+        const result: { temperature?: number; contextTokens?: number } = {};
+        if (temperature !== undefined && temperature !== null) {
+            if (!Number.isFinite(temperature) || temperature < 0 || temperature > 2) {
+                throw new BadRequestException('Temperature must be between 0 and 2');
+            }
+            result.temperature = temperature;
+        }
+        if (contextTokens !== undefined && contextTokens !== null) {
+            if (!Number.isInteger(contextTokens) || contextTokens < 512 || contextTokens > MAX_REMOTE_CONTEXT_TOKENS) {
+                throw new BadRequestException(`Context must be an integer between 512 and ${MAX_REMOTE_CONTEXT_TOKENS} tokens`);
+            }
+            result.contextTokens = contextTokens;
+        }
+        return result;
+    }
+
+    private validateChoice(
+        guildId: string,
+        choice: TierChoiceDto,
+        kind: AiTier | 'image',
+    ): TierChoiceDto {
+        const providers = kind === 'image' ? IMAGE_PROVIDERS : AI_PROVIDERS;
+        if (!providers.includes(choice.provider)) {
             throw new BadRequestException(`Unknown provider: ${choice.provider}`);
         }
-        // Saving a model on a provider with no key produces a table that looks
-        // configured and stops mid-session. The UI already greys those options
-        // out; this is what makes it true rather than merely displayed.
-        if (!this.hasCredentialFor(guildId, choice.provider)) {
+        // A stored secret is not yet a usable provider. The successful probe is
+        // what proves it was copied whole, has not been revoked and can make a
+        // real request. The page filters the select the same way; this guard is
+        // what prevents a handcrafted PUT from bypassing it.
+        const credentialStatus = this.credentialStatusFor(guildId, choice.provider);
+        if (credentialStatus === undefined) {
             throw new BadRequestException(
                 `No API key is configured for ${choice.provider}: add the key before choosing its models`,
+            );
+        }
+        if (credentialStatus !== 'KEYLESS' && credentialStatus !== 'OK') {
+            throw new BadRequestException(
+                `The API key for ${choice.provider} is not active: verify it before choosing its models`,
             );
         }
         const model = typeof choice.model === 'string' ? choice.model.trim() : '';
         if (!model) {
             throw new BadRequestException(
-                tier ? `A model is required for the ${tier} group` : 'A model is required',
+                kind === 'image' ? 'An image model is required' : `A model is required for the ${kind} group`,
             );
         }
         if (model.length > MODEL_MAX_CHARS) {
@@ -1209,5 +1620,23 @@ export class AiSettingsService {
         // id just because we do not know it would be worse than the risk of a typo,
         // which the provider reports on first use anyway.
         return { provider: choice.provider, model };
+    }
+
+    private validateEmbeddingChoice(guildId: string, choice: TierChoiceDto): TierChoiceDto {
+        const profile = EMBEDDING_MODELS[choice.model];
+        if (!profile || profile.provider !== choice.provider) {
+            throw new BadRequestException(`Unknown embedding model: ${choice.model}`);
+        }
+        if (choice.provider === 'ollama') {
+            if (!tenantOllamaUrl({ guildId })) {
+                throw new BadRequestException('Configure the table PC before choosing a local embedding model');
+            }
+        } else {
+            const status = this.credentialStatusFor(guildId, choice.provider);
+            if (status !== 'OK') {
+                throw new BadRequestException(`Verify the ${choice.provider} key before choosing its embedding model`);
+            }
+        }
+        return { provider: choice.provider, model: profile.model };
     }
 }

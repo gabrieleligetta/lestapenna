@@ -1,115 +1,113 @@
 import { Command, CommandContext } from '../types';
-import { setGuildConfig, getGuildConfig } from '../../db';
-import { getGuildAdminId, isGuildOperator } from '../../utils/permissions';
+import { setGuildConfig, getGuildConfig, getCampaigns, setCampaignChannel } from '../../db';
 import { t } from '../../i18n';
 
-export const setCommand: Command = {
-    name: 'set',
+/**
+ * The three settings that only Discord can express.
+ *
+ * They were one command, `/set`, with the work hidden in three aliases: the
+ * name the help listed had no branch of its own and replied nothing, so Discord
+ * timed it out with «the application did not respond», while the three that did
+ * the work appeared in the picker and in no page of the help. Three commands
+ * now, because that is what a table actually does — and «make *this* channel
+ * the one» is a sentence a dropdown on a settings page cannot say.
+ *
+ * Open to the table, like everything else the bot still does. They used to ask
+ * for a Discord permission — and per branch at that: ManageChannels for the two
+ * channels, ManageGuild for the addresses, which refused administrators who did
+ * not hold the first. Nothing here spends or deletes anything, and the recap
+ * these three route is already published in a channel the whole table reads.
+ */
+export const setCmdChannelCommand: Command = {
     category: 'admin',
-    descriptionKey: 'help.cmd.set',
-    aliases: ['setcmd', 'setsummary', 'setemail', 'setadmin'],
     requiresCampaign: false,
+    name: 'setcmd',
+    descriptionKey: 'help.cmd.setcmd',
+    aliases: [],
+
+    async execute(ctx: CommandContext): Promise<void> {
+        await bindChannel(ctx, 'cmd');
+    },
+};
+
+/**
+ * Names a channel — for the server, and for a campaign when there is more than one.
+ *
+ * With a single campaign nothing changes: the guild key is written and the reply
+ * is the one it has always been. A server that plays two campaigns gets the
+ * choice that matters to it — this channel is where THIS table talks and where
+ * ITS recaps land — without anybody having to learn a new command.
+ *
+ * The guild key is written whenever it is empty, so a server that separates its
+ * channels still has a default for everything resolved without a campaign in
+ * hand: the welcome, the recovery on boot, the auto-leave notice.
+ *
+ * No exclusivity is enforced. Two campaigns sharing a channel is the ordinary
+ * case — the same friends, the same room — and there the channel simply stops
+ * identifying one of them, which the dispatcher already handles by falling back
+ * to the active campaign.
+ */
+async function bindChannel(ctx: CommandContext, kind: 'cmd' | 'summary'): Promise<void> {
+    const { message } = ctx;
+    const guildId = message.guild!.id;
+    const key = kind === 'cmd' ? 'cmd_channel_id' : 'summary_channel_id';
+    const campaign = ctx.activeCampaign;
+    const several = getCampaigns(guildId).length > 1;
+
+    if (!getGuildConfig(guildId, key)) setGuildConfig(guildId, key, message.channelId);
+    if (several && campaign) setCampaignChannel(campaign.id, kind, message.channelId);
+
+    const settled = kind === 'cmd' ? 'config.commandChannelSet' : 'config.summaryChannelSet';
+    const forCampaign = kind === 'cmd' ? 'config.commandChannelForCampaign' : 'config.summaryChannelForCampaign';
+    await message.reply(several && campaign
+        ? t(ctx.locale, forCampaign, { channel: message.channelId, campaign: campaign.name })
+        : t(ctx.locale, settled, { channel: message.channelId }));
+}
+
+export const setSummaryChannelCommand: Command = {
+    category: 'admin',
+    requiresCampaign: false,
+    name: 'setsummary',
+    descriptionKey: 'help.cmd.setsummary',
+    aliases: [],
+
+    async execute(ctx: CommandContext): Promise<void> {
+        await bindChannel(ctx, 'summary');
+    },
+};
+
+export const setEmailCommand: Command = {
+    category: 'admin',
+    requiresCampaign: false,
+    name: 'setemail',
+    descriptionKey: 'help.cmd.setemail',
+    aliases: [],
+    usage: [{ usage: '/setemail a@example.com, b@example.com', descriptionKey: 'help.usage.setemail' }],
 
     async execute(ctx: CommandContext): Promise<void> {
         const { message } = ctx;
-        const commandName = message.content.slice(1).split(' ')[0].toLowerCase();
+        const emails = ctx.args.join(' ').trim();
 
-        if (commandName === 'setcmd') {
-            if (!message.member?.permissions.has('ManageChannels')) {
-                await message.reply(t(ctx.locale, 'config.noPermission'));
-                return;
-            }
-            setGuildConfig(message.guild!.id, 'cmd_channel_id', message.channelId);
-            await message.reply(t(ctx.locale, 'config.commandChannelSet', { channel: message.channelId }));
+        // No argument reads rather than writes: the addresses leave Discord with
+        // the recap, so being able to ask who is on the list matters.
+        if (!emails) {
+            const current = getGuildConfig(message.guild!.id, 'report_recipients');
+            await message.reply(current
+                ? t(ctx.locale, 'config.currentEmails', { emails: current })
+                : t(ctx.locale, 'config.noEmails'));
             return;
         }
 
-        if (commandName === 'setsummary') {
-            if (!message.member?.permissions.has('ManageChannels')) {
-                await message.reply(t(ctx.locale, 'config.noPermission'));
-                return;
-            }
-            setGuildConfig(message.guild!.id, 'summary_channel_id', message.channelId);
-            await message.reply(t(ctx.locale, 'config.summaryChannelSet', { channel: message.channelId }));
+        const emailList = emails.split(',').map(e => e.trim()).filter(Boolean);
+        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+        const invalid = emailList.filter(e => !emailRegex.test(e));
+
+        if (invalid.length > 0) {
+            await message.reply(t(ctx.locale, 'config.invalidEmails', { emails: invalid.join(', ') }));
             return;
         }
 
-        if (commandName === 'setemail') {
-            if (!message.member?.permissions.has('ManageGuild')) {
-                await message.reply(t(ctx.locale, 'config.noPermission'));
-                return;
-            }
-
-            const emails = ctx.args.join(' ').trim();
-
-            if (!emails) {
-                // Mostra configurazione attuale
-                const current = getGuildConfig(message.guild!.id, 'report_recipients');
-                if (current) {
-                    await message.reply(t(ctx.locale, 'config.currentEmails', { emails: current }));
-                } else {
-                    await message.reply(t(ctx.locale, 'config.noEmails'));
-                }
-                return;
-            }
-
-            // Valida formato email (base)
-            const emailList = emails.split(',').map(e => e.trim()).filter(Boolean);
-            const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-            const invalid = emailList.filter(e => !emailRegex.test(e));
-
-            if (invalid.length > 0) {
-                await message.reply(t(ctx.locale, 'config.invalidEmails', { emails: invalid.join(', ') }));
-                return;
-            }
-
-            setGuildConfig(message.guild!.id, 'report_recipients', emailList.join(','));
-            await message.reply(t(ctx.locale, 'config.emailsSet', { emails: emailList.join(', ') }));
-            return;
-        }
-
-        if (commandName === 'setadmin') {
-            // Who may appoint: the current administrator, the instance
-            // developer, or whoever manages the server on Discord.
-            //
-            // That last one is not a widening: without it, on a freshly
-            // installed instance — no `admin_user_id` in the configuration and
-            // no DISCORD_DEVELOPER_ID — the comparison would be between the
-            // identity of the person typing and two empty values, so nobody
-            // could appoint the first administrator. As long as an ID lived in
-            // the source the block was invisible, because someone always got
-            // through: one single person, the same one on every installation
-            // in the world.
-            if (!isGuildOperator(message.author.id, message.guild!.id, message.member)) {
-                await message.reply(t(ctx.locale, 'config.currentAdminOnly'));
-                return;
-            }
-
-            const mention = message.mentions.users.first();
-            const userId = mention?.id || ctx.args[0];
-
-            if (!userId) {
-                // Mostra admin attuale
-                const admin = getGuildAdminId(message.guild!.id);
-                if (getGuildConfig(message.guild!.id, 'admin_user_id')) {
-                    await message.reply(t(ctx.locale, 'config.serverAdmin', { admin }));
-                } else if (admin) {
-                    await message.reply(t(ctx.locale, 'config.serverAdminDefault', { admin }));
-                } else {
-                    await message.reply(t(ctx.locale, 'config.serverAdminNone'));
-                }
-                return;
-            }
-
-            // Validate that it is a valid ID
-            if (!/^\d{17,19}$/.test(userId)) {
-                await message.reply(t(ctx.locale, 'config.invalidUserId'));
-                return;
-            }
-
-            setGuildConfig(message.guild!.id, 'admin_user_id', userId);
-            await message.reply(t(ctx.locale, 'config.newAdminSet', { admin: userId }));
-            return;
-        }
-    }
+        setGuildConfig(message.guild!.id, 'report_recipients', emailList.join(','));
+        await message.reply(t(ctx.locale, 'config.emailsSet', { emails: emailList.join(', ') }));
+    },
 };

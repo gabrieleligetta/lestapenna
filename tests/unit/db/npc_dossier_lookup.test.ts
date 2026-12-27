@@ -9,6 +9,7 @@
 import { campaignRepository } from '../../../src/db/repositories/CampaignRepository';
 import { npcRepository } from '../../../src/db/repositories/NpcRepository';
 import { db } from '../../../src/db';
+import { seedNpc } from '../../fixtures/entities';
 
 const GUILD = 'test_guild_npc_dossier_lookup';
 let campaignId: number;
@@ -16,8 +17,8 @@ let campaignId: number;
 describe('findNpcDossierByName', () => {
     beforeAll(() => {
         campaignId = campaignRepository.createCampaign(GUILD, 'NPC Dossier Lookup Campaign');
-        npcRepository.updateNpcEntry(campaignId, 'Helena', 'Guida che ha tradito il party', 'Guida', 'MISSING', 'sess-1');
-        npcRepository.updateNpcEntry(campaignId, 'Trillo', 'Un famiglio timoroso', 'Familiare', 'ALIVE', 'sess-1');
+        seedNpc(campaignId, 'Helena', 'Guida che ha tradito il party', 'Guida', 'MISSING', 'sess-1');
+        seedNpc(campaignId, 'Trillo', 'Un famiglio timoroso', 'Familiare', 'ALIVE', 'sess-1');
     });
 
     afterAll(() => {

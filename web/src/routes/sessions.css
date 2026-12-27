@@ -6,6 +6,7 @@
   --page-ink: #30271e;
   --page-muted: #756653;
   --page-line: rgb(112 86 48 / 0.2);
+  --page-spell: #6f51d0;
 }
 
 :root[data-theme='dark'] .sessions-archive,
@@ -18,6 +19,78 @@
   --page-ink: #30271e;
   --page-muted: #756653;
   --page-line: rgb(112 86 48 / 0.22);
+  --page-spell: #6f51d0;
+}
+
+/* The paper stays light at night, and everything printed on it has to know
+   that. The app's dark inks are built for a dark ground: measured on this
+   parchment a positive reputation read 1.35:1, a negative one 1.67:1, every
+   reference underline 1.64:1 — and `--surface-raised`, missed the first time
+   this was written by hand, painted the audio player's button as a dark disc
+   on cream. So the rule is not a chosen subset any more: it is every token the
+   dark theme flips, held at its daylight value. They are copied from the light
+   palette in index.css and must be changed with it — the E2E test that asserts
+   this subtree computes identically in both themes is what makes drift loud.
+   The one deliberate departure is --spell, darkened because the app's violet
+   measures 4.42:1 on the darker of the two papers, just under the floor. */
+:root[data-theme='dark'] .session-diary-pages,
+:root[data-theme='dark'] .session-diary-leaf,
+:root[data-theme='dark'] .session-diary-held,
+:root[data-theme='dark'] .session-transcript-page__sheet {
+  /* The turning sheet and the page it comes down on are paper too, and they are
+     siblings of the text layer rather than children of it: scoped to that layer
+     alone, this held the ink on the page the reader was leaving and let the
+     copy in their hand keep the app's night palette — an ivory button on the
+     paper, the same button dark violet a finger's width away, swapping back
+     when the sheet landed. */
+  --text: #2e2334;
+  --text-muted: #6d6471;
+  --bg: #f7f2e8;
+  --surface: #fffdf8;
+  --surface-2: #f0eadf;
+  --surface-raised: #ffffff;
+  --border: #ded4c4;
+  --border-strong: #cbbdA8;
+  --gold: #8a641d;
+  --gold-bright: #ead8a7;
+  --spell: #7658d8;
+  --spell-soft: #eee9ff;
+  --aether: #167487;
+  --glow: rgb(118 88 216 / 0.18);
+  --paper: #fffaf0;
+  --paper-muted: #746a75;
+  --danger: #b3261e;
+  --success: #0ca30c;
+  --success-text: #087508;
+  --warning-text: #765000;
+  --on-accent: #ffffff;
+  --shadow-sm: 0 1px 2px rgb(49 35 24 / 0.06), 0 5px 16px rgb(49 35 24 / 0.05);
+  --shadow-md: 0 18px 45px rgb(49 35 24 / 0.12), 0 3px 12px rgb(49 35 24 / 0.08);
+  --shadow-arcane: 0 0 0 1px rgb(138 100 29 / 0.18), 0 20px 60px var(--glow);
+  --align-neg: #c03330;
+  --align-neutral: #8d8a95;
+  --align-pos: #1f66bd;
+  --rep-hostile: #8a1e1c;
+  --rep-distrustful: #c03330;
+  --rep-cold: #e06a67;
+  --rep-neutral: #b2afb7;
+  --rep-cordial: #4a8ee0;
+  --rep-friendly: #1f66bd;
+  --rep-allied: #144174;
+  --track: #eceaee;
+
+  /* Declared again rather than inherited: a custom property that references
+     another is substituted where it is declared, so redefining --gold and
+     --spell here does not reach the two that were resolved up at :root. */
+  --ai-cost: var(--gold);
+  --focus-ring: 2px solid var(--spell);
+
+  /* Not a token, and so missed both by the rule above and by the test that
+     guards it: the scrubber inside the recording is a native control, and it
+     takes its palette from the colour scheme rather than from anything declared
+     here. On a page that stays light at night it was being painted for a dark
+     one. */
+  color-scheme: light;
 }
 
 .sessions-archive__header {
@@ -36,7 +109,7 @@
 
 .sessions-eyebrow {
   margin: 0;
-  color: var(--spell);
+  color: var(--page-spell);
   font-family: var(--font-ui);
   font-size: 0.72rem;
   font-weight: 750;
@@ -52,6 +125,12 @@
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.session-index {
+  /* One duration for the card and the bead: they move together or they read as
+     two things happening near each other. */
+  --motion-marker: 420ms;
 }
 
 .session-index::before {
@@ -78,10 +157,12 @@
   border-bottom: 1px solid var(--border);
   border-radius: var(--radius-2);
   text-decoration: none;
+  /* Slower than the 160ms it was: the card and the marker beside it are one
+     gesture, and at that speed the eye read the end of it, not the movement. */
   transition:
-    background var(--motion-fast, 160ms) ease,
-    border-color var(--motion-fast, 160ms) ease,
-    transform var(--motion-fast, 160ms) ease;
+    background var(--motion-marker) var(--ease-out),
+    border-color var(--motion-marker) var(--ease-out),
+    transform var(--motion-marker) var(--ease-out);
 }
 
 .session-index__link:hover {
@@ -90,10 +171,32 @@
   transform: translateX(0.25rem);
 }
 
+.session-index__status {
+  grid-column: 1 / -1;
+  color: var(--warning-text);
+  font-size: var(--fs-1);
+  font-family: var(--font-ui);
+}
+
 .session-index__link:focus-visible {
   background: var(--surface);
 }
 
+/*
+ * The bead on the chronicle's thread.
+ *
+ * **It is a sibling of the link, never a child, and that is load bearing.** It
+ * used to sit inside the `<Link>`, which takes a `transform` on hover — and a
+ * transform makes an element the containing block for its absolutely positioned
+ * descendants. So the instant the pointer arrived, `left: 0` stopped resolving
+ * against the row (which carries the 2rem gutter the timeline line runs down)
+ * and resolved against the card instead: the bead jumped two rem to the right
+ * and snapped back on leave. Not an animation that was missing, a position that
+ * was moving.
+ *
+ * Lit from the row rather than the link, so the whole strip responds and the
+ * keyboard gets it too through `:focus-within`.
+ */
 .session-index__marker {
   position: absolute;
   top: 2.55rem;
@@ -104,12 +207,68 @@
   border-radius: 50%;
   background: var(--bg);
   box-shadow: 0 0 1rem var(--glow);
+  transition:
+    background var(--motion-marker) var(--ease-out),
+    box-shadow var(--motion-marker) var(--ease-out);
 }
 
-.session-index__date,
-.session-index__number {
-  color: var(--text-muted);
-  font-size: var(--fs-1);
+/*
+ * Where the flame is drawn.
+ *
+ * A canvas, not a pseudo-element: see `components/TimelineFlame.tsx` for why
+ * two blurred gradients could never be fire. All this rule does is park it over
+ * the bead and soften it — one blur on the whole layer instead of a gradient
+ * per ember per frame, which is the difference between a filter and a fill-rate
+ * problem.
+ *
+ * `pointer-events: none` because it overhangs the row above: without it the
+ * flame would steal that row's hover and put the list into a loop of lighting
+ * and unlighting itself.
+ */
+.session-index__flame {
+  position: absolute;
+  /*
+   * Centred on the bead, because the bead is the coal the embers come off.
+   *
+   * The bead's centre is its `top`/`left` plus half its 0.85rem box, and that
+   * box already contains the 2px border — `index.css` puts everything in
+   * `border-box`. Adding the border on top of it, as this used to, pushed the
+   * flame 2px right and down: enough, at a bead this size, to leave its left
+   * edge showing while the right vanished under the fire. The canvas puts its
+   * own CENTRE_X/CENTRE_Y (20, 44 in `TimelineFlame.tsx`) exactly there.
+   */
+  top: calc(2.55rem + 0.425rem - 44px);
+  left: calc(0.425rem - 20px);
+  /*
+   * Barely any. Each ember is already a radial gradient that fades to nothing,
+   * so this only takes the edge off the dither; at the 1.5px it needed back
+   * when the embers were hard circles, it washed the whole flame into a smudge.
+   */
+  filter: blur(0.4px);
+  pointer-events: none;
+  /*
+   * Deliberately not faded in and out by :hover.
+   *
+   * It used to be, and that made the same exit look like two different ones:
+   * leaving towards the marker keeps the pointer inside the item, so :hover
+   * held and you watched the embers rise and die; leaving to the right dropped
+   * the opacity in a fraction of a second and cut the flame off mid-burn.
+   *
+   * The gate was never needed. The canvas clears itself every frame and stops
+   * once the last ember is gone, so an unlit one is already fully transparent —
+   * and the ignition ramp in `TimelineFlame.tsx` is the fade-in. Removing it
+   * makes both exits identical by construction rather than by matching a
+   * transition duration to an ember's lifetime.
+   */
+}
+
+.session-index__item:hover .session-index__marker,
+.session-index__item:focus-within .session-index__marker {
+  background: var(--gold);
+  box-shadow:
+    0 0 2rem var(--glow),
+    0 0 0.7rem var(--gold),
+    0 -0.35rem 1.1rem rgb(216 186 114 / 0.35);
 }
 
 .session-index__date {
@@ -118,7 +277,7 @@
 
 .session-index__link strong {
   font-family: var(--font-display);
-  font-size: clamp(1.15rem, 3vw, 1.45rem);
+  font-size: clamp(var(--fs-2), 3vw, var(--fs-4));
   line-height: 1.15;
 }
 
@@ -136,7 +295,6 @@
 }
 
 .sessions-pagination button,
-.session-reader-controls a,
 .session-media-button {
   min-height: 2.75rem;
   padding: 0.55rem 0.85rem;
@@ -153,103 +311,202 @@
   width: 100%;
 }
 
-.session-reader-controls {
-  display: flex;
-  align-items: center;
+/* The shelf. Moving between chronicles is an operation on the archive, so it
+   is set in the app's own voice and each step says which volume it opens —
+   never a bare arrow, which is the page-turn's signature. */
+.session-shelf {
+  display: grid;
+  align-items: stretch;
   justify-content: center;
   margin: 0 auto 1.25rem;
+  gap: var(--space-2);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 
-.session-reader-controls a {
-  display: inline-flex;
+.session-shelf__step {
+  display: flex;
+  width: max-content;
+  max-width: 100%;
+  min-width: 0;
   align-items: center;
-  justify-content: center;
-  gap: 0.35rem;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-2);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+  font-weight: 700;
+  text-decoration: none;
+  transition:
+    border-color var(--motion-fast) ease,
+    box-shadow var(--motion-fast) ease;
 }
 
-.session-reader-controls a:hover,
+/* The side with no neighbouring session still holds its column, so the index
+   link stays on the centre line whether the chronicle has one or two. */
+span.session-shelf__step {
+  visibility: hidden;
+}
+
+.session-shelf__step--previous {
+  justify-self: start;
+}
+
+.session-shelf__step--next {
+  justify-content: flex-end;
+  justify-self: end;
+  text-align: right;
+}
+
+.session-shelf__label {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 0.4rem;
+}
+
+.session-shelf__ordinal {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--fs-0);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.session-shelf__title {
+  overflow: hidden;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Three columns in a phone's width left the titles with 14px to render in —
+   two characters, then none at all below 360px — which said less than the bare
+   arrow it replaced. One column per step, and the empty rail of a chronicle
+   with no neighbour collapses instead of holding its place. */
+@media (max-width: 43.75rem) {
+  .session-shelf {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .session-shelf__step {
+    width: auto;
+  }
+
+  .session-shelf__step--previous,
+  .session-shelf__step--next {
+    justify-self: stretch;
+  }
+
+  span.session-shelf__step {
+    display: none;
+  }
+}
+
 .session-media-button:hover,
-.session-page-arrow:hover {
+.session-shelf__step:hover {
   border-color: var(--gold);
   box-shadow: 0 0 1.25rem var(--glow);
 }
 
-.session-reader-controls a[aria-disabled='true'],
-.session-page-arrow[aria-disabled='true'] {
+.session-shelf__step[aria-disabled='true'] {
   pointer-events: none;
   opacity: 0.55;
 }
 
 .session-book-stage {
   position: relative;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-2);
-  align-items: center;
 }
 
 .session-book-frame {
+  /* A page is as tall as it can be without pushing the app past the viewport:
+     the reader is a book you turn, not a document you scroll. The subtrahend
+     is the chrome around it — breadcrumb, index link, page counter, footer.
+     Declared here rather than on .session-book because the closing edge is a
+     sibling of the book and has to match its height. */
+  --page-height: clamp(16rem, calc(100dvh - 23rem), 42rem);
+
   position: relative;
-  grid-column: 1 / -1;
-  grid-row: 2;
+  display: flex;
   min-width: 0;
+  flex-direction: column;
   perspective: 1800px;
 }
 
-.session-page-arrow {
-  position: static;
-  z-index: 7;
-  display: grid;
-  width: 2.75rem;
-  height: 2.75rem;
-  padding: 0;
-  place-items: center;
+/* The page controls are first in the DOM, for the tab order; `order` puts them
+   back under the paper, where a book's page numbers belong. */
+/* Below the shelf's stacking breakpoint the chrome above the book is three
+   rows taller. Declared after
+   the base rule, not beside the shelf's own media query, which sits earlier in
+   this file and would lose the cascade at equal specificity. */
+@media (max-width: 43.75rem) {
+  .session-book-frame {
+    --page-height: clamp(14rem, calc(100dvh - 32rem), 42rem);
+  }
+}
+
+.session-book-frame > .session-book {
+  order: 1;
+  /* `margin: 0 auto` on the book is a no-op for a block that already fills its
+     parent — but in a flex column an auto cross-axis margin cancels the stretch
+     and shrinks the item to its content, which for a book made of absolutely
+     positioned sheets is four pixels. */
+  width: 100%;
+}
+
+.session-book-frame > .session-diary-bar {
+  order: 2;
+}
+
+/* Where you are and where you can go, both inside this chronicle: the contents
+   beside the page pill, and on the opening spread the sentence that says the
+   paper itself can be turned. */
+.session-diary-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  margin-top: var(--space-3);
+  gap: var(--space-3);
+}
+
+.session-diary-sections {
+  position: relative;
+  display: inline-flex;
+  max-width: min(18rem, 100%);
+  align-items: center;
+}
+
+/* The select is its own contents page and its own running head: on page seven
+   nothing else said which part of the evening this was. */
+.session-diary-sections select {
+  width: 100%;
+  height: 3.25rem;
+  padding: 0 0.9rem;
   border: 1px solid var(--border);
-  border-radius: 50%;
+  border-radius: var(--radius-pill);
   background: var(--surface);
-  color: var(--text);
   box-shadow: var(--shadow-sm);
-  font-size: 1.2rem;
-  text-decoration: none;
-  transition:
-    border-color var(--motion-fast) ease,
-    box-shadow var(--motion-fast) ease,
-    transform var(--motion-fast) var(--ease-out);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: var(--fs-1);
+  text-overflow: ellipsis;
 }
 
-.session-page-arrow:hover {
-  transform: scale(1.05);
-}
-
-.session-page-arrow--previous {
-  grid-column: 1;
-  grid-row: 1;
-  justify-self: start;
-}
-
-.session-page-arrow--next {
-  grid-column: 2;
-  grid-row: 1;
-  justify-self: end;
-}
-
-.session-page-arrow-placeholder {
-  display: block;
-  width: 2.75rem;
-  height: 2.75rem;
-  grid-row: 1;
-}
-
-.session-page-arrow-placeholder:first-child {
-  grid-column: 1;
-}
-
-.session-page-arrow-placeholder:last-child {
-  grid-column: 2;
-  justify-self: end;
+.session-diary-hint {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--fs-0);
+  text-align: center;
 }
 
 .session-book {
+  --page-pad: clamp(1.25rem, 4vw, 2.5rem);
+  --page-spine: 1.6rem;
+
   position: relative;
   display: block;
   margin: 0 auto;
@@ -264,16 +521,191 @@
   min-width: 0;
 }
 
+/* The sheets of paper. They hold no text of their own — the diary's whole
+   content is one flow in .session-diary-columns, laid over them — so a page is
+   now purely the surface it is drawn on. */
 .session-book-page {
   position: relative;
-  min-height: 42rem;
-  padding: clamp(1.35rem, 5vw, 3rem);
+  height: var(--page-height);
   overflow: hidden;
   border: 1px solid var(--page-line);
   background:
-    radial-gradient(circle at 50% 0, rgb(255 255 255 / 0.16), transparent 26rem),
+    radial-gradient(circle at 50% 0, color-mix(in srgb, var(--page-paper) 16%, transparent), transparent 26rem),
     linear-gradient(110deg, var(--page-paper-deep), var(--page-paper) 8%, var(--page-paper) 92%, var(--page-paper-deep));
   color: var(--page-ink);
+}
+
+/* The text layer, over both sheets. */
+.session-diary-pages {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  padding: var(--page-pad);
+  color: var(--page-ink);
+  touch-action: pan-y;
+  /* The hand: the page is a thing you take hold of. A click turns it too, and
+     the review argued the cursor should name that instead — but the hand is
+     what tells a reader the paper moves at all, and that is the affordance
+     nothing else on the surface carries. */
+  cursor: grab;
+}
+
+/* Selection is suppressed for the length of a drag and not a moment longer.
+   Holding it off permanently stopped the browser fighting the gesture, but it
+   also stopped a game master copying last week's recap into Discord, which is
+   the most common thing anyone does with one. */
+.session-diary-pages.is-dragging {
+  cursor: grabbing;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Where the pagination actually happens: the browser fragments this flow into
+   columns one page wide and one page tall, which overflow horizontally.
+   Turning a page is scrolling — which `overflow: hidden` still allows from
+   script, while denying the reader a scrollbar to fight with. */
+.session-diary-columns {
+  height: 100%;
+  overflow: hidden;
+  column-count: 1;
+  /* Between two columns of the same spread this gap is the two inner page
+     margins plus the spine. */
+  column-gap: calc(2 * var(--page-pad) + var(--page-spine));
+  column-fill: auto;
+}
+
+/* A blank verso before the title page, the way a printed book opens. Only
+   where there are two pages to open: on a single-page reader it would be a
+   wasted page. `display: none` keeps it from forcing a break at all. */
+.session-diary-opening {
+  display: none;
+}
+
+/* And the blank leaf it closes on, for a chronicle whose last page would have
+   had nothing facing it. The component renders this only when the count asks
+   for it, so unlike the opening verso it needs no breakpoint of its own: on one
+   page at a time there is never an empty facing page to fill. */
+.session-diary-closing {
+  height: 1px;
+  break-before: column;
+}
+
+/* The colophon closes the book: the session it ends, and the one it leads to. */
+.session-colophon {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.9rem;
+  break-before: column;
+  break-inside: avoid;
+  text-align: center;
+}
+
+.session-colophon__end,
+.session-colophon__closing {
+  margin: 0;
+  color: var(--page-muted);
+  font-family: var(--font-ui);
+  font-size: var(--fs-0);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.session-colophon__next {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem 0.9rem;
+  border: 1px solid var(--page-line);
+  border-radius: var(--radius-2);
+  color: var(--page-ink);
+  font-family: var(--font-ui);
+  font-size: var(--fs-0);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-decoration: none;
+  text-transform: uppercase;
+  transition:
+    border-color var(--motion-fast) ease,
+    box-shadow var(--motion-fast) ease;
+}
+
+.session-colophon__next:hover {
+  border-color: var(--gold);
+  box-shadow: 0 0 1rem var(--glow);
+}
+
+.session-colophon__title {
+  overflow: hidden;
+  font-family: var(--font-display);
+  font-size: var(--fs-2);
+  letter-spacing: normal;
+  text-overflow: ellipsis;
+  text-transform: none;
+  white-space: nowrap;
+}
+
+/* A chronicle still waiting on its writer says so where the story would be. */
+.session-chronicle--awaited p {
+  color: var(--page-muted);
+  font-style: italic;
+}
+
+/* Where a page begins. break-before/after work on columns, not on left/right
+   pages — so these guarantee a fresh page, not a fresh spread, which is all a
+   reader notices anyway. */
+.session-page-header {
+  break-after: column;
+}
+
+.session-chronicle {
+  break-before: column;
+}
+
+/* No heading stranded at the foot of a page, no list row cut in half. */
+.session-diary-columns h2,
+.session-diary-columns h3 {
+  break-after: avoid;
+}
+
+.session-diary-columns li,
+.inline-reference,
+.session-audio-player,
+.session-alignment-shift {
+  break-inside: avoid;
+}
+
+/* A page break may fall between two objects, never through one. A reference
+   list cut from its label leaves a page opening on an orphaned row; the media
+   block cut from its buttons left a player on one page and a link alone on the
+   next, with the rest of the paper blank. */
+.session-reference-group,
+.session-note-list li,
+.session-media__actions,
+.session-event-list li,
+/* The «still working» panel is the same case, and it broke in the ugliest way:
+   its counts split across the fold, one badge clipped by the bottom of the left
+   page and the other rendered across the full width of the right one — a flex
+   row fragmented by the column is laid out as if it owned the column. It is
+   also the panel that asks the table to go and do something, so it has to
+   arrive whole. */
+.session-diary-columns .settings-section {
+  break-inside: avoid;
+}
+
+.session-diary-columns p {
+  orphans: 2;
+  widows: 2;
+}
+
+/* Half a book page is a narrow measure already: a second column inside it puts
+   two unrelated lists shoulder to shoulder at ~20 characters each. */
+.session-diary-columns .session-reference-grid {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .session-book-page::after {
@@ -289,7 +721,7 @@
 }
 
 .session-page-header,
-.session-book-page > section {
+.session-diary-columns > section {
   position: relative;
   z-index: 1;
   max-width: 68ch;
@@ -297,21 +729,57 @@
   margin-left: auto;
 }
 
+/* The title page. It is the only thing on its leaf, as in a printed book, so
+   it is set as a frontispiece: centred, between two hairlines. */
 .session-page-header {
-  padding-bottom: 1.2rem;
-  border-bottom: 1px solid var(--page-line);
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  justify-content: center;
+  text-align: center;
 }
 
-.session-page-header h1,
-.session-page-header h2 {
-  margin: 0.2rem 0;
+.session-page-header::before,
+.session-page-header::after {
+  width: 5.5rem;
+  height: 1px;
+  margin: 0 auto;
+  background: linear-gradient(90deg, transparent, var(--page-line), transparent);
+  content: '';
+}
+
+.session-page-header::before {
+  margin-bottom: 1.6rem;
+}
+
+.session-page-header::after {
+  margin-top: 1.6rem;
+}
+
+.session-page-header h1 {
+  margin: 0.6rem 0 0;
   color: var(--page-ink);
-  font-size: clamp(1.8rem, 5vw, 3.25rem);
-  line-height: 1;
+  font-size: clamp(1.35rem, 2.3vw, 1.8rem);
+  line-height: 1.2;
+  text-wrap: balance;
 }
 
-.session-page-header h2 {
-  font-size: clamp(1.55rem, 3vw, 2.25rem);
+.session-page-header time {
+  display: block;
+  margin-top: 1.1rem;
+  font-size: 0.72rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+/* The printer's mark between the title and its date. */
+.session-page-header time::before {
+  display: block;
+  margin-bottom: 1.1rem;
+  content: '✦';
+  font-size: 0.85rem;
+  letter-spacing: 0;
+  opacity: 0.7;
 }
 
 .session-page-header time,
@@ -320,30 +788,46 @@
   font-size: var(--fs-1);
 }
 
-.session-book-page h2 {
-  margin: 1.8rem 0 0.6rem;
-  font-size: clamp(1.2rem, 3vw, 1.55rem);
+.session-diary-columns h2 + h3,
+.session-diary-columns h2 + .session-reference-group h3 {
+  margin-top: 0;
 }
 
-.session-book-page h3 {
-  margin: 0 0 0.35rem;
+.session-diary-columns h2 {
+  margin: var(--space-5) 0 0.4rem;
+  font-size: clamp(var(--fs-2), 1.3vw, var(--fs-3));
+}
+
+/* More space above a label than below it, so a group reads as belonging to
+   what follows rather than floating between two lists. */
+.session-diary-columns .session-reference-group + .session-reference-group,
+.session-diary-columns .session-event-list + h3,
+.session-diary-columns .session-event-list + .session-reference-group {
+  margin-top: var(--space-5);
+}
+
+.session-diary-columns h3 {
+  margin: var(--space-4) 0 0.35rem;
   color: var(--page-muted);
   font-family: var(--font-ui);
-  font-size: 0.75rem;
+  font-size: var(--fs-0);
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
-.session-brief {
+/* One voice for the whole diary. The book face is the reading face, from the
+   brief to the last reference list — the app's UI font is kept only for the
+   things that are not prose: the small uppercase kickers and the controls. */
+.session-brief,
+.session-narrative,
+.session-support-section {
   font-family: var(--font-display);
-  font-size: 1.12rem;
-  font-style: italic;
+  font-size: var(--fs-2);
+  line-height: 1.6;
 }
 
-.session-narrative {
-  font-family: var(--font-display);
-  font-size: clamp(1.05rem, 2vw, 1.18rem);
-  line-height: 1.75;
+.session-brief {
+  font-style: italic;
 }
 
 .session-narrative p {
@@ -356,8 +840,7 @@
 }
 
 .session-reference-group ul,
-.session-note-list,
-.session-transcript__items {
+.session-note-list {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -368,6 +851,18 @@
 }
 
 .session-reference-group a {
+  text-decoration-color: var(--gold);
+  text-underline-offset: 0.2em;
+}
+
+/* A flex wrapper is an atomic inline, so the link's underline stops at its
+   edge: half the references in the book read as plain text while the plain-text
+   ones next to them were underlined. The unclassed span is the name itself —
+   the thumbnail and the badges beside it carry classes and keep their own look,
+   which is also why the rule cannot simply underline the wrapper. */
+.session-diary-columns a .inline-reference > span:not([class]),
+.session-diary-columns a .entity-name-cell__copy > span:not([class]) {
+  text-decoration: underline;
   text-decoration-color: var(--gold);
   text-underline-offset: 0.2em;
 }
@@ -404,19 +899,19 @@
   border: 1px solid var(--page-line);
   border-radius: var(--radius-2);
   background:
-    radial-gradient(circle at 15% 50%, rgb(170 119 255 / 0.13), transparent 42%),
+    radial-gradient(circle at 15% 50%, color-mix(in srgb, var(--spell) 13%, transparent), transparent 42%),
     rgb(127 100 70 / 0.06);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--page-paper) 22%, transparent);
 }
 
-.session-audio-player audio {
-  display: block;
-  width: 100%;
-  min-width: 0;
-  accent-color: var(--spell);
+/* The card is the frame; the controls inside it are the shared AudioPlayer,
+   which here has a whole card to fill rather than a line's worth of room. */
+.session-audio-player .audio-player {
+  max-width: none;
+  margin: 0;
 }
 
-.session-audio-player--unavailable audio {
+.session-audio-player--unavailable .audio-player {
   opacity: 0.58;
 }
 
@@ -430,195 +925,252 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
+  /* It sits inside a support section, and `font: inherit` above would hand it
+     the book face. A control is not prose. */
+  font-family: var(--font-ui);
   cursor: pointer;
 }
 
-.session-transcript-page {
-  width: min(100%, 60rem);
-  margin-inline: auto;
-  animation: arcane-reveal var(--motion-base) var(--ease-out) both;
-}
-
-.session-transcript-page__header {
-  position: relative;
-  max-width: 48rem;
-  margin: 0 auto var(--space-5);
-  text-align: center;
-}
-
-.session-transcript-page__header::before {
-  position: absolute;
-  top: -1rem;
-  left: 50%;
-  width: 7rem;
-  height: 7rem;
-  border: 1px solid color-mix(in srgb, var(--spell) 28%, transparent);
-  border-radius: 50%;
-  box-shadow: 0 0 2rem var(--glow);
-  content: '';
-  opacity: 0.44;
-  pointer-events: none;
-  transform: translateX(-50%);
-}
-
-.session-transcript-page__header > * {
-  position: relative;
-}
-
-.session-transcript-page__header h1 {
-  margin: var(--space-2) 0 0;
-}
-
-.session-transcript-page__session-title {
-  margin: 0;
-  color: var(--text);
-  font-family: var(--font-display);
-  font-size: clamp(1.15rem, 2.5vw, 1.5rem);
-  font-weight: 650;
-}
-
-.session-transcript-page__subtitle {
-  max-width: 40rem;
-  margin: var(--space-2) auto var(--space-4);
-  color: var(--text-muted);
-}
-
-.session-transcript-page__back {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: 2.75rem;
-  padding: 0.55rem 0.85rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-2);
-  background: var(--surface);
-  font-weight: 700;
-  text-decoration: none;
-  box-shadow: var(--shadow-sm);
-}
-
-.session-transcript-page__back:hover {
-  border-color: var(--gold);
-  box-shadow: 0 0 1.25rem var(--glow);
-}
-
-.session-transcript-page__sheet {
-  position: relative;
-  min-height: 24rem;
-  padding: clamp(1.4rem, 5vw, 3.5rem);
-  overflow: hidden;
-  border: 1px solid var(--page-line);
-  border-radius: var(--radius-4);
-  background:
-    linear-gradient(90deg, rgb(112 86 48 / 0.06) 1px, transparent 1px) 2.15rem 0 / 1px 100% no-repeat,
-    radial-gradient(circle at 50% 0, rgb(255 255 255 / 0.24), transparent 28rem),
-    linear-gradient(110deg, var(--page-paper-deep), var(--page-paper) 7%, var(--page-paper) 93%, var(--page-paper-deep));
-  color: var(--page-ink);
-  box-shadow: 0 1.5rem 3.5rem rgb(24 16 10 / 0.16);
-}
-
-.session-transcript-page__sheet::after {
-  position: absolute;
-  inset: 0.7rem;
-  border: 1px solid var(--page-line);
-  border-radius: calc(var(--radius-4) - 0.35rem);
-  content: '';
-  pointer-events: none;
-}
-
-.session-transcript-page__sheet > * {
-  position: relative;
-  z-index: 1;
-}
-
-.session-transcript__items {
-  display: grid;
-  max-width: 72ch;
-  margin-inline: auto;
-}
-
-.session-transcript__items li {
-  padding: 1.15rem 0;
-  border-bottom: 1px solid var(--page-line);
-}
-
-.session-transcript__items li:first-child {
-  padding-top: 0;
-}
-
-.session-transcript__items li:last-child {
-  padding-bottom: 0;
-  border-bottom: 0;
-}
-
-.session-transcript__speaker {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 0.5rem;
-}
-
-.session-transcript__speaker time,
-.session-transcript__location {
-  color: var(--page-muted);
-  font-size: var(--fs-0);
-}
-
-.session-transcript__items p {
-  margin: 0.35rem 0;
-  font-family: var(--font-display);
-  font-size: 1.05rem;
-  line-height: 1.65;
-  white-space: pre-wrap;
-}
-
+/* The native controls measure the whole recording; these measure the line. */
 .session-turning-page,
 .session-book__closing-edge {
   display: none;
 }
 
-@media (min-width: 640px) {
-  .session-book-stage {
-    grid-template-columns: 2.75rem minmax(0, 1fr) 2.75rem;
-    gap: clamp(0.25rem, 1vw, 0.75rem);
-  }
-
-  .session-book-frame {
-    grid-column: 2;
-    grid-row: 1;
-  }
-
-  .session-page-arrow {
-    position: static;
-    transform: none;
-  }
-
-  .session-page-arrow:hover {
-    transform: scale(1.05);
-  }
-
-  .session-page-arrow--previous {
-    grid-column: 1;
-    grid-row: 1;
-  }
-
-  .session-page-arrow--next {
-    grid-column: 3;
-    grid-row: 1;
-  }
-
-  .session-page-arrow-placeholder:first-child {
-    grid-column: 1;
-  }
-
-  .session-page-arrow-placeholder:last-child {
-    grid-column: 3;
-  }
-
-  .session-reference-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+/* Declared, so that it can travel. A dragged sheet is handed a new `--turn` on
+   every frame and would look right either way, but a sheet turned by a click is
+   handed the far end of the journey once and left to the transition — and an
+   undeclared custom property does not interpolate, so the light and the fold
+   would jump to where the paper is about to be and stay there. Which is to say
+   they would be flat: at the far end, the bend is nought. */
+@property --turn {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
 }
+
+/* The draggable leaf: a full page-sized card, hinged at the book's spine on
+   desktop (right edge for a page turning back, left edge for one turning
+   forward) or at the reader's own edge on a single mobile page. Its rotation
+   is driven live from JS (the pointer position while dragging, or an
+   animated 0→180 sweep on a click/tap); `--turn` comes with it, 0 at either
+   rest and 1 edge-on, and every light and fold below is drawn from that one
+   number. */
+.session-diary-leaf {
+  --turn: 0;
+  /* Nought flat, one standing up. A sheet is at its most curved exactly when it
+     is edge-on, so this is the weight of every shadow and every curl here. */
+  --bend: sin(var(--turn) * 180deg);
+
+  position: absolute;
+  z-index: 8;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  pointer-events: none;
+  transform-style: preserve-3d;
+  /* Heavy to lift, slow to lie down. A symmetric curve is a card being flipped;
+     paper leaves the table reluctantly and settles back onto it. The light
+     travels on the same clock and the same curve as the paper, so the fold is
+     deepest exactly when the sheet is edge-on. */
+  transition:
+    transform 460ms cubic-bezier(0.42, 0, 0.16, 1),
+    --turn 460ms cubic-bezier(0.42, 0, 0.16, 1);
+  will-change: transform;
+}
+
+/* Between turns the sheet is not on the table at all — and it returns to flat
+   without animating, or the next turn would begin halfway through the last
+   one's journey home. */
+.session-diary-leaf:not(.is-turning) {
+  transition: none;
+  visibility: hidden;
+}
+
+.session-diary-leaf--next {
+  transform-origin: left center;
+}
+
+.session-diary-leaf--previous {
+  transform-origin: right center;
+}
+
+/* A face is a window onto a copy of the chronicle, held by the component at the
+   column that face is carrying. The paper comes from .session-book-page, which
+   these also are: the sheet in the air is the same sheet as the ones lying
+   still, and now it carries the same words. */
+.session-diary-leaf__face {
+  /* Which way the fold runs, and so which edge curls. The front of a forward
+     turn is hinged on its left; direction and mirroring swap that below. */
+  --fold-run: right;
+  --curl-hinge: 0px;
+  --curl-free: calc(var(--bend) * 0.9rem);
+  /* Which way the sheet is leaning, and so which way it throws its shadow. */
+  --cast: 1;
+
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border: 1px solid var(--page-line);
+  border-radius: var(--curl-hinge) var(--curl-free) var(--curl-free) var(--curl-hinge);
+  backface-visibility: hidden;
+  /* The shadow the raised sheet drops on the page it is uncovering: none while
+     it lies flat, deepest when it stands, and always across the paper rather
+     than under it — a page rises off the spine, it does not hover. */
+  box-shadow:
+    calc(var(--cast) * var(--bend) * 1.75rem) calc(var(--bend) * 0.5rem)
+    calc(0.75rem + var(--bend) * 2.25rem)
+    color-mix(in srgb, var(--page-ink) calc(6% + var(--bend) * 20%), transparent);
+}
+
+.session-diary-leaf--next .session-diary-leaf__back,
+.session-diary-leaf--previous .session-diary-leaf__front {
+  --fold-run: left;
+  --curl-hinge: calc(var(--bend) * 0.9rem);
+  --curl-free: 0px;
+  --cast: -1;
+}
+
+/* What makes it paper and not a plane: a sheet lifted by one edge bows, so it
+   is dark in the fold, open across the middle, and dim again where the far edge
+   turns away from the room. Lying flat it is nothing at all.
+   ponytail: the curve is painted, not modelled — the sheet is one flat plane
+   and the light on it is a gradient. Bending it for real means cutting the page
+   into vertical slices and rotating each, which is a copy of the chronicle per
+   slice instead of one; worth it only if the painted curl ever stops reading. */
+.session-diary-leaf__face::before {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  background: linear-gradient(
+    to var(--fold-run),
+    color-mix(in srgb, var(--page-ink) 34%, transparent) 0%,
+    color-mix(in srgb, var(--page-ink) 8%, transparent) 18%,
+    transparent 52%,
+    color-mix(in srgb, var(--page-ink) 14%, transparent) 100%
+  );
+  content: '';
+  opacity: var(--bend);
+  pointer-events: none;
+}
+
+.session-diary-leaf__face > .session-diary-columns,
+.session-diary-held > .session-diary-columns {
+  position: absolute;
+  z-index: 0;
+}
+
+/* The page being turned onto, held at the words it had while the book beneath
+   it has already moved. It lies flat and takes no light of its own: the only
+   thing that must be true of it is that it is still there. Its edges come from
+   the component, which knows which half of the book the sheet is falling on. */
+.session-diary-held {
+  position: absolute;
+  z-index: 6;
+  top: 0;
+  bottom: 0;
+  overflow: hidden;
+  border: 1px solid var(--page-line);
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.session-diary-held.is-held {
+  visibility: visible;
+}
+
+.session-diary-leaf__back {
+  transform: rotateY(180deg);
+}
+
+/* Turning a page is one control, not two loose buttons: a single pill holding
+   the two arrows and the count they move. Pill is this system's shape for
+   paging, which is what separates it on sight from the named session steps. */
+.session-diary-controls {
+  display: flex;
+  width: max-content;
+  align-items: center;
+  justify-content: center;
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  gap: 0.25rem;
+}
+
+.session-diary-arrow {
+  display: grid;
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--text);
+  font-size: var(--fs-2);
+  place-items: center;
+  transition:
+    background var(--motion-fast) ease,
+    color var(--motion-fast) ease,
+    opacity var(--motion-fast) ease;
+}
+
+.session-diary-arrow:hover:not(:disabled) {
+  background: var(--spell-soft);
+  color: var(--spell);
+}
+
+.session-diary-arrow:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.session-diary-page-count {
+  min-width: 7rem;
+  color: var(--text-muted);
+  font-size: var(--fs-1);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+/* The chronicle-events page: the same faction/growth/alignment facts the
+   Discord publish and the recap email carry. */
+.session-event-list {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0 0 1.2rem;
+  padding: 0;
+  list-style: none;
+}
+
+.session-event-list li {
+  line-height: 1.5;
+}
+
+.session-reputation-delta {
+  display: inline-block;
+  min-width: 2.75rem;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+}
+
+.session-reputation-delta.is-positive {
+  color: var(--success-text);
+}
+
+.session-reputation-delta.is-negative {
+  color: var(--danger);
+}
+
+.session-alignment-shift {
+  display: flex;
+  gap: var(--space-4);
+  margin: 0.35rem 0;
+  font-weight: 750;
+}
+
 
 @media (min-width: 1280px) {
   .session-reader {
@@ -639,7 +1191,7 @@
     bottom: 0;
     left: 50%;
     width: 1.6rem;
-    background: linear-gradient(90deg, transparent, rgb(38 23 12 / 0.16), transparent);
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--page-ink) 16%, transparent), transparent);
     content: '';
     pointer-events: none;
     transform: translateX(-50%);
@@ -654,25 +1206,47 @@
     display: flex;
   }
 
+  /* Two pages open at once: the two columns of one spread, with the gap
+     between them falling on the spine. */
+  .session-diary-columns {
+    column-count: 2;
+  }
+
+  .session-diary-opening {
+    display: block;
+    height: 1px;
+    break-after: column;
+  }
+
   .session-book-page {
     flex: 1;
-    min-height: 42rem;
-    overflow: hidden;
+  }
+
+  .session-diary-leaf {
+    top: 0;
+    right: auto;
+    bottom: 0;
+    left: auto;
+    width: 50%;
+  }
+
+  .session-diary-leaf--next {
+    right: 0;
+  }
+
+  .session-diary-leaf--previous {
+    left: 0;
   }
 
   .session-book-page--left {
-    border-radius: 0.75rem 0.2rem 0.2rem 0.75rem;
+    border-radius: var(--radius-3) var(--radius-1) var(--radius-1) var(--radius-3);
     background:
-      radial-gradient(circle at 50% 0, rgb(255 255 255 / 0.14), transparent 26rem),
+      radial-gradient(circle at 50% 0, color-mix(in srgb, var(--page-paper) 14%, transparent), transparent 26rem),
       linear-gradient(250deg, var(--page-paper-deep), var(--page-paper) 8%, var(--page-paper) 92%, var(--page-paper-deep));
   }
 
   .session-book-page--right {
-    border-radius: 0.2rem 0.75rem 0.75rem 0.2rem;
-  }
-
-  .session-chronicle--continued h2 {
-    margin-top: 0;
+    border-radius: var(--radius-1) var(--radius-3) var(--radius-3) var(--radius-1);
   }
 
   .session-turning-page {
@@ -716,7 +1290,10 @@
     position: absolute;
     top: 0.7rem;
     right: -0.35rem;
-    bottom: 0.7rem;
+    /* Sized to the book, not to the frame. The frame is taller by the page
+       controls beneath it, so a `bottom` here left the block of closed pages
+       hanging below the paper. */
+    height: calc(var(--page-height) - 1.4rem);
     display: block;
     width: 0.45rem;
     border-radius: 0 0.4rem 0.4rem 0;
@@ -726,14 +1303,14 @@
 
 @keyframes session-turn-next {
   0% {
-    box-shadow: -0.15rem 0 0.6rem rgb(31 20 12 / 0.08);
+    box-shadow: -0.15rem 0 0.6rem color-mix(in srgb, var(--page-ink) 8%, transparent);
     transform: rotateY(0deg);
   }
   50% {
-    box-shadow: -1.5rem 0 2.5rem rgb(31 20 12 / 0.24);
+    box-shadow: -1.5rem 0 2.5rem color-mix(in srgb, var(--page-ink) 24%, transparent);
   }
   100% {
-    box-shadow: 0.15rem 0 0.6rem rgb(31 20 12 / 0.08);
+    box-shadow: 0.15rem 0 0.6rem color-mix(in srgb, var(--page-ink) 8%, transparent);
     transform: rotateY(-180deg);
   }
 }
@@ -743,29 +1320,29 @@
     transform: rotateY(0deg);
   }
   50% {
-    box-shadow: 1.5rem 0 2.5rem rgb(31 20 12 / 0.24);
+    box-shadow: 1.5rem 0 2.5rem color-mix(in srgb, var(--page-ink) 24%, transparent);
   }
   100% {
     transform: rotateY(180deg);
   }
 }
 
-.session-book-page .entity-thumbnail,
-.session-book-page .entity-thumbnail img {
+.session-diary-columns .entity-thumbnail,
+.session-diary-columns .entity-thumbnail img {
   border-color: var(--page-line);
   background: transparent;
   color: var(--page-muted);
 }
 
-.session-book-page .entity-thumbnail > .icon {
+.session-diary-columns .entity-thumbnail > .icon {
   color: var(--page-muted);
 }
 
-.session-book-page .inline-reference {
+.session-diary-columns .inline-reference {
   color: var(--page-ink);
 }
 
-.session-book-page .session-reference-group h3 {
+.session-diary-columns .session-reference-group h3 {
   color: var(--page-muted);
 }
 
@@ -778,16 +1355,25 @@
     transform: none;
   }
 
+  .session-index__marker {
+    transition: none;
+  }
+
+  /*
+   * The bead still lights — colour is the affordance, and colour is not motion.
+   * The flame goes entirely, and `TimelineFlame` never starts its loop either,
+   * so this is belt and braces rather than the only guard.
+   */
+  .session-index__flame {
+    display: none;
+  }
+
   .session-turning-page {
     display: none;
     animation: none;
   }
 
-  .session-page-arrow {
+  .session-shelf__step {
     transition: none;
-  }
-
-  .session-page-arrow:hover {
-    transform: none;
   }
 }

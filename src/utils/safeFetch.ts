@@ -93,8 +93,14 @@ export function isBlockedAddress(ip: string): boolean {
 /**
  * Checks an URL's scheme and destination. Throws `UnsafeUrlError` when it fails.
  * Exported separately because it is the piece worth testing on its own.
+ *
+ * `allowPrivateAddress` is the same escape hatch `validateRemoteUrl`
+ * (`api/aiSettings/aiSettings.service.ts`) and `storageProviders.ts` already
+ * use for a table's own machine or bucket reached over Tailscale (CGNAT,
+ * 100.64.0.0/10): the operator decides per deployment whether "private" still
+ * means "untrusted" here.
  */
-export async function assertPublicUrl(rawUrl: string): Promise<URL> {
+export async function assertPublicUrl(rawUrl: string, allowPrivateAddress = false): Promise<URL> {
     let parsed: URL;
     try {
         parsed = new URL(rawUrl);
@@ -105,6 +111,8 @@ export async function assertPublicUrl(rawUrl: string): Promise<URL> {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
         throw new UnsafeUrlError(`Scheme not allowed: ${parsed.protocol} (http/https only)`);
     }
+
+    if (allowPrivateAddress) return parsed;
 
     const hostname = parsed.hostname.replace(/^\[|\]$/g, ''); // a literal IPv6 arrives in brackets
 
@@ -144,11 +152,29 @@ export interface SafeDownloadOptions {
     maxBytes: number;
     /** When set, the content-type must start with one of these prefixes. */
     allowedContentTypes?: string[];
+    /** Wall-clock ceiling on the whole transfer. See `DEFAULT_DOWNLOAD_TIMEOUT_MS`. */
+    timeoutMs?: number;
+    /** Skips the private/reserved-range check. See `assertPublicUrl`. */
+    allowPrivateAddress?: boolean;
 }
 
 /**
+ * How long a download may take before it is considered wedged rather than slow.
+ *
+ * A session fragment is a few MB and arrives in seconds. What this is really
+ * for is the connection that is neither open nor closed: the socket that
+ * accepts and then says nothing, on which no library's default fires. This
+ * project has already paid for that once — see `scripts/asr-bench.py` in the
+ * companion app, where urllib sat for forty-four minutes on a request that had
+ * already finished. Two minutes is far above anything real and far below
+ * "nobody noticed".
+ */
+const DEFAULT_DOWNLOAD_TIMEOUT_MS = 120_000;
+
+/**
  * Downloads `rawUrl` into `destPath` applying the three rules described at the
- * top. On failure the partial file is removed: leaving it behind would feed the
+ * top, and gives up if the transfer has not finished within `timeoutMs`. On
+ * failure the partial file is removed: leaving it behind would feed the
  * pipeline a truncated audio file.
  */
 export async function safeDownloadToFile(
@@ -156,13 +182,35 @@ export async function safeDownloadToFile(
     destPath: string,
     opts: SafeDownloadOptions,
 ): Promise<void> {
+    const timeoutMs = opts.timeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS;
+    try {
+        await downloadWithin(rawUrl, destPath, opts, AbortSignal.timeout(timeoutMs));
+    } catch (err: any) {
+        // The abort says "aborted", which on its own reads like a bug in the
+        // caller. Say what actually happened instead: the deadline, and the
+        // number, so a slow link and a wedged one are told apart by reading.
+        if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+            throw new Error(`Download did not finish within ${Math.round(timeoutMs / 1000)}s`);
+        }
+        throw err;
+    }
+}
+
+async function downloadWithin(
+    rawUrl: string,
+    destPath: string,
+    opts: SafeDownloadOptions,
+    signal: AbortSignal,
+): Promise<void> {
     let currentUrl = rawUrl;
     let response: Response | undefined;
 
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-        const validated = await assertPublicUrl(currentUrl);
+        const validated = await assertPublicUrl(currentUrl, opts.allowPrivateAddress);
 
-        const res = await fetch(validated, { redirect: 'manual' });
+        // One signal for the whole transfer, redirects included: it bounds the
+        // body as well as the headers, which is the half that hangs.
+        const res = await fetch(validated, { redirect: 'manual', signal });
 
         if ([301, 302, 303, 307, 308].includes(res.status)) {
             const location = res.headers.get('location');

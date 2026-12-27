@@ -1,9 +1,12 @@
 import { Injectable, BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { db } from '../../../db/client';
 import { knowledgeRepository } from '../../../db/repositories/KnowledgeRepository';
+import { entityMediaRepository } from '../../../db/repositories/EntityMediaRepository';
 import { buildEntityIndex, localMatch, normalizeForIndex } from '../../../bard/reconciliation/entityIndex';
 import { getEntityVectors, parseSchedaName, SEMANTIC_THRESHOLD } from '../../../bard/reconciliation/semantic';
 import { cosineSimilarity } from '../../../bard/helpers';
+import { compareEvidence } from '../../../bard/reconciliation/evidence';
+import { reembedFragments, snapshotFragmentIds } from '../../../services/ragVectors';
 import {
     MERGE_ENTITY_SPECS,
     type MergeEntity,
@@ -80,7 +83,7 @@ export class MergeService {
             if (score < 0.5) return;
             const k = edgeKey(a, b);
             const prev = bestEdge.get(k);
-            if (!prev || score > prev.score) bestEdge.set(k, { score, reason });
+            if (!prev || compareEvidence({ score, reason }, prev) < 0) bestEdge.set(k, { score, reason });
             uf.union(a, b);
         };
 
@@ -88,7 +91,7 @@ export class MergeService {
         // "Corona di spine" / "Corona di Spine", which the BINARY UNIQUE let through.
         const byNorm = new Map<string, MergeEntity[]>();
         for (const e of raw) {
-            const n = normalizeForIndex(e.name);
+            const n = spec.matchKey?.(e) ?? normalizeForIndex(e.name);
             if (!byNorm.has(n)) byNorm.set(n, []);
             byNorm.get(n)!.push(e);
         }
@@ -99,18 +102,30 @@ export class MergeService {
             }
         }
 
-        // Pass 2 — fuzzy via the reconciliation index (trigram + Levenshtein).
+        // Pass 2 — fuzzy. A family that compares names its own way (places: region against
+        // region, room against room) brings its own edge; the others go through the
+        // reconciliation index (trigram + Levenshtein), which reads a name as one string.
         // Note: buildEntityIndex dedupes by normalized name, so exact variants
         // are already caught in Pass 1; Pass 2 is for near-dups ("Anello Farfalla").
-        const index = buildEntityIndex(campaignId);
-        for (const e of raw) {
-            const cands = localMatch(index, e.name, spec.reconciliationType, {
-                description: typeof e.description === 'string' ? e.description : undefined,
-            });
-            for (const c of cands) {
-                if (c.entity.id === e.id) continue;
-                if (!raw.some((r) => r.id === c.entity.id)) continue; // safety: only entities from the list
-                recordEdge(e.id, c.entity.id, c.score, c.reason);
+        if (spec.pairEvidence) {
+            // ponytail: every pair, O(n²); fine for an atlas of hundreds, index it past that.
+            for (let i = 0; i < raw.length; i++) {
+                for (let j = i + 1; j < raw.length; j++) {
+                    const edge = spec.pairEvidence(raw[i], raw[j]);
+                    if (edge) recordEdge(raw[i].id, raw[j].id, edge.score, edge.reason);
+                }
+            }
+        } else {
+            const index = buildEntityIndex(campaignId);
+            for (const e of raw) {
+                const cands = localMatch(index, e.name, spec.reconciliationType, {
+                    description: typeof e.description === 'string' ? e.description : undefined,
+                });
+                for (const c of cands) {
+                    if (c.entity.id === e.id) continue;
+                    if (!raw.some((r) => r.id === c.entity.id)) continue; // safety: only entities from the list
+                    recordEdge(e.id, c.entity.id, c.score, c.reason);
+                }
             }
         }
 
@@ -147,16 +162,16 @@ export class MergeService {
             if (group.length < 2) continue;
             const members = group.map((e) => this.toMember(e, raw, bestEdge, edgeKey, spec, campaignId, ragPresence));
             const survivor = this.pickSurvivor(members);
-            // Reorder: survivor first, then by descending score.
-            members.sort((a, b) => (a.short_id === survivor ? -1 : b.short_id === survivor ? 1 : b.score - a.score));
+            // Reorder: survivor first, then by strongest evidence.
+            members.sort((a, b) => (a.short_id === survivor ? -1 : b.short_id === survivor ? 1 : compareEvidence(a, b)));
             clusters.push({
                 id: group.map((e) => e.short_id || String(e.id)).sort().join('+'),
                 members,
                 suggested_survivor: survivor,
             });
         }
-        // Larger / more confident clusters first.
-        clusters.sort((a, b) => b.members.length - a.members.length || b.members[0].score - a.members[0].score);
+        // Larger / more confident clusters first (members[0] is the survivor, carrying its best edge).
+        clusters.sort((a, b) => b.members.length - a.members.length || compareEvidence(a.members[0], b.members[0]));
         return { clusters };
     }
 
@@ -191,7 +206,7 @@ export class MergeService {
                 short_id: sid,
                 name: e.name,
                 is_manual: e.is_manual ? 1 : 0,
-                history_count: spec.history(campaignId, e.name).length,
+                history_count: spec.history(campaignId, e).length,
                 has_rag: ragPresence.has(e.name.toLowerCase()),
                 description: typeof e.description === 'string' ? e.description : null,
                 score: 0,
@@ -215,6 +230,7 @@ export class MergeService {
         const keepName = selection.survivor.name;
         const finalName = opts.finalName?.trim() || keepName;
         if (finalName.length > 200) throw new BadRequestException('final_name must be at most 200 characters');
+        this.validateFinalName(spec, finalName, keepName);
 
         // Full preflight before any write: manual permissions, name collisions
         // and the presence of every record. Avoids predictable partial merges.
@@ -225,14 +241,17 @@ export class MergeService {
                 );
             }
         }
-        const collidingName = spec.getByName(campaignId, finalName);
         const selectedEntityIds = new Set([
             selection.survivor.id,
             ...selection.drops.map(({ entity }) => entity.id),
         ]);
-        if (collidingName && !selectedEntityIds.has(collidingName.id)) {
-            throw new ConflictException(`Another entity already uses final_name "${finalName}"`);
-        }
+        const refuseTakenName = () => {
+            const colliding = spec.getByName(campaignId, finalName);
+            if (colliding && !selectedEntityIds.has(colliding.id)) {
+                throw new ConflictException(`Another entity already uses final_name "${finalName}"`);
+            }
+        };
+        refuseTakenName();
 
         const prepared = await spec.prepare(
             selection.survivor,
@@ -252,6 +271,7 @@ export class MergeService {
         let shortIdRegenerated = false;
         let manualPropagated = false;
         let relationsRepointed = 0;
+        let mediaMoved = 0;
         let renamed: { from: string; to: string } | undefined;
         let renameHistoryRepointed = 0;
         let renameRagRefsRewritten = 0;
@@ -259,14 +279,33 @@ export class MergeService {
         // A single transaction covers all the losers, record/history, fragments
         // and the final rename. The adapters' inner transactions become savepoints.
         const survivorAfter = db.transaction(() => {
+            // Again, inside: preparing may have waited minutes on a model, and the name may
+            // have been taken in the meantime.
+            refuseTakenName();
+            // By id: a merge is exactly when two rows may answer to one name.
+            const survivorNow = () => spec.list(campaignId).find((entity) => entity.id === selection.survivor.id);
+
             for (const { entity: drop } of selection.drops) {
-                const applied = spec.applyDrop(campaignId, drop, keepName, prepared);
+                // Before the row goes: entity_media addresses an entity by its id and
+                // has no foreign key to follow it, so a picture left behind here does
+                // not move and does not fail — it points at a row that no longer
+                // exists, and the face is simply gone from the app.
+                if (spec.mediaType) {
+                    mediaMoved += entityMediaRepository.transferTo(
+                        campaignId,
+                        spec.mediaType,
+                        String(drop.id),
+                        String(selection.survivor.id),
+                    ).moved;
+                }
+
+                const applied = spec.applyDrop(campaignId, drop, selection.survivor, prepared);
                 shortIdRegenerated = shortIdRegenerated || applied.shortIdRegenerated;
                 manualPropagated = manualPropagated || applied.manualPropagated;
                 relationsRepointed += applied.relationsRepointed;
             }
 
-            const survivorAfterDrops = spec.getByName(campaignId, keepName);
+            const survivorAfterDrops = survivorNow();
             if (!survivorAfterDrops) throw new Error('Survivor disappeared during merge');
             knowledgeRepository.consolidateEntityRagSnapshots(
                 campaignId,
@@ -282,10 +321,34 @@ export class MergeService {
 
             // Verifying the outcome must also precede the COMMIT: otherwise the
             // API could answer 500 after having already merged the data.
-            const mergedSurvivor = spec.getByName(campaignId, finalName);
+            const mergedSurvivor = survivorNow();
             if (!mergedSurvivor) throw new Error('Survivor not found after merge');
             return mergedSurvivor;
-        })();
+        }).immediate();
+
+        /*
+         * The survivor's card now holds a timeline it did not hold a moment ago, and its
+         * vector still describes the text from before the fold. Outside the transaction
+         * because this awaits a provider, and best-effort because the merge is already
+         * committed: a provider that is down must not turn a completed merge into a 500.
+         */
+        if (spec.afterCommit) {
+            try {
+                await spec.afterCommit(
+                    campaignId,
+                    selection.drops.map(({ entity }) => entity),
+                    selection.survivor,
+                    survivorAfter,
+                );
+            } catch (error) {
+                // Committed already: the dirty flags stay up for the sweep, the merge stands.
+                console.warn(`[Merge] ⚠️ ${entityType} follow-up after commit failed:`, (error as Error).message);
+            }
+        }
+        await reembedFragments(
+            campaignId,
+            snapshotFragmentIds(campaignId, spec.fragmentType, spec.officialHeader(finalName)),
+        );
 
         const consolidatedVersions = new Map<number, number>();
         for (const row of preview.rag) {
@@ -305,6 +368,7 @@ export class MergeService {
             relations_repointed: relationsRepointed,
             short_id_regenerated: shortIdRegenerated,
             manual_propagated: manualPropagated,
+            media_moved: mediaMoved,
             bio_auto_merged: prepared.bioAutoMerged || undefined,
             renamed,
         };
@@ -330,6 +394,7 @@ export class MergeService {
         const survivor = selection.survivor;
         const survivorName = survivor.name;
         const finalNameNorm = (finalName?.trim() || survivorName);
+        this.validateFinalName(spec, finalNameNorm, survivorName);
         const collision = spec.getByName(campaignId, finalNameNorm);
         const selectedEntityIds = new Set([survivor.id, ...selection.drops.map(({ entity }) => entity.id)]);
         if (collision && !selectedEntityIds.has(collision.id)) {
@@ -375,8 +440,15 @@ export class MergeService {
                 const survivorEmpty = currentVal == null || String(currentVal).trim() === '';
                 const dropEmpty = dropVal == null || String(dropVal).trim() === '';
                 if (dropEmpty) continue;
+                const typedDescription = field.key === 'description' && Boolean(description?.trim());
                 let verdict: RecordFieldDiffDto['verdict'];
-                if (String(currentVal ?? '') === String(dropVal)) {
+                if (field.policy === 'sum') {
+                    projectedValues.set(field.key, Number(currentVal ?? 0) + Number(dropVal));
+                    verdict = 'kept';
+                } else if (field.policy === 'concat' && !typedDescription) {
+                    projectedValues.set(field.key, survivorEmpty ? String(dropVal) : `${currentVal}\n${dropVal}`);
+                    verdict = 'kept';
+                } else if (String(currentVal ?? '') === String(dropVal)) {
                     verdict = 'kept';
                 } else if (field.policy === 'fill-empty' && survivorEmpty) {
                     projectedValues.set(field.key, dropVal);
@@ -384,11 +456,14 @@ export class MergeService {
                 } else {
                     verdict = survivorEmpty ? 'discarded' : 'differs';
                 }
+                const combined = field.policy === 'sum' || (field.policy === 'concat' && !typedDescription);
                 record.push({
                     field: field.key,
-                    survivor_value: verdict === 'kept' && survivorEmpty
-                        ? String(dropVal)
-                        : (survivorEmpty ? null : String(currentVal)),
+                    survivor_value: combined
+                        ? String(projectedValues.get(field.key))
+                        : verdict === 'kept' && survivorEmpty
+                            ? String(dropVal)
+                            : (survivorEmpty ? null : String(currentVal)),
                     drop_short_id: shortId,
                     drop_name: entity.name,
                     drop_value: String(dropVal),
@@ -396,7 +471,7 @@ export class MergeService {
                 });
             }
 
-            const hist = spec.history(campaignId, entity.name);
+            const hist = spec.history(campaignId, entity);
             for (const h of hist) {
                 events.push({
                     drop_short_id: shortId,
@@ -417,10 +492,25 @@ export class MergeService {
                 });
             }
 
+            // A face is the thing a merge is most obviously asked about, so it is
+            // named before the confirmation and not only in the report after it.
+            const pictures = spec.mediaType
+                ? entityMediaRepository.listForEntity(campaignId, spec.mediaType, String(entity.id))
+                : [];
+            if (pictures.length > 0) {
+                relations.push({
+                    drop_short_id: shortId,
+                    drop_name: entity.name,
+                    relation_type: 'media',
+                    label: pictures.map((picture) => picture.alt_text?.trim() || picture.source).join(', '),
+                    action: 'repointed',
+                });
+            }
+
             const header = spec.officialHeader(entity.name);
             const ragRows = db.prepare(
                 `SELECT id, content FROM knowledge_fragments
-                 WHERE campaign_id = ? AND session_id = ?
+                 WHERE campaign_id = ? AND card_kind = ?
                    AND ${RAG_HEADER_SQL} = ? COLLATE BINARY
                  ORDER BY created_at DESC, id DESC`,
             ).all(campaignId, spec.fragmentType, header) as { id: number; content: string }[];
@@ -451,7 +541,7 @@ export class MergeService {
         // survives (full visibility on both records' fragments before merging).
         const survRagRows = db.prepare(
             `SELECT id, content FROM knowledge_fragments
-             WHERE campaign_id = ? AND session_id = ?
+             WHERE campaign_id = ? AND card_kind = ?
                AND ${RAG_HEADER_SQL} = ? COLLATE BINARY
              ORDER BY created_at DESC, id DESC`,
         ).all(campaignId, spec.fragmentType, spec.officialHeader(survivorName)) as { id: number; content: string }[];
@@ -469,11 +559,11 @@ export class MergeService {
         // Rename section (final_name ≠ survivor name).
         let rename: RenamePreviewDto | undefined;
         if (finalNameNorm !== survivorName) {
-            const survHistCount = spec.history(campaignId, survivorName).length;
+            const survHistCount = spec.history(campaignId, survivor).length;
             const survHdr = db.prepare(
                 `SELECT COUNT(*) AS c
                  FROM knowledge_fragments
-                 WHERE campaign_id = ? AND session_id = ?
+                 WHERE campaign_id = ? AND card_kind = ?
                    AND ${RAG_HEADER_SQL} = ? COLLATE BINARY`,
             ).get(campaignId, spec.fragmentType, spec.officialHeader(survivorName)) as { c: number };
             rename = {
@@ -497,6 +587,12 @@ export class MergeService {
     }
 
     // --- helpers ---
+
+    private validateFinalName(spec: MergeEntitySpec, finalName: string, survivorName: string): void {
+        if (finalName === survivorName) return;
+        const error = spec.validateFinalName?.(finalName);
+        if (error) throw new BadRequestException(error);
+    }
 
     private validateIdList(ids: string[], field: string, min: number, max: number): void {
         if (!Array.isArray(ids)) throw new BadRequestException(`${field} must be an array`);
@@ -554,27 +650,23 @@ export class MergeService {
         campaignId: number,
         ragPresence: Set<string>,
     ): DuplicateMemberDto {
-        // score of the best edge towards another cluster member (computed after pickSurvivor;
-        // here we take the best edge towards any other entity in the group).
+        // Best edge towards any other entity in the group — "best" by evidence tier, not by raw
+        // score, so a cosine cannot outrank a name match here either (see reconciliation/evidence.ts).
         const clusterPeers = all.filter((r) => r.id !== e.id);
-        let bestScore = 0;
-        let bestReason = 'normalized';
+        let best = { score: 0, reason: 'normalized' };
         for (const peer of clusterPeers) {
             const edge = bestEdge.get(edgeKey(e.id, peer.id));
-            if (edge && edge.score > bestScore) {
-                bestScore = edge.score;
-                bestReason = edge.reason;
-            }
+            if (edge && compareEvidence(edge, best) < 0) best = edge;
         }
         return {
             short_id: e.short_id || '',
             name: e.name,
             is_manual: e.is_manual ? 1 : 0,
-            history_count: spec.history(campaignId, e.name).length,
+            history_count: spec.history(campaignId, e).length,
             has_rag: ragPresence.has(e.name.toLowerCase()),
             description: typeof e.description === 'string' ? e.description : null,
-            score: bestScore,
-            reason: bestReason,
+            score: best.score,
+            reason: best.reason,
         };
     }
 
@@ -594,7 +686,7 @@ export class MergeService {
     /** Set of (lowercase) names that have a *_UPDATE RAG card in the DB. */
     private computeRagPresence(campaignId: number, fragmentType: string): Set<string> {
         const rows = db.prepare(
-            `SELECT content FROM knowledge_fragments WHERE campaign_id = ? AND session_id = ?`,
+            `SELECT content FROM knowledge_fragments WHERE campaign_id = ? AND card_kind = ?`,
         ).all(campaignId, fragmentType) as { content: string }[];
         const presence = new Set<string>();
         for (const r of rows) {

@@ -20,8 +20,8 @@ const mockFindFactionByName: any = jest.fn();
 jest.mock('../../../src/db/repositories/FactionRepository', () => ({
     factionRepository: {
         getEntityFactions: (...args: unknown[]) => mockGetEntityFactions(...args),
-        getFaction: (...args: unknown[]) => mockGetFaction(...args),
-        findFactionByName: (...args: unknown[]) => mockFindFactionByName(...args),
+        findFactionByName: (...args: unknown[]) => mockGetFaction(...args),
+        searchFactions: (...args: unknown[]) => mockFindFactionByName(...args),
     },
 }));
 
@@ -30,6 +30,10 @@ jest.mock('../../../src/db/repositories/LocationRepository', () => ({
 }));
 jest.mock('../../../src/db/repositories/ArtifactRepository', () => ({
     artifactRepository: { getArtifactByShortId: () => null },
+}));
+const mockGetMonster: any = jest.fn();
+jest.mock('../../../src/db/repositories/BestiaryRepository', () => ({
+    bestiaryRepository: { getMonsterByShortId: (...args: unknown[]) => mockGetMonster(...args) },
 }));
 jest.mock('../../../src/db/repositories/CharacterRepository', () => ({
     characterRepository: { getUserProfile: () => ({ character_name: null }), getCharacterRowId: () => null },
@@ -96,6 +100,32 @@ describe('preparing the analysis', () => {
         // A person has no architecture, and offering the word invites a sentence
         // about one.
         expect(prepared.userPrompt).not.toContain('architecture');
+    });
+
+    test('a creature is analysed as a body, from what the bestiary recorded', () => {
+        mockGetMonster.mockReturnValue({
+            id: 3,
+            name: 'Infetto Fungino',
+            status: 'ALIVE',
+            description: 'Un corpo umano invaso da funghi grigi; cammina piegato.',
+            manual_description: null,
+            abilities: '["Spore soffocanti"]',
+            weaknesses: '["Fuoco"]',
+            resistances: null,
+            variants: null,
+            notes: null,
+        });
+
+        const prepared = prepareAppearanceAnalysis({ campaignId: 1, entityType: 'monster', entityId: 'scuur' });
+
+        // The person vocabulary: a creature has a build and a bearing. The
+        // object one would describe a statue of it.
+        expect(prepared.userPrompt).toContain('build');
+        expect(prepared.userPrompt).toContain('bearing');
+        expect(prepared.userPrompt).not.toContain('architecture');
+        // The bestiary's own columns are the material, JSON lists included.
+        expect(prepared.userPrompt).toContain('invaso da funghi grigi');
+        expect(prepared.userPrompt).toContain('Spore soffocanti');
     });
 
     test('an unknown subject is a fact about the request, not a server failure', () => {

@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useRef, useState } from 'react';
+import { useDismissOnOutside } from './useDismissOnOutside';
 import { Icon } from './icons';
 
 export function AiCostIndicator({
@@ -12,21 +13,7 @@ export function AiCostIndicator({
     const id = useId();
     const rootRef = useRef<HTMLSpanElement>(null);
 
-    useEffect(() => {
-        if (!open) return;
-        function onPointerDown(event: PointerEvent) {
-            if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
-        }
-        function onKeyDown(event: KeyboardEvent) {
-            if (event.key === 'Escape') setOpen(false);
-        }
-        document.addEventListener('pointerdown', onPointerDown);
-        document.addEventListener('keydown', onKeyDown);
-        return () => {
-            document.removeEventListener('pointerdown', onPointerDown);
-            document.removeEventListener('keydown', onKeyDown);
-        };
-    }, [open]);
+    useDismissOnOutside(open, rootRef, () => setOpen(false));
 
     return (
         <span
@@ -49,11 +36,20 @@ export function AiCostIndicator({
             >
                 <Icon name="coins" />
             </button>
+            {/*
+              * Described always, painted only when open.
+              *
+              * This used to carry `hidden` when closed, which takes the node out
+              * of the accessibility tree — so the `aria-describedby` above it
+              * resolved to nothing and a screen reader heard the label and no
+              * description at all, on the one always-visible cost affordance in
+              * the app. Clipped instead of hidden: still the tooltip when open,
+              * still readable to assistive technology when not.
+              */}
             <span
                 id={id}
                 role="tooltip"
-                className="ai-cost-indicator__tooltip"
-                hidden={!open}
+                className={open ? 'ai-cost-indicator__tooltip' : 'visually-hidden'}
             >
                 {description}
             </span>

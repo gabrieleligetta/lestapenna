@@ -10,7 +10,11 @@ function cleanup() {
 }
 
 describe('AiUsageRepository (ai_usage_log)', () => {
-    beforeAll(cleanup);
+    beforeAll(() => {
+        cleanup();
+        // The cost log references its campaign.
+        db.prepare("INSERT OR IGNORE INTO campaigns (id, guild_id, name) VALUES (42, ?, 'Usage')").run(GUILD);
+    });
     afterAll(cleanup);
 
     it('persists a session breakdown across multiple phases', () => {
@@ -72,6 +76,8 @@ describe('AiUsageRepository (ai_usage_log)', () => {
         expect(summary.cost_usd).toBeCloseTo(0.03060 + 0.0105, 5);
         expect(summary.cost_eur).toBeCloseTo((0.03060 + 0.0105) / 1.1, 5);
         expect(summary.input_tokens).toBe(6000);
+        expect(summary.providers).toBe('anthropic');
+        expect(summary.models).toBe('claude-sonnet-5');
 
         expect(transcription.requests).toBe(1);
         expect(transcription.cost_usd).toBeCloseTo(0.00027, 5);

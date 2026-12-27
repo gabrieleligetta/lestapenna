@@ -1,6 +1,7 @@
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable } from '@nestjs/common';
 import { SessionAccessService } from './sessionAccess.service';
 import { AuthenticatedRequest } from './types';
+import { isGuildServed } from '../../utils/guildAccess';
 
 /**
  * Authorizes access to a `:guildId` route param: the calling user must be a
@@ -26,6 +27,11 @@ export class GuildAccessGuard implements CanActivate {
         const membership = session.guilds.find((g) => g.id === guildId);
         if (!membership) {
             throw new ForbiddenException('Not a member of this guild');
+        }
+
+        // A person's own data stays reachable on a server that lost its authorisation.
+        if (!isGuildServed(guildId) && !(request.url ?? '').startsWith('/api/v1/me/')) {
+            throw new ForbiddenException('This server is not authorised');
         }
 
         request.guildAccess = { guildId, canManage: membership.canManage };

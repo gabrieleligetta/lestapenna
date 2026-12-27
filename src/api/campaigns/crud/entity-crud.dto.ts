@@ -62,6 +62,13 @@ export class EventMutationDto {
         maximum: 10,
     })
     ethical_weight?: number;
+
+    @ApiPropertyOptional({
+        description: 'Faction reputation change (-50..50). Only on faction history.',
+        minimum: -50,
+        maximum: 50,
+    })
+    reputation_change_value?: number;
 }
 
 /**

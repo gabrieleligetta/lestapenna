@@ -4,61 +4,71 @@
 
 import { Job } from 'bullmq';
 import * as fs from 'fs';
-import * as path from 'path';
-import axios from 'axios';
+import { localNodeAxios as localNode } from '../bard/ai/localTransport';
 import {
     updateRecordingStatus,
     getRecording,
     getSessionCampaignId,
-    saveRawTranscription
 } from '../db';
-import { resolveRecordingContext, enqueueCorrection } from './shared';
-import { convertPcmToWav } from '../services/audioConvert';
+import { enqueueCorrection, finalizeTranscription, hasTranscriptSegments, parseOpenAiTranscript, parseStoredTranscriptSegments } from './shared';
+import { recordingRepository } from '../db/repositories/RecordingRepository';
+import {
+    cleanForTranscription,
+    convertPcmToWav,
+    hasNoVoice,
+    isBelowSpeechFloor,
+    probeAudioLevels,
+    probeVoicing,
+    probeVoiceNet,
+    transcriptionAudioPath,
+    withCleanedAudio,
+} from '../services/audioConvert';
 import {
     downloadFromOracle,
-    uploadToOracle,
     getPresignedUrl,
-    deleteFromOracle
+    withTemporaryAudioLink
 } from '../services/backup';
 import { monitor } from '../monitor';
-import { filterWhisperHallucinations } from '../utils/filters/whisper';
-import { groupWordsIntoSentences } from './utils';
 import { sessionPhaseManager } from '../services/SessionPhaseManager';
 
-import { config } from '../config';
-import { wakeAndWait } from '../services/wake';
+import { ensureTableMachineAwake } from '../services/wake/machine';
 import { isFinalAttempt } from './retryState';
 import { logger } from '../utils/logger';
-import { aiLanguageName, getCampaignLocale, whisperLanguage, type Locale } from '../i18n';
+import { aiLanguageName, getCampaignLocale, speechContextPrompt, whisperLanguage, type Locale } from '../i18n';
 import { transcribeWithGemini } from '../bard/geminiNativeTranscribe';
+import { transcribeWithRemoteWhisper } from '../bard/remoteWhisperTranscribe';
 import { runWithSessionScope } from '../bard/ai/scope';
+import { isRawSegmentKey, MIN_USEFUL_SEGMENT_BYTES } from '../services/segmentSink';
 import { currentAiScope, requireAiScope } from '../bard/ai/ambientScope';
+import { gpuLeaseHeaders } from '../bard/ai/gpuLease';
 import {
+    presignedTtlSeconds,
+    rememberRemoteAsrCapacity,
     resolveTranscription,
+    resolveRemoteMachine,
     type ResolvedCloudTranscription,
     type ResolvedRemoteTranscription,
 } from '../bard/ai/transcription';
 import { createProviderClient } from '../bard/ai/providerFactory';
-import { classifyProviderError, redactKeyLike } from '../bard/ai/providerErrors';
+import {
+    asProviderCallError,
+    classifyProviderError,
+    ProviderCallError,
+    redactKeyLike,
+} from '../bard/ai/providerErrors';
 import { SPEECH_TO_TEXT_PHASE } from '../services/sessionCostEstimator';
 import { flagCredential } from '../bard/ai/credentials';
+import { isCredentialFailure, ResourceDependencyBlockedError } from '../services/resourceProtection';
 import type { AiScope } from '../bard/ai/types';
+import {
+    delayCloudTranscriptionRetry,
+    isIndefinitelyRetryableTranscriptionError,
+} from './transcriptionRetry';
 
 const log = logger('Scriba');
 
-/**
- * Lifetime of the download link handed to the table's transcription PC.
- *
- * The audio is not sent in the request body: it is uploaded to the bucket and
- * the remote machine is given a presigned URL to fetch it. That URL grants
- * **unauthenticated** access to a raw voice recording to anyone holding it, so
- * its lifetime is the window in which a leaked link is still useful — and it
- * used to be a full hour for a download that starts immediately.
- *
- * Ten minutes leaves room for a slow link and a machine still waking up from
- * Wake-on-LAN, and cuts the exposure by a factor of six.
- */
-const PRESIGNED_URL_TTL_SECONDS = 600;
+/** How often an outstanding call to the table's PC says it is still outstanding. */
+const REMOTE_WAIT_LOG_INTERVAL_MS = 60_000;
 
 // --- HELPER FUNCTIONS EXPORT ---
 
@@ -75,7 +85,7 @@ export async function notifyRemoteModelUnload(scope?: AiScope): Promise<void> {
 
     try {
         log.info('Invio segnale di unload modello al PC del tavolo...');
-        const response = await axios.post(
+        const response = await localNode.post(
             `${resolved.remote.url}/unload`,
             { unload: true },
             { timeout: 10000, headers: resolved.remote.authHeaders },
@@ -99,42 +109,17 @@ type RemoteHealthResult =
     | { reachable: false; reason: string };
 
 async function checkRemoteHealth(remote: ResolvedRemoteTranscription): Promise<RemoteHealthResult> {
-    try {
-        await axios.get(`${remote.url}/health`, { timeout: remote.connectTimeoutMs });
-        return { reachable: true };
-    } catch {
-        // Wake-up only starts if the table configured a MAC: without one there is
-        // nothing to wake, and insisting only lengthens the wait.
-        if (!remote.wake.macAddress) {
-            return {
-                reachable: false,
-                reason: 'PC del tavolo offline e Wake-on-LAN non configurato per questa gilda',
-            };
-        }
+    // The shared gate: it health-checks, and switches the machine on if the
+    // table configured Wake-on-LAN. Every other consumer of that computer now
+    // goes through the same one, so a retry hours later finds it awake too.
+    const guildId = currentAiScope()?.guildId;
+    const state = await ensureTableMachineAwake(remote, guildId);
+    if (!state.awake) return { reachable: false, reason: `${state.reason}: ${state.detail}` };
 
-        log.info('PC del tavolo offline — tentativo di accensione remota...');
-        const result = await wakeAndWait({
-            macAddress: remote.wake.macAddress,
-            method: remote.wake.method,
-            options: remote.wake.options,
-            secrets: remote.wake.secrets,
-            healthUrl: `${remote.url}/health`,
-            healthHeaders: remote.authHeaders,
-            bootTimeoutMs: remote.wake.bootTimeoutMs,
-            pollIntervalMs: remote.wake.pollIntervalMs,
-        });
-        if (result.success) return { reachable: true };
-        if (result.reason === 'boot_timeout') {
-            return {
-                reachable: false,
-                reason: `PC del tavolo non online entro ${Math.round(remote.wake.bootTimeoutMs / 1000)}s dopo il Wake-on-LAN`,
-            };
-        }
-        if (result.reason.startsWith('unknown_wake_method:')) {
-            return { reachable: false, reason: 'metodo Wake-on-LAN non riconosciuto' };
-        }
-        return { reachable: false, reason: 'richiesta di accensione remota fallita' };
-    }
+    // The health body carries how many files that machine takes at once — the
+    // number nothing on this side can work out — and it is free here.
+    if (guildId && state.health) rememberRemoteAsrCapacity(guildId, remote.url, state.health);
+    return { reachable: true };
 }
 
 /**
@@ -150,9 +135,13 @@ async function transcribeRemote(
     sessionId: string,
     fileName: string,
     language: string,
+    locale: Locale,
 ): Promise<any> {
-    const isFlac = fileName.toLowerCase().endsWith('.flac');
-    let tempKey: string | null = null;
+    // Not «is it FLAC»: «is it a segment we recorded». The raw segment is in the
+    // bucket under its own key, but what travels to the table's PC is the FILTERED
+    // copy, which is not — so it needs a temporary upload. Anything else reaching
+    // here is already stored under the name it has.
+    const isRawSegment = isRawSegmentKey(fileName);
 
     // Health check before the upload: avoids pushing a file to Oracle that
     // nobody will download.
@@ -161,40 +150,77 @@ async function transcribeRemote(
         throw new Error(`TRANSCRIPTION_UNAVAILABLE: ${health.reason}`);
     }
 
-    try {
-        let presignedUrl: string | null;
+    // `withTemporaryAudioLink` owns both halves of the first case, in one place
+    // shared with the batch fallback.
+    const send = (presignedUrl: string) => postToTable(presignedUrl);
 
-        if (isFlac) {
-            log.info('Uploading FLAC for High-Fidelity Remote Transcription...');
-            tempKey = `transcription_temp/${path.basename(localPath)}`;
-            await uploadToOracle(localPath, path.basename(localPath), undefined, tempKey);
-            presignedUrl = await getPresignedUrl(tempKey, undefined, PRESIGNED_URL_TTL_SECONDS);
-        } else {
-            presignedUrl = await getPresignedUrl(fileName, sessionId, PRESIGNED_URL_TTL_SECONDS);
+    async function postToTable(presignedUrl: string) {
+        const startRemote = Date.now();
+
+        // A call queued behind another table's session and a call wedged on a
+        // dead socket look identical from here: both are silence. This is the
+        // only thing that tells them apart while it is happening — without it
+        // the pipeline waits three quarters of an hour without a line of log,
+        // which is exactly how a deadlock cost an afternoon.
+        const stillWaiting = setInterval(() => {
+            log.info(
+                `In attesa del PC del tavolo da ${Math.round((Date.now() - startRemote) / 1000)}s: ${fileName}`,
+                { sessionId },
+            );
+        }, REMOTE_WAIT_LOG_INTERVAL_MS);
+
+        try {
+            const response = await localNode.post(
+                `${remote.url}/transcribe`,
+                // `model` omitted when the table did not choose one: the PC then
+                // uses whatever its own WHISPER_MODEL says, which is what every
+                // existing install already does.
+                {
+                    fileUrl: presignedUrl,
+                    language,
+                    // What the recording is about, in the language being spoken.
+                    // It belongs to us: that machine is a generic speech server and
+                    // must not carry a sentence about spells and dungeons.
+                    initialPrompt: speechContextPrompt(locale),
+                    ...(remote.model ? { model: remote.model } : {}),
+                },
+                {
+                    timeout: remote.timeoutMs,
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...remote.authHeaders,
+                        // Carrying the session's lease: the card is already ours for
+                        // the whole session, and this both proves it and renews it,
+                        // so the pipeline needs no separate heartbeat while
+                        // fragments keep flowing.
+                        ...gpuLeaseHeaders(),
+                    },
+                },
+            );
+
+            if (response.data && !response.data.error) {
+                log.info(`PC del tavolo completato in ${((Date.now() - startRemote) / 1000).toFixed(1)}s`);
+                return response.data;
+            }
+            throw new Error(response.data?.error || 'Remote returned error');
+        } finally {
+            clearInterval(stillWaiting);
+        }
+    }
+
+    const linkTtl = presignedTtlSeconds(remote.timeoutMs);
+
+    try {
+        if (isRawSegment) {
+            log.info('Uploading filtered Opus for remote transcription...');
+            return await withTemporaryAudioLink(localPath, sessionId, linkTtl, send);
         }
 
+        const presignedUrl = await getPresignedUrl(fileName, sessionId, linkTtl);
         if (!presignedUrl) {
             throw new Error('TRANSCRIPTION_UNAVAILABLE: impossibile generare la presigned URL');
         }
-
-        const startRemote = Date.now();
-        const response = await axios.post(
-            `${remote.url}/transcribe`,
-            // `model` omitted when the table did not choose one: the PC then
-            // uses whatever its own WHISPER_MODEL says, which is what every
-            // existing install already does.
-            { fileUrl: presignedUrl, language, ...(remote.model ? { model: remote.model } : {}) },
-            {
-                timeout: remote.timeoutMs,
-                headers: { 'Content-Type': 'application/json', ...remote.authHeaders },
-            },
-        );
-
-        if (response.data && !response.data.error) {
-            log.info(`PC del tavolo completato in ${((Date.now() - startRemote) / 1000).toFixed(1)}s`);
-            return response.data;
-        }
-        throw new Error(response.data?.error || 'Remote returned error');
+        return await send(presignedUrl);
 
     } catch (error: any) {
         const isTimeout = error.code === 'ECONNABORTED' || error.message?.includes('timeout');
@@ -206,9 +232,16 @@ async function transcribeRemote(
         if (isNetworkError) {
             throw new Error('TRANSCRIPTION_UNAVAILABLE: PC del tavolo non raggiungibile (rete)');
         }
+        // The machine says which stage it failed at — downloading, normalising,
+        // transcribing. Three different faults, and only one of them is ours:
+        // dropping it here is what made "it did not answer" the only diagnosis
+        // available for twenty minutes.
+        const remoteError = error.response?.data?.error;
+        if (remoteError) {
+            const stage = error.response?.data?.stage;
+            throw new Error(`PC del tavolo: ${remoteError}${stage ? ` (fase: ${stage})` : ''}`);
+        }
         throw error;
-    } finally {
-        if (tempKey) deleteFromOracle(tempKey, sessionId).catch(e => log.error('Temp FLAC delete failed', {}, e));
     }
 }
 
@@ -241,11 +274,14 @@ async function transcribeCloud(
 
     } catch (error) {
         const classified = classifyProviderError(cloud.provider, error);
+        const safeClassification = {
+            ...classified,
+            raw: redactKeyLike(classified.raw),
+        };
         if (classified.kind === 'QUOTA_EXHAUSTED' || classified.kind === 'AUTH_FAILED') {
-            flagCredential(cloud.creds, classified.kind, redactKeyLike(classified.raw));
-            throw new Error(`TRANSCRIPTION_UNAVAILABLE: ${classified.kind}`);
+            flagCredential(cloud.creds, classified.kind, safeClassification.raw);
         }
-        throw error;
+        throw new ProviderCallError(safeClassification, cloud.model, error);
     }
 }
 
@@ -266,18 +302,7 @@ async function transcribeCloudOpenAi(
         response_format: 'verbose_json',
     });
 
-    const segments = (response.segments ?? []).map((segment: any) => ({
-        start: segment.start,
-        end: segment.end,
-        text: segment.text,
-    }));
-
-    // No segments but some text: better one untimed line than throwing the
-    // transcription away.
-    if (segments.length === 0 && response.text) {
-        return { segments: [{ start: 0, end: response.duration ?? 0, text: response.text }] };
-    }
-    return { segments };
+    return parseOpenAiTranscript(response);
 }
 
 /**
@@ -313,9 +338,9 @@ async function transcribeCloudGemini(
 /**
  * Transcribes with whichever engine the table chose.
  *
- * **The two paths never cross.** Falling back from a switched-off PC to the
- * cloud would spend money nobody authorized, over a fault that is often solved
- * by turning a computer on.
+ * This per-file worker never crosses routes. The batch orchestrator has its own
+ * separately bounded recovery policy after archiving the provider result; it
+ * does not pass through this function.
  */
 async function transcribe(
     localPath: string,
@@ -327,20 +352,165 @@ async function transcribe(
     const resolved = resolveTranscription(requireAiScope());
 
     if (resolved.engine === 'remote') {
-        return transcribeRemote(resolved.remote, localPath, sessionId, fileName, language);
+        return transcribeRemote(resolved.remote, localPath, sessionId, fileName, language, locale);
     }
     if (resolved.engine === 'cloud') {
         return transcribeCloud(resolved.cloud, localPath, language, locale);
+    }
+    if (resolved.engine === 'batch') {
+        // Never reached in practice — `sessionProcessing.ts` routes batch-engine
+        // sessions to `sessionBatchTranscription.ts` and never enqueues a
+        // per-file `audio-processing` job for them. This guards the one path
+        // that could still land here: the admin debug command, which enqueues
+        // one such job directly regardless of engine.
+        throw new Error(
+            'TRANSCRIPTION_BATCH_ENGINE: il motore batch non ha un percorso per singolo file — '
+            + 'viene orchestrato solo dalla session processing, non dal worker Scriba.',
+        );
     }
     throw new Error(
         `TRANSCRIPTION_NOT_CONFIGURED: questo tavolo non ha un motore di trascrizione (${resolved.reason})`,
     );
 }
 
+/** A corrupt saved hand-off gets a bounded, restart-safe recovery of its own. */
+async function recoverCorruptTranscript(job: Job, token?: string): Promise<{ status: string; reason?: string }> {
+    const { sessionId, fileName, filePath, userId } = job.data;
+    const current = recordingRepository.getRecording(fileName);
+    if (!current || current.is_manual === 1 || current.status === 'PROCESSED' || current.status === 'SKIPPED') {
+        return { status: 'already_done' };
+    }
+    const campaignId = getSessionCampaignId(sessionId);
+    const saved = parseStoredTranscriptSegments(current.transcription_text);
+    if (saved) {
+        recordingRepository.completeTranscriptRecovery(fileName);
+        await enqueueCorrection({ sessionId, fileName, segments: saved, campaignId, userId });
+        return { status: 'recovered_to_correction' };
+    }
+    if (current.transcript_recovery_state !== 'needed') return { status: 'already_done' };
+
+    if (!fs.existsSync(filePath) && !await downloadFromOracle(fileName, filePath, sessionId)) {
+        recordingRepository.exhaustTranscriptRecovery(fileName, 'TRANSCRIPT_RECOVERY_EXHAUSTED: audio unavailable');
+        return { status: 'failed', reason: 'audio_unavailable' };
+    }
+
+    const locale = campaignId ? getCampaignLocale(campaignId) : 'it';
+    const language = whisperLanguage(locale);
+    const scope = requireAiScope();
+    let resolved: ReturnType<typeof resolveTranscription> | null = null;
+    try { resolved = resolveTranscription(scope); }
+    catch (error) {
+        if (error instanceof ResourceDependencyBlockedError) {
+            log.warn(`Recupero ASR in attesa della risorsa per ${fileName}: ${error.message}`, { sessionId });
+            return { status: 'retry_pending' };
+        }
+        log.warn(`Motore primario non disponibile per ${fileName}: ${(error as Error).message}`, { sessionId });
+    }
+
+    // A legacy PCM source needs its header before either engine can read it.
+    const isPcm = filePath.toLowerCase().endsWith('.pcm');
+    const preparedPath = isPcm ? `${filePath}.recovery.wav` : filePath;
+    const onAudio = async <T>(work: (audioPath: string) => Promise<T>): Promise<T> => {
+        try {
+            if (isPcm) await convertPcmToWav(filePath, preparedPath);
+            return await withCleanedAudio(preparedPath, work, { sessionId, file: fileName });
+        }
+        finally { if (isPcm) { try { fs.unlinkSync(preparedPath); } catch { /* already gone */ } } }
+    };
+    const finish = async (segments: unknown) => {
+        if (!hasTranscriptSegments(segments)) throw new Error('TRANSCRIPT_RECOVERY_EMPTY: no valid segments');
+        const result = await finalizeTranscription({ sessionId, fileName, campaignId, userId, segments });
+        recordingRepository.completeTranscriptRecovery(fileName);
+        return result;
+    };
+
+    if (resolved?.engine && recordingRepository.claimTranscriptRecoveryAttempt(fileName)) {
+        updateRecordingStatus(fileName, 'PROCESSING');
+        let segments: unknown;
+        try {
+            if (resolved.engine === 'batch') {
+                const batch = resolved.batch;
+                const result = await onAudio(audioPath => transcribeWithGemini(
+                    batch.creds, audioPath, batch.model, aiLanguageName(locale),
+                ));
+                monitor.logAIRequestWithCost(SPEECH_TO_TEXT_PHASE, 'gemini', batch.model,
+                    result.usage.input, result.usage.output, 0, 0, false);
+                segments = result.segments;
+            } else {
+                const result = await onAudio(audioPath => resolved.engine === 'remote'
+                    ? transcribeRemote(resolved.remote, audioPath, sessionId, fileName, language, locale)
+                    : transcribeCloud(resolved.cloud, audioPath, language, locale));
+                if (result.error) throw new Error(result.error);
+                segments = result.segments;
+            }
+            if (!hasTranscriptSegments(segments)) throw new Error('TRANSCRIPT_RECOVERY_EMPTY: no valid segments');
+        } catch (error) {
+            const provider = resolved.engine === 'batch' ? 'gemini'
+                : resolved.engine === 'cloud' ? resolved.cloud.provider : null;
+            const model = resolved.engine === 'batch' ? resolved.batch.model
+                : resolved.engine === 'cloud' ? resolved.cloud.model : null;
+            const providerError = provider && model ? asProviderCallError(provider, model, error) : null;
+            if (providerError && (providerError.kind === 'RATE_LIMITED' || isCredentialFailure(providerError))) {
+                if (resolved.engine === 'batch'
+                    && (providerError.kind === 'AUTH_FAILED' || providerError.kind === 'QUOTA_EXHAUSTED')) {
+                    flagCredential(resolved.batch.creds, providerError.kind, redactKeyLike(providerError.classification.raw));
+                }
+                recordingRepository.releaseTranscriptRecoveryAttempt(fileName);
+                updateRecordingStatus(fileName, 'TRANSCRIBED', null, 'TRANSCRIPT_RECOVERY_RETRY');
+                return delayCloudTranscriptionRetry(job, token, providerError, plan => {
+                    if (plan.provider === 'gemini' && plan.quotaWindow === 'day') {
+                        recordingRepository.setDailyTranscriptionRetryAt(fileName, plan.retryAt);
+                    }
+                    log.warn(`Recupero ASR in attesa per ${fileName}: ${plan.kind}, ${Math.ceil(plan.delayMs / 1000)}s`,
+                        { sessionId });
+                });
+            }
+            log.warn(`Recupero ASR fallito per ${fileName}: ${(error as Error).message}`, { sessionId });
+            updateRecordingStatus(fileName, 'TRANSCRIBED', null, 'TRANSCRIPT_RECOVERY_RETRY');
+            if ((recordingRepository.getRecording(fileName)?.transcript_recovery_attempts ?? 0) < 2) {
+                return { status: 'retry_pending' };
+            }
+        }
+        if (segments && hasTranscriptSegments(segments)) return finish(segments);
+    }
+
+    // The companion is a separate last chance for cloud/batch sessions. The
+    // remote engine has already had its two attempts on that same machine.
+    const remote = resolved?.engine === 'remote' ? null : resolveRemoteMachine(scope);
+    if (remote && recordingRepository.claimTranscriptRemoteFallback(fileName)) {
+        updateRecordingStatus(fileName, 'PROCESSING');
+        let segments: unknown;
+        try {
+            const result = await onAudio(audioPath => transcribeWithRemoteWhisper(
+                remote, audioPath, sessionId, fileName, language, locale, scope.guildId,
+            ));
+            segments = result.segments;
+            if (!hasTranscriptSegments(segments)) throw new Error('TRANSCRIPT_RECOVERY_EMPTY: companion returned no valid segments');
+        } catch (error) {
+            log.warn(`Fallback companion fallito per ${fileName}: ${(error as Error).message}`, { sessionId });
+        }
+        if (segments && hasTranscriptSegments(segments)) return finish(segments);
+    }
+
+    recordingRepository.exhaustTranscriptRecovery(fileName,
+        'TRANSCRIPT_RECOVERY_EXHAUSTED: primary ASR and companion unavailable');
+    return { status: 'failed', reason: 'recovery_exhausted' };
+}
+
 // --- PROCESSOR ---
 
-const runScribaJob = async (job: Job) => {
+const runScribaJob = async (job: Job, token?: string) => {
     const { sessionId, fileName, filePath, userId } = job.data;
+
+    if (job.data.transcriptRecovery) {
+        try { return await recoverCorruptTranscript(job, token); }
+        catch (error) {
+            if (recordingRepository.getRecording(fileName)?.status === 'PROCESSING') {
+                updateRecordingStatus(fileName, 'TRANSCRIBED', null, 'TRANSCRIPT_RECOVERY_RETRY');
+            }
+            throw error;
+        }
+    }
 
     const campaignId = getSessionCampaignId(sessionId);
     const startJob = Date.now();
@@ -378,10 +548,10 @@ const runScribaJob = async (job: Job) => {
     updateRecordingStatus(fileName, 'PROCESSING');
 
     // Set session phase to TRANSCRIBING (only if not already further along)
-    const currentPhase = sessionPhaseManager.getPhase(sessionId);
-    if (!currentPhase || currentPhase.phase === 'RECORDING' || currentPhase.phase === 'IDLE') {
-        sessionPhaseManager.setPhase(sessionId, 'TRANSCRIBING');
-    }
+    sessionPhaseManager.enterTranscribing(sessionId);
+
+    // Outside the try: every early return below has to leave the disk as it found it.
+    let cleanedPath: string | null = null;
 
     try {
         if (!fs.existsSync(filePath)) {
@@ -397,17 +567,81 @@ const runScribaJob = async (job: Job) => {
         }
 
         const stats = fs.statSync(filePath);
-        if (stats.size < 5000) {
+        if (stats.size < MIN_USEFUL_SEGMENT_BYTES) {
             log.info(`File ${fileName} scartato (troppo piccolo: ${stats.size} bytes)`, { sessionId });
             updateRecordingStatus(fileName, 'SKIPPED', null, 'File troppo piccolo');
-            try { fs.unlinkSync(filePath); } catch (e) { }
             monitor.logJobProcessed(waitTime, job.attemptsMade);
             return { status: 'skipped', reason: 'too_small' };
         }
 
-        let transcriptionPath = filePath;
-        const extension = filePath.toLowerCase().split('.').pop();
-        const isPcm = extension === 'pcm';
+        // The chain the capture stopped applying, applied here.
+        //
+        // Before the probes, not after: their thresholds were measured on filtered
+        // production fragments (-40 dB peak floor, the voicing correlation), and
+        // judging raw audio by them would skip real speech that merely had not been
+        // normalized yet. Legacy raw `.pcm` is excluded — it carries no header for a
+        // plain `-i`, and `convertPcmToWav` below already normalizes it.
+        const isLegacyPcm = filePath.toLowerCase().endsWith('.pcm');
+        let audioPath = filePath;
+        if (!isLegacyPcm) {
+            try {
+                const target = transcriptionAudioPath(filePath);
+                await cleanForTranscription(filePath, target, { sessionId, file: fileName });
+                cleanedPath = target;
+                audioPath = target;
+            } catch (err) {
+                // A worse transcription beats no transcription: the raw file still
+                // holds everything that was said.
+                log.warn(`Catena di filtri fallita per ${fileName}, uso il grezzo: ${(err as Error).message}`, { sessionId });
+            }
+        }
+
+        // What the audio actually holds, measured before any engine is paid to listen to it.
+        // A fragment with nothing audible in it does not come back empty from a transcription
+        // model: it comes back with an invented sentence, because filling a void is what these
+        // models do. The one line of log per file, kept or skipped, is what lets the thresholds be
+        // retuned on a real session instead of from memory.
+        const levels = await probeAudioLevels(audioPath);
+        if (levels) {
+            log.info(
+                `Sonda audio ${fileName}: ${levels.durationSec.toFixed(1)}s, parlato ${levels.speechSec.toFixed(1)}s, picco ${levels.maxDb} dB`,
+                { sessionId },
+            );
+        }
+        if (isBelowSpeechFloor(levels)) {
+            // Measured even when thrown away, so the dataset knows what a discarded fragment sounded like.
+            recordingRepository.saveAudioProbe(fileName, {
+                durationSec: levels!.durationSec, speechSec: levels!.speechSec, voicedSec: 0,
+            });
+            log.info(`File ${fileName} scartato (nessun parlato udibile: picco ${levels!.maxDb} dB)`, { sessionId });
+            updateRecordingStatus(fileName, 'SKIPPED', null, 'Audio senza parlato udibile');
+            monitor.logJobProcessed(waitTime, job.attemptsMade);
+            return { status: 'skipped', reason: 'no_audible_speech' };
+        }
+
+        // Loud is not the same as spoken. A door, a chair or a knock passes the level gate and
+        // still makes a model write a sentence — one such fragment produced 405 characters of a
+        // cooking show. This asks the only question that separates them: is there a voice in here?
+        const voice = await probeVoicing(audioPath);
+        // On the original, as the thresholds were measured: a legacy .pcm has no header to decode.
+        const vadMax = await probeVoiceNet(isLegacyPcm ? audioPath : filePath);
+        // Written down now, because the file is deleted a few lines below and the
+        // doubt about the words is raised later, in `finalizeTranscription`.
+        if (levels) {
+            recordingRepository.saveAudioProbe(fileName, {
+                durationSec: levels.durationSec, speechSec: levels.speechSec, voicedSec: voice?.voicedSec ?? 0,
+                ...(vadMax !== null ? { vadMax } : {}),
+            });
+        }
+        if (hasNoVoice(voice, vadMax)) {
+            log.info(`File ${fileName} scartato (nessuna voce umana: solo rumore)`, { sessionId });
+            updateRecordingStatus(fileName, 'SKIPPED', null, 'Audio senza voce umana');
+            monitor.logJobProcessed(waitTime, job.attemptsMade);
+            return { status: 'skipped', reason: 'no_voice' };
+        }
+
+        let transcriptionPath = audioPath;
+        const isPcm = isLegacyPcm;
 
         if (isPcm) {
             const wavPath = filePath.replace('.pcm', '.wav');
@@ -426,82 +660,45 @@ const runScribaJob = async (job: Job) => {
             throw new Error(result.error);
         }
 
-        // Cleanup: remove original file and temp WAV (if PCM conversion created one)
-        if (fs.existsSync(filePath)) {
-            try { fs.unlinkSync(filePath); } catch (err) {
-                log.error(`Errore eliminazione originale ${fileName}`, { sessionId }, err as Error);
-            }
-        }
+        // The original is the recovery source for both archive upload and
+        // transcription. Retention removes it only after the session is stable
+        // and a remote copy has been confirmed; a successful transcription is
+        // deliberately not a durability boundary.
         if (isPcm && transcriptionPath !== filePath && fs.existsSync(transcriptionPath)) {
             try { fs.unlinkSync(transcriptionPath); } catch {}
         }
 
-        let audioDuration = 0;
-        if (result.segments && result.segments.length > 0) {
-            audioDuration = result.segments[result.segments.length - 1].end;
-        }
-
-        const processingTime = Date.now() - startJob;
-        monitor.logFileProcessed(audioDuration, processingTime);
-
-        if (result.segments && result.segments.length > 0) {
-            const filteredWords = result.segments
-                .map((s: any) => {
-                    const cleanedText = filterWhisperHallucinations(s.text, false);
-                    return { ...s, text: cleanedText.trim() };
-                })
-                .filter((s: any) => s.text.length > 0);
-
-            if (filteredWords.length === 0) {
-                updateRecordingStatus(fileName, 'SKIPPED', null, 'Tutte allucinazioni');
-                log.info(`${fileName}: tutto filtrato (allucinazioni)`, { sessionId });
-                if (fs.existsSync(filePath)) {
-                    try { fs.unlinkSync(filePath); } catch (e) { }
-                }
-                monitor.logJobProcessed(waitTime, job.attemptsMade);
-                return { status: 'skipped', reason: 'all_hallucinations' };
-            }
-
-            log.info(`Filtrate ${result.segments.length - filteredWords.length} allucinazioni, ${filteredWords.length} parole rimaste`, { sessionId });
-
-            const readableSentences = groupWordsIntoSentences(filteredWords);
-
-            log.info(`${filteredWords.length} parole -> ${readableSentences.length} frasi`, { sessionId });
-
-            const readableJson = JSON.stringify(readableSentences);
-            updateRecordingStatus(fileName, 'TRANSCRIBED', readableJson);
-
-            const wordLevelJson = JSON.stringify(filteredWords);
-            saveRawTranscription(fileName, wordLevelJson);
-
-            if (!config.features.enableAiCorrection) {
-                log.info('Correzione AI disabilitata. Salvo direttamente come PROCESSED.', { sessionId });
-
-                const { finalMacro, finalMicro, frozenCharName } = resolveRecordingContext(campaignId, userId);
-
-                updateRecordingStatus(fileName, 'PROCESSED', readableJson, null, finalMacro, finalMicro, [], frozenCharName);
-                monitor.logJobProcessed(waitTime, job.attemptsMade);
-                return { status: 'processed_no_ai', segmentsCount: readableSentences.length };
-
-            } else {
-                await enqueueCorrection({ sessionId, fileName, segments: readableSentences, campaignId, userId });
-
-                monitor.logJobProcessed(waitTime, job.attemptsMade);
-                return { status: 'transcribed', segmentsCount: readableSentences.length };
-            }
-
-        } else {
-            updateRecordingStatus(fileName, 'SKIPPED', null, 'Silenzio o incomprensibile');
-            log.info(`Audio ${fileName} scartato (silenzio o incomprensibile)`, { sessionId });
-
-            if (fs.existsSync(filePath)) {
-                try { fs.unlinkSync(filePath); } catch (e) { }
-            }
-            monitor.logJobProcessed(waitTime, job.attemptsMade);
-            return { status: 'skipped', reason: 'silence' };
-        }
+        const finalized = await finalizeTranscription({
+            sessionId, fileName, campaignId, userId,
+            segments: result.segments,
+        });
+        const audioDuration = hasTranscriptSegments(result.segments)
+            ? result.segments[result.segments.length - 1].end : 0;
+        monitor.logFileProcessed(audioDuration, Date.now() - startJob);
+        monitor.logJobProcessed(waitTime, job.attemptsMade);
+        return finalized;
 
     } catch (e: any) {
+        if (isIndefinitelyRetryableTranscriptionError(e)) {
+            return delayCloudTranscriptionRetry(job, token, e, (retry) => {
+                const delaySeconds = Math.ceil(retry.delayMs / 1000);
+                updateRecordingStatus(
+                    fileName,
+                    'QUEUED',
+                    null,
+                    `${retry.provider}/${retry.model} ${retry.kind}: retry cloud #${retry.retryCount} tra ${delaySeconds}s`,
+                );
+                if (retry.provider === 'gemini' && retry.quotaWindow === 'day') {
+                    recordingRepository.setDailyTranscriptionRetryAt(fileName, retry.retryAt);
+                }
+                log.warn(
+                    `Trascrizione cloud ${fileName} differita per ${delaySeconds}s `
+                    + `(retry transitorio #${retry.retryCount}, ${retry.kind})`,
+                    { sessionId },
+                );
+            });
+        }
+
         log.error(`Errore trascrizione ${fileName}: ${e.message}`, { sessionId });
         const configuredAttempts = typeof job.opts.attempts === 'number' ? job.opts.attempts : 1;
         if (isFinalAttempt(job.attemptsMade, configuredAttempts)) {
@@ -524,6 +721,12 @@ const runScribaJob = async (job: Job) => {
             );
         }
         throw e;
+    } finally {
+        // The filtered copy is a temporary on the same disk that holds live
+        // recordings: it goes away whether this job returned, skipped or threw.
+        if (cleanedPath && fs.existsSync(cleanedPath)) {
+            try { fs.unlinkSync(cleanedPath); } catch { /* already gone */ }
+        }
     }
 };
 
@@ -532,5 +735,5 @@ const runScribaJob = async (job: Job) => {
  * the table's scope has to be rebuilt here, or the AI correction would end up
  * on somebody else's keys.
  */
-export const scribaProcessor = (job: Job) =>
-    runWithSessionScope(job.data.sessionId, () => runScribaJob(job));
+export const scribaProcessor = (job: Job, token?: string) =>
+    runWithSessionScope(job.data.sessionId, () => runScribaJob(job, token));

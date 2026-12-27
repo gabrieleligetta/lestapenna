@@ -7,6 +7,7 @@ import {
 import type { AuthenticatedRequest } from '../auth/types';
 import { phaseConfigFor } from '../../bard/config';
 import { scopeForCampaign } from '../../bard/ai/scope';
+import { recordAgentSpend, type AgentSpend } from '../../services/aiJobs/agentSpend';
 import {
     APPEARANCE_FIELDS,
     APPEARANCE_MAX_TOOL_CALLS,
@@ -18,14 +19,11 @@ import {
 } from '../../bard/agent/entityAppearance';
 import { subjectFacts, SUBJECT_KIND, type SubjectKind } from '../../bard/entityFacts';
 import {
-    buildEuroCostSnapshot,
-    calculateActualAiCost,
     estimateAgentCost,
     getUsdEurRate,
     UNAVAILABLE_EXCHANGE_RATE,
     usdRangeToEur,
 } from '../../services/aiCostTransparency';
-import { aiUsageRepository } from '../../db/repositories/AiUsageRepository';
 import {
     ActiveJobExistsError,
     aiJobRepository,
@@ -34,7 +32,6 @@ import {
 } from '../../db/repositories/AiJobRepository';
 import { aiJobEvents } from '../../services/aiJobs/events';
 import { AiJobFailure, type AiJobHandler, type AiJobOutcome } from '../../services/aiJobs/types';
-import { campaignRepository } from '../../db/repositories/CampaignRepository';
 import {
     entityProfileRepository,
     parseAppearance,
@@ -42,7 +39,7 @@ import {
     parseManualFields,
     parsePersonality,
 } from '../../db/repositories/EntityProfileRepository';
-import type { EntityProfileEntry } from '../../db/types';
+import type { EntityMediaType, EntityProfileEntry } from '../../db/types';
 import { logger } from '../../utils/logger';
 import { EntityMediaService } from './entityMedia.service';
 import { exchangeRateDto } from './dto/cost.dto';
@@ -62,9 +59,11 @@ const log = logger('EntityProfile');
  * estimate has to assume the expensive case: quoting the cheap one and
  * charging the dear one is the failure mode that matters here.
  */
-const APPEARANCE_MAX_TOOL_RESULT_CHARS = 4200;
 
 /** The longest hand-written correction the sheet accepts. Prose, not an essay. */
+/** What a tool answer typically weighs, for the price quote — no longer a cap the runtime enforces. */
+const APPEARANCE_EXPECTED_TOOL_RESULT_CHARS = 8000;
+
 const MAX_MANUAL_TEXT_CHARS = 2000;
 
 /**
@@ -113,25 +112,7 @@ export class EntityProfileService implements AiJobHandler {
         this.media.assertCanWrite(request, entity);
 
         const analyst = phaseConfigFor('analyst', scopeForCampaign(campaignId));
-        const prepared = this.prepare(campaignId, rawType, entityId);
-
-        const estimate = estimateAgentCost({
-            provider: analyst.provider,
-            model: analyst.model,
-            systemPromptChars: prepared.systemPrompt.length,
-            userPromptChars: prepared.userPrompt.length,
-            toolSchemaChars: JSON.stringify(prepared.tools.map(tool => ({
-                name: tool.name,
-                description: tool.description,
-                parameters: tool.parameters,
-            }))).length,
-            // One subject, always: this analysis is about a single entity, and
-            // the output it produces is sized accordingly.
-            subjectCount: 1,
-            maxTurns: APPEARANCE_MAX_TURNS,
-            maxToolCalls: APPEARANCE_MAX_TOOL_CALLS,
-            maxToolResultChars: APPEARANCE_MAX_TOOL_RESULT_CHARS,
-        });
+        const estimate = this.quote(campaignId, rawType, entityId);
 
         const exchangeRate = estimate.billable && estimate.costUsd
             ? await getUsdEurRate()
@@ -146,6 +127,38 @@ export class EntityProfileService implements AiJobHandler {
             estimated_cost_eur: usdRangeToEur(estimate.costUsd, exchangeRate),
             exchange_rate: exchangeRateDto(exchangeRate),
         };
+    }
+
+    /**
+     * The price of analysing one subject.
+     *
+     * Split out of `estimate` because the image generator has to quote the same
+     * work: naming somebody in a description who has never been described buys
+     * this analysis too, and a confirmation that showed only the picture's price
+     * would be understating what the button spends.
+     */
+    quote(campaignId: number, rawType: string, entityId: string) {
+        const analyst = phaseConfigFor('analyst', scopeForCampaign(campaignId));
+        const prepared = this.prepare(campaignId, rawType, entityId);
+
+        return estimateAgentCost({
+            scope: scopeForCampaign(campaignId),
+            provider: analyst.provider,
+            model: analyst.model,
+            systemPrompt: prepared.systemPrompt,
+            userPrompt: prepared.userPrompt,
+            toolSchema: JSON.stringify(prepared.tools.map(tool => ({
+                name: tool.name,
+                description: tool.description,
+                parameters: tool.parameters,
+            }))),
+            // One subject, always: this analysis is about a single entity, and
+            // the output it produces is sized accordingly.
+            subjectCount: 1,
+            maxTurns: APPEARANCE_MAX_TURNS,
+            maxToolCalls: APPEARANCE_MAX_TOOL_CALLS,
+            expectedToolResultChars: APPEARANCE_EXPECTED_TOOL_RESULT_CHARS,
+        });
     }
 
     /**
@@ -192,14 +205,54 @@ export class EntityProfileService implements AiJobHandler {
 
         const campaignId = job.campaign_id;
         const entity = this.media.resolveEntity(campaignId, params.rawType, params.entityId);
+        const analysed = await this.analyseInto(
+            job,
+            campaignId,
+            entity.entityType,
+            params.entityId,
+        );
 
+        if (analysed.keptFields.length > 0) {
+            // Not a failure: the run filled everything else and stepped around
+            // what a person owns. Reporting it is how they learn the two are not
+            // fighting over the same record.
+            log.info(`Analysis for ${params.rawType} ${params.entityId} kept ${analysed.keptFields.length} hand-written field(s)`);
+        }
+
+        return {
+            status: 'succeeded',
+            summary: {
+                not_recorded: analysed.notRecorded,
+                kept_fields: analysed.keptFields,
+                fields: analysed.fields,
+            },
+        };
+    }
+
+    /**
+     * Analyses one subject and files the result, charged to the job that asked.
+     *
+     * Public because the appearance analysis is no longer only its own button.
+     * Naming somebody in an image prompt who has never been described asks for
+     * the same work — there is nothing to draw them from otherwise — and doing
+     * it as a second `ai_job` was not available: `ai_job` has no dependency
+     * between rows, and the partial unique index that allows one active job per
+     * target would have made a party of five queue behind itself.
+     *
+     * So it runs inside whichever job is already open, and **the spend is logged
+     * against that job**. That is the rule this codebase already pays for
+     * elsewhere: an agent does not log its own cost, the caller does, and a
+     * second logger would bill the table twice for one run.
+     */
+    async analyseInto(
+        job: AiJobRow,
+        campaignId: number,
+        entityType: EntityMediaType,
+        entityId: string,
+    ): Promise<{ keptFields: string[]; notRecorded: string[]; fields: number }> {
         let result;
         try {
-            result = await runEntityAppearanceAgent({
-                campaignId,
-                entityType: entity.entityType,
-                entityId: params.entityId,
-            });
+            result = await runEntityAppearanceAgent({ campaignId, entityType, entityId });
         } catch (error) {
             if (error instanceof SubjectNotFoundError) {
                 throw new AiJobFailure('refused', error.message);
@@ -209,8 +262,8 @@ export class EntityProfileService implements AiJobHandler {
 
         const { saved, keptFields } = entityProfileRepository.upsert({
             campaign_id: campaignId,
-            entity_type: entity.entityType,
-            entity_key: params.entityId,
+            entity_type: entityType,
+            entity_key: entityId,
             appearance: result.appearance,
             personality: result.personality,
             evidence: result.evidence,
@@ -222,20 +275,10 @@ export class EntityProfileService implements AiJobHandler {
 
         await this.recordSpend(job, campaignId, result.provider, result.model, result.tokens);
 
-        if (keptFields.length > 0) {
-            // Not a failure: the run filled everything else and stepped around
-            // what a person owns. Reporting it is how they learn the two are not
-            // fighting over the same record.
-            log.info(`Analysis for ${params.rawType} ${params.entityId} kept ${keptFields.length} hand-written field(s)`);
-        }
-
         return {
-            status: 'succeeded',
-            summary: {
-                not_recorded: result.notRecorded,
-                kept_fields: keptFields,
-                fields: saved ? Object.keys(parseAppearance(saved) ?? {}).length : 0,
-            },
+            keptFields,
+            notRecorded: result.notRecorded,
+            fields: saved ? Object.keys(parseAppearance(saved) ?? {}).length : 0,
         };
     }
 
@@ -345,68 +388,20 @@ export class EntityProfileService implements AiJobHandler {
     }
 
     /**
-     * Writes what the analysis actually cost, at the rate it was actually billed.
+     * What this run cost, written against the job that bought it.
      *
-     * The job is stamped with the run id first, whatever the ledger does next:
-     * from that moment the register says the provider was paid, which stays true
-     * even for a model whose price we do not know and therefore never log.
+     * The order in which money is recorded lives in one place —
+     * `recordAgentSpend` — because a scene buys agent runs the same way, and two
+     * copies of that order are how the two start to disagree.
      */
-    private async recordSpend(
+    private recordSpend(
         job: AiJobRow,
         campaignId: number,
         provider: string,
         model: string,
         tokens: { input: number; output: number; cached?: number },
-    ): Promise<{ cost_usd: number | null; cost_eur: number | null; pricing_available: boolean }> {
-        const scope = scopeForCampaign(campaignId);
-        const guildId = campaignRepository.getCampaignById(campaignId)?.guild_id ?? null;
-
-        const actual = calculateActualAiCost(provider as never, model, {
-            input: tokens.input,
-            output: tokens.output,
-            cached: tokens.cached ?? 0,
-        }, scope);
-
-        const exchangeRate = actual.costUsd === null ? UNAVAILABLE_EXCHANGE_RATE : await getUsdEurRate();
-        const euro = actual.costUsd === null ? null : buildEuroCostSnapshot(actual.costUsd, exchangeRate);
-
-        aiJobRepository.recordSpend(job.id, {
-            usageRunId: `AIJOB:${job.id}`,
-            provider,
-            model,
-            pricingAvailable: actual.costUsd !== null,
-        });
-
-        if (actual.costUsd !== null) {
-            aiUsageRepository.logSessionUsage(
-                `AIJOB:${job.id}`,
-                guildId,
-                campaignId,
-                [{
-                    phase: 'appearance',
-                    provider,
-                    model,
-                    inputTokens: tokens.input,
-                    outputTokens: tokens.output,
-                    cachedInputTokens: tokens.cached ?? 0,
-                    costUSD: actual.costUsd,
-                    costEUR: euro?.costEur ?? undefined,
-                    usdPerEur: euro?.usdPerEur ?? undefined,
-                    exchangeRateSource: euro?.exchangeRateSource,
-                    exchangeRateDate: euro?.exchangeRateDate ?? undefined,
-                    exchangeRateFetchedAt: euro?.exchangeRateFetchedAt ?? undefined,
-                    pricingSource: actual.pricingSource,
-                }],
-            );
-        }
-
-        return {
-            cost_usd: actual.costUsd,
-            cost_eur: euro?.costEur ?? null,
-            // An unknown rate is not a free one: the UI must be able to tell
-            // "we do not know" from "it cost nothing".
-            pricing_available: actual.costUsd !== null,
-        };
+    ): Promise<AgentSpend> {
+        return recordAgentSpend(job, campaignId, 'appearance', provider, model, tokens);
     }
 }
 

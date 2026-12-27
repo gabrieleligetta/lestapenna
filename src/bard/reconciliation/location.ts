@@ -8,6 +8,7 @@ import { generateText } from '../llm/generate';
 import { levenshteinSimilarity, containsSubstring, stripPrefix } from '../helpers';
 import { searchKnowledge } from '../rag';
 import { AI_CONFIRM_SAME_LOCATION_EXTENDED_PROMPT, AI_CONFIRM_SAME_LOCATION_PROMPT } from '../prompts';
+import { parseYesNo } from './semantic';
 
 /**
  * Normalizes location names by removing duplicated prefixes.
@@ -57,6 +58,34 @@ function locationSimilarity(
 }
 
 /**
+ * The string half of `reconcileLocationName`, with no AI and no RAG: how alike two places'
+ * names are, region against region and place against place, plus the full path for a pair
+ * split differently («Pestum - City» | «Hall» against «Pestum» | «City - Hall»).
+ *
+ * For where a human decides — the merge wizard's duplicate pass — so it only reports.
+ */
+export function placeNameSimilarity(
+    a: { macro: string; micro: string },
+    b: { macro: string; micro: string },
+): { score: number; reason: string } {
+    const clean = (place: { macro: string; micro: string }) => {
+        const normalized = normalizeLocationNames(place.macro, place.micro);
+        return {
+            macro: stripPrefix(normalized.macro.toLowerCase()),
+            micro: stripPrefix(normalized.micro.toLowerCase()),
+        };
+    };
+    const left = clean(a);
+    const right = clean(b);
+    const named = locationSimilarity(left, right);
+    if (named.score > 0) return named;
+    const full = levenshteinSimilarity(`${left.macro} - ${left.micro}`, `${right.macro} - ${right.micro}`);
+    return full > 0.85
+        ? { score: full, reason: `full_path_sim=${full.toFixed(2)}` }
+        : { score: 0, reason: 'no_match' };
+}
+
+/**
  * ENHANCED version: asks the AI whether two locations are the same place using RAG + phonetics
  */
 async function aiConfirmSameLocationExtended(
@@ -76,7 +105,18 @@ async function aiConfirmSameLocationExtended(
         ragContextText = `\nMEMORIA STORICA RILEVANTE (Context Hit):\n${cachedContext.join('\n')}`;
     } else {
         const ragQuery = `Cosa sappiamo di ${newMacro} - ${newMicro}? ${newDescription}`;
-        const ragContext = await searchKnowledge(campaignId, ragQuery, 2);
+        // Tolerated here, and deliberately not everywhere: `searchKnowledge` now raises
+        // when it could not search rather than answering with emptiness, and each caller
+        // decides what that means for it. For a merge check the memory is a hint — losing
+        // it costs a little confidence and the comparison still runs on the two
+        // descriptions. For the scene agent the same absence is the difference between a
+        // grounded picture and an invented one, so there it must not be swallowed.
+        let ragContext: string[] = [];
+        try {
+            ragContext = await searchKnowledge(campaignId, ragQuery, 2);
+        } catch (error) {
+            console.warn(`[Location Reconcile] memoria non interrogabile, proseguo senza: ${(error as Error).message}`);
+        }
 
         const relevantFragments = ragContext.filter(f =>
             f.toLowerCase().includes(candidateMicro.toLowerCase())
@@ -95,11 +135,12 @@ async function aiConfirmSameLocationExtended(
             label: 'reconcile',
             system: 'Answer only YES or NO.',
             prompt,
-            maxTokens: 5,
-            reasoningEffort: 'low'
+            // No maxTokens cap: with 'medium' thinking (see below), 5 tokens left no room for the
+            // YES/NO answer itself once thinking took its share — every confirm would come back
+            // empty and read as "different location". The prompt already asks for a one-word answer.
+            reasoningEffort: 'medium'
         });
-        const answer = ai.content.toUpperCase().trim();
-        return answer.includes("YES") || answer.includes("SI") || answer.includes("SÌ");
+        return parseYesNo(ai.content);
     } catch (e) {
         console.error("[Loc Reconcile] ❌ Errore AI confirm:", e);
         return false;
@@ -122,11 +163,12 @@ export async function aiConfirmSameLocation(
             label: 'reconcile',
             system: 'Answer only YES or NO.',
             prompt,
-            maxTokens: 5,
-            reasoningEffort: 'low'
+            // No maxTokens cap: with 'medium' thinking (see below), 5 tokens left no room for the
+            // YES/NO answer itself once thinking took its share — every confirm would come back
+            // empty and read as "different location". The prompt already asks for a one-word answer.
+            reasoningEffort: 'medium'
         });
-        const answer = ai.content.toUpperCase().trim();
-        return answer.includes("YES") || answer.includes("SI") || answer.includes("SÌ");
+        return parseYesNo(ai.content);
     } catch (e) {
         console.error("[Loc Reconcile] ❌ Errore AI confirm:", e);
         return false;

@@ -14,6 +14,7 @@ const reconcile = createNameReconciler<any>({
     label: 'Quest Reconcile',
     listEntities: listAllQuests,
     getName: q => q.title,
+    getShortId: q => q.short_id,
     getDescription: q => q.description || '',
     nameThreshold: () => 0.6,
     substringScore: 0.7,

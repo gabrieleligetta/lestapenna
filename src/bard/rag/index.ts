@@ -11,3 +11,4 @@ export {
     ingestSessionComplete,
 } from './ingest';
 export { searchKnowledge, generateSearchQueries, askBard } from './search';
+export type { AskBardOptions, AskSearchPlan } from './search';

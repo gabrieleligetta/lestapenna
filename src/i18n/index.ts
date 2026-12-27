@@ -11,6 +11,7 @@
  *   `aiOutputDirective(locale)` appended to the prompt (never translate the prompts).
  */
 
+import { localizeCommandNames } from '../commands/localizedNames';
 import { configRepository } from '../db/repositories/ConfigRepository';
 import { en } from './locales/en';
 import { it } from './locales/it';
@@ -77,13 +78,6 @@ export function getGuildLocale(guildId: string, preferredLocale?: string | null)
         // DB not initialised (a test with a partial schema): language resolution
         // must never block the dispatch — fall through to the fallbacks.
     }
-    // Backwards compatibility: legacy (pre-SaaS) guilds have always used the bot
-    // in Italian — and the Discord preferredLocale is not reliable (non-Community
-    // servers always report en-US). Legacy → it, BEFORE the preferredLocale.
-    try {
-        const { tenantRepository } = require('../db/repositories/TenantRepository');
-        if (tenantRepository.isLegacy(guildId)) return 'it';
-    } catch { /* config/DB non pronti: si prosegue coi fallback standard */ }
     return normalizeLocale(preferredLocale) ?? DEFAULT_LOCALE;
 }
 
@@ -94,10 +88,14 @@ export function setGuildLocale(guildId: string, locale: Locale): void {
 /** Translates a key, interpolating the `{name}` parameters. Falls back to English. */
 export function t(locale: Locale, key: MessageKey, params?: Record<string, string | number>): string {
     const template = DICTIONARIES[locale]?.[key] ?? DICTIONARIES[DEFAULT_LOCALE][key];
-    if (!params) return template;
-    return template.replace(/\{(\w+)\}/g, (match, name) =>
-        params[name] !== undefined ? String(params[name]) : match
-    );
+    const text = params
+        ? template.replace(/\{(\w+)\}/g, (match, name) =>
+            params[name] !== undefined ? String(params[name]) : match)
+        : template;
+    // A command is named in this locale, whatever the translation file says and
+    // whatever the caller interpolated: Discord publishes one name per language
+    // and it is the only one that table can type.
+    return localizeCommandNames(text, locale);
 }
 
 /** English name of the language, used to build AI instructions ("Italian", "German"…). */
@@ -133,6 +131,38 @@ export function getCampaignLocale(campaignId: number): Locale {
         return DEFAULT_LOCALE;
     }
 }
+
+/**
+ * What the recording is about, for the speech model's decoder.
+ *
+ * Whisper takes an `initial_prompt` to bias its vocabulary: with it, "dungeon"
+ * and the names of spells come out as words rather than as the nearest everyday
+ * sound. It has to be written **in the language being spoken** — biasing an
+ * English table with an Italian sentence is worse than not biasing at all.
+ *
+ * It lives here, and travels with each request, because the machine doing the
+ * transcribing must not know what a campaign is: it used to be a hardcoded
+ * Italian line inside the companion app's Whisper sidecar, which made every
+ * non-Italian table quietly worse and could not be turned off from anywhere.
+ */
+export function speechContextPrompt(locale: Locale): string {
+    return SPEECH_CONTEXT_PROMPTS[locale];
+}
+
+const SPEECH_CONTEXT_PROMPTS: Record<Locale, string> = {
+    it: 'Trascrizione di una sessione di gioco di ruolo fantasy. '
+        + 'I personaggi parlano di magia, incantesimi, dungeon e avventure.',
+    en: 'Transcript of a fantasy role-playing game session. '
+        + 'The characters talk about magic, spells, dungeons and adventures.',
+    es: 'Transcripción de una sesión de juego de rol de fantasía. '
+        + 'Los personajes hablan de magia, hechizos, mazmorras y aventuras.',
+    fr: "Transcription d'une session de jeu de rôle fantastique. "
+        + 'Les personnages parlent de magie, de sorts, de donjons et aventures.',
+    de: 'Transkript einer Fantasy-Rollenspielsitzung. '
+        + 'Die Charaktere sprechen über Magie, Zaubersprüche, Verliese und Abenteuer.',
+    'pt-BR': 'Transcrição de uma sessão de RPG de fantasia. '
+        + 'Os personagens falam de magia, feitiços, masmorras e aventuras.',
+};
 
 /** ISO language code for Whisper (e.g. 'it', 'en', 'pt'). */
 export function whisperLanguage(locale: Locale): string {
@@ -189,7 +219,7 @@ const EVENT_TYPE_LABEL_KEYS: Record<string, MessageKey> = {
     VISIT: 'enum.VISIT', DISCOVERY: 'enum.DISCOVERY',
     // Fazioni
     REPUTATION_CHANGE: 'enum.REPUTATION_CHANGE', MEMBER_JOIN: 'enum.MEMBER_JOIN',
-    MEMBER_LEAVE: 'enum.MEMBER_LEAVE',
+    MEMBER_LEAVE: 'enum.MEMBER_LEAVE', INITIAL_ALIGNMENT: 'enum.INITIAL_ALIGNMENT',
     // Generici
     NOTE: 'enum.NOTE', UPDATE: 'enum.UPDATE', MANUAL_UPDATE: 'enum.MANUAL_UPDATE',
     EVENT: 'enum.EVENT', RECONCILED: 'enum.RECONCILED',
@@ -198,6 +228,8 @@ const EVENT_TYPE_LABEL_KEYS: Record<string, MessageKey> = {
     SUPERNATURAL: 'enum.SUPERNATURAL', MYTH: 'enum.MYTH', RELIGION: 'enum.RELIGION',
     BIRTH: 'enum.BIRTH', CONSTRUCTION: 'enum.CONSTRUCTION', GENERIC: 'enum.GENERIC',
     DISASTER: 'enum.DISASTER',
+    // Artifact statuses
+    FUNCTIONAL: 'enum.FUNCTIONAL', SEALED: 'enum.SEALED', DORMANT: 'enum.DORMANT',
     // Stati NPC
     ALIVE: 'enum.ALIVE', DEAD: 'enum.DEAD', MISSING: 'enum.MISSING',
     UNKNOWN: 'enum.UNKNOWN',

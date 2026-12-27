@@ -1,4 +1,4 @@
-import type { CrudEntityType, EntityRow } from '../api/types';
+import type { CrudEntityType, EntityRow, SessionSummary } from '../api/types';
 import type { Messages } from '../i18n/messages';
 
 /**
@@ -10,7 +10,8 @@ import type { Messages } from '../i18n/messages';
  * validates everything anyway: the copy here only serves to build the form and
  * to give an error before the round-trip.
  */
-export type FormFieldType = 'text' | 'longtext' | 'enum' | 'int' | 'bool' | 'stringList';
+/** `session` is a text field on the wire, picked from the campaign's sessions. */
+export type FormFieldType = 'text' | 'longtext' | 'enum' | 'int' | 'bool' | 'stringList' | 'session';
 
 export interface FormFieldSpec {
     key: string;
@@ -24,6 +25,14 @@ export interface FormFieldSpec {
     max?: number;
     /** Textarea rows; only for `longtext`. */
     rows?: number;
+    /**
+     * A line under the field, for a choice whose consequence is not visible from its label.
+     *
+     * There is exactly one so far, and it earns it: the ownership checkbox decides whether the
+     * AI may ever rewrite this description again, and until now that decision was taken by the
+     * act of saving, silently and with no way back.
+     */
+    hintKey?: keyof Messages['crud'];
 }
 
 const NPC_STATUSES = ['ALIVE', 'DEAD', 'MISSING'] as const;
@@ -47,36 +56,43 @@ export const ENTITY_FORM_FIELDS: Record<CrudEntityType, readonly FormFieldSpec[]
         { key: 'status', type: 'enum', labelKey: 'status', values: NPC_STATUSES },
         { key: 'role', type: 'text', labelKey: 'role', maxLength: 120 },
         { key: 'description', type: 'longtext', labelKey: 'description', rows: 7 },
+        { key: 'description_is_manual', type: 'bool', labelKey: 'descriptionIsManual', hintKey: 'descriptionOwnershipHint' },
         { key: 'aliases', type: 'stringList', labelKey: 'aliases' },
     ],
     locations: [
         { key: 'macro_location', type: 'text', labelKey: 'region', required: true, maxLength: 160 },
         { key: 'micro_location', type: 'text', labelKey: 'place', required: true, maxLength: 160 },
         { key: 'description', type: 'longtext', labelKey: 'description', rows: 7 },
+        { key: 'description_is_manual', type: 'bool', labelKey: 'descriptionIsManual', hintKey: 'descriptionOwnershipHint' },
     ],
     factions: [
         { key: 'name', type: 'text', labelKey: 'name', required: true, maxLength: 160 },
         { key: 'type', type: 'enum', labelKey: 'type', values: FACTION_TYPES },
         { key: 'status', type: 'enum', labelKey: 'status', values: FACTION_STATUSES },
         { key: 'description', type: 'longtext', labelKey: 'description', rows: 7 },
+        { key: 'description_is_manual', type: 'bool', labelKey: 'descriptionIsManual', hintKey: 'descriptionOwnershipHint' },
     ],
     quests: [
         { key: 'title', type: 'text', labelKey: 'title', required: true, maxLength: 160 },
         { key: 'status', type: 'enum', labelKey: 'status', required: true, values: QUEST_STATUSES },
         { key: 'type', type: 'enum', labelKey: 'type', required: true, values: QUEST_TYPES },
         { key: 'description', type: 'longtext', labelKey: 'description', rows: 7 },
+        { key: 'description_is_manual', type: 'bool', labelKey: 'descriptionIsManual', hintKey: 'descriptionOwnershipHint' },
     ],
     inventory: [
         { key: 'item_name', type: 'text', labelKey: 'item', required: true, maxLength: 160 },
         { key: 'quantity', type: 'int', labelKey: 'quantity', min: 0, max: 1000000 },
         { key: 'category', type: 'enum', labelKey: 'type', values: INVENTORY_CATEGORIES },
+        { key: 'session_id', type: 'session', labelKey: 'session' },
         { key: 'description', type: 'longtext', labelKey: 'description', rows: 6 },
+        { key: 'description_is_manual', type: 'bool', labelKey: 'descriptionIsManual', hintKey: 'descriptionOwnershipHint' },
         { key: 'notes', type: 'longtext', labelKey: 'notes', rows: 3, maxLength: 4000 },
     ],
     artifacts: [
         { key: 'name', type: 'text', labelKey: 'name', required: true, maxLength: 160 },
         { key: 'status', type: 'enum', labelKey: 'status', values: ARTIFACT_STATUSES },
         { key: 'description', type: 'longtext', labelKey: 'description', rows: 6 },
+        { key: 'description_is_manual', type: 'bool', labelKey: 'descriptionIsManual', hintKey: 'descriptionOwnershipHint' },
         { key: 'effects', type: 'longtext', labelKey: 'effects', rows: 3, maxLength: 4000 },
         { key: 'is_cursed', type: 'bool', labelKey: 'curse' },
         { key: 'curse_description', type: 'longtext', labelKey: 'curse', rows: 3, maxLength: 4000 },
@@ -88,6 +104,7 @@ export const ENTITY_FORM_FIELDS: Record<CrudEntityType, readonly FormFieldSpec[]
         { key: 'name', type: 'text', labelKey: 'name', required: true, maxLength: 160 },
         { key: 'status', type: 'enum', labelKey: 'status', values: BESTIARY_STATUSES },
         { key: 'description', type: 'longtext', labelKey: 'description', rows: 6 },
+        { key: 'description_is_manual', type: 'bool', labelKey: 'descriptionIsManual', hintKey: 'descriptionOwnershipHint' },
         { key: 'abilities', type: 'stringList', labelKey: 'abilities' },
         { key: 'weaknesses', type: 'stringList', labelKey: 'weaknesses' },
         { key: 'resistances', type: 'stringList', labelKey: 'resistances' },
@@ -99,6 +116,17 @@ export const ENTITY_FORM_FIELDS: Record<CrudEntityType, readonly FormFieldSpec[]
         { key: 'year', type: 'int', labelKey: 'year', min: -100000, max: 100000 },
     ],
 };
+
+/** A session names itself by its number; one not yet numbered names its date. */
+export function sessionOptionLabel(
+    session: SessionSummary,
+    sessionWord: string,
+    locale: string,
+): string {
+    return session.session_number == null
+        ? new Date(session.start_time).toLocaleDateString(locale)
+        : `${sessionWord} ${session.session_number}`;
+}
 
 /** A field's value as the form handles it: always a string. */
 export type FormValues = Record<string, string>;

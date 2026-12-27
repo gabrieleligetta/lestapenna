@@ -61,6 +61,20 @@ const OPENAI_PRICING: Record<string, { input: number; output: number; cachedInpu
  * USD per minute of audio.
  */
 export const TRANSCRIPTION_PRICING: Record<string, number> = {
+    // Gemini bills audio as input tokens rather than by the minute, so these are
+    // the published per-1M audio-input rates times the 1920 tokens/minute that
+    // `modelCatalogRefresh.ts` uses for the same conversion — the nightly refresh
+    // overwrites them with the identical figure when it can reach the network.
+    // They are committed because Gemini is now the only transcription provider
+    // offered: without them a self-hoster with no outbound network is told the
+    // price of their one option is unknown.
+    'gemini-3.1-flash-lite': 0.00096,
+    'gemini-3.6-flash': 0.00144,
+    'gemini-3-flash-preview': 0.00192,
+    // OpenAI is no longer offered (see `AI_PROVIDERS`), but a self-hoster can
+    // still force it from `ai.config.json`, and a price we know is better than a
+    // null. `gpt-transcribe` is the cheap one of the family and was missing.
+    'gpt-transcribe': 0.0045,
     'gpt-4o-mini-transcribe': 0.003,
     'gpt-4o-transcribe': 0.006,
     'whisper-1': 0.006,
@@ -69,19 +83,6 @@ export const TRANSCRIPTION_PRICING: Record<string, number> = {
 /** Per-minute rate of a transcription model, or `null` when we do not know it. */
 export function resolveTranscriptionPricing(model: string): number | null {
     return TRANSCRIPTION_PRICING[model] ?? null;
-}
-
-/**
- * Cost of a cloud transcription.
- *
- * On the table's own hardware it is €0 — and that should be stated, not
- * omitted: it still costs time and electricity, and the user must be able to
- * compare the two routes.
- */
-export function calculateTranscriptionCost(model: string, audioSeconds: number): number | null {
-    const perMinute = resolveTranscriptionPricing(model);
-    if (perMinute === null) return null;
-    return (audioSeconds / 60) * perMinute;
 }
 
 /**
@@ -138,16 +139,46 @@ export function resolveImagePricing(model: string): number | null {
 }
 
 /**
- * Cost of generating `images` pictures with a model.
+ * $ per million cached tokens per hour of storage, for the models that offer an explicit cache.
  *
- * `null`, never 0, when the rate is unknown: on the most expensive click in the
- * product, answering "free" to "we do not know" would be the worst possible
- * place to do it.
+ * The third unit in this file, after tokens and images, and the only one billed by *time*: an
+ * explicit Gemini cache costs its creation at the full input rate, a tenth of that on every reuse
+ * — which the ordinary `cachedInput` rate already covers — and this, for as long as it lives.
+ * Nothing else in the pipeline works that way, which is exactly why it would otherwise have gone
+ * unreported: no token count anywhere would have contained it.
+ *
+ * Gemini API rates, valid through 2026-12-31.
  */
-export function calculateImageCost(model: string, images: number): number | null {
-    const perImage = resolveImagePricing(model);
-    if (perImage === null) return null;
-    return perImage * images;
+export const CACHE_STORAGE_PRICING: Record<string, number> = {
+    'gemini-3.7-flash': 0.50,
+    'gemini-3.6-flash': 1.00,
+    'gemini-3.5-flash': 1.00,
+    'gemini-3.1-pro': 4.50,
+    'gemini-3.1-flash-lite': 1.00,
+    'gemini-2.5-flash': 1.00,
+    'gemini-2.5-pro': 4.50,
+};
+
+/** Storage rate of a model's explicit cache, or `null` when we do not know it. */
+export function resolveCacheStoragePricing(model: string): number | null {
+    const exact = CACHE_STORAGE_PRICING[model];
+    if (exact !== undefined) return exact;
+    const key = Object.keys(CACHE_STORAGE_PRICING).find(k => model.startsWith(k));
+    return key !== undefined ? CACHE_STORAGE_PRICING[key] : null;
+}
+
+/**
+ * What holding `tokens` in an explicit cache for `seconds` costs.
+ *
+ * `null`, never 0, when the rate is unknown — the same rule as `resolveImagePricing`, and it
+ * matters more here than the amounts suggest: these are fractions of a cent per session, and a
+ * silent 0 would be indistinguishable from the truth for a long time, right up until a table
+ * leaves a cache alive for an hour and wonders where the charge came from.
+ */
+export function calculateCacheStorageCost(model: string, tokens: number, seconds: number): number | null {
+    const perMillionHour = resolveCacheStoragePricing(model);
+    if (perMillionHour === null) return null;
+    return (tokens / 1_000_000) * perMillionHour * (seconds / 3600);
 }
 
 export interface ModelPricing {
@@ -157,10 +188,19 @@ export interface ModelPricing {
 }
 
 /**
- * Resolves the $/1M token rates for a model (exact match, then prefix).
- * Exposed separately from calculateCost() so callers (e.g. Monitor) can record the
- * applied rates alongside the cost — OPENAI_PRICING is a mutable table and a future
- * price change must not alter an already computed historical cost.
+ * Resolves the $/1M token rates for a model from THIS table (exact match, then
+ * prefix), or null when the table has nothing on it.
+ *
+ * Not a general answer to "what does this model cost": this is the committed
+ * fallback, and `services/pricingSource.ts#resolvePricingFor` is the way in —
+ * it asks the nightly `model_catalog` first (which knows models released after
+ * this file was last edited), honours a rate the table declared for itself, and
+ * tells free from subscription from unknown. Callers that came straight here
+ * priced a model this deployment actually uses at $0.00.
+ *
+ * Exposed separately so callers can record the applied rates alongside the cost:
+ * OPENAI_PRICING is mutable and a future price change must not alter an already
+ * computed historical cost.
  */
 export function resolvePricing(model: string): ModelPricing | null {
     const pricing = OPENAI_PRICING[model];
@@ -170,21 +210,11 @@ export function resolvePricing(model: string): ModelPricing | null {
     return key ? OPENAI_PRICING[key] : null;
 }
 
-export function calculateCost(
-    model: string,
-    inputTokens: number,
-    outputTokens: number,
-    cachedInputTokens: number = 0
-): number {
-    const pricing = resolvePricing(model);
-    if (!pricing) {
-        console.warn(`[Cost] Pricing non disponibile per: ${model}`);
-        return 0;
-    }
-
-    const inputCost = (inputTokens / 1_000_000) * pricing.input;
-    const cachedCost = (cachedInputTokens / 1_000_000) * pricing.cachedInput;
-    const outputCost = (outputTokens / 1_000_000) * pricing.output;
-
-    return inputCost + cachedCost + outputCost;
-}
+/*
+ * `calculateCost` used to live here and is deliberately gone: it returned 0 for a
+ * model it could not price, which is how spend at an unknown rate became
+ * indistinguishable from spend on the table's own hardware. Its replacement is
+ * `costUsdFor` in services/pricingSource.ts, which returns null and carries a
+ * `PricingSource` alongside. Do not reintroduce a helper that answers "free" to
+ * "I don't know" — `resolveImagePricing` above is the shape to copy.
+ */

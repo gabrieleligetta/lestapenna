@@ -9,6 +9,8 @@
  * stays invisible until somebody opts it in.
  */
 
+import { isHandWritten } from '../../../services/descriptionOwnership';
+
 /** Narrow an arbitrary repository row down to the whitelisted keys. */
 export function pick<T extends object, K extends readonly (keyof T & string)[]>(
     row: T,
@@ -19,6 +21,11 @@ export function pick<T extends object, K extends readonly (keyof T & string)[]>(
         out[field] = row[field];
     }
     return out;
+}
+
+/** Whether a person wrote this entity's prose, as a fact the client can show. */
+export function descriptionOwnership(row: Record<string, unknown>): { description_is_manual: boolean } {
+    return { description_is_manual: isHandWritten(row) };
 }
 
 export const NPC_FIELDS = [
@@ -78,6 +85,7 @@ export const INVENTORY_FIELDS = [
     'quantity',
     'category',
     'notes',
+    'session_id',
     'last_updated',
     'is_artifact',
     'artifact_short_id',
@@ -94,7 +102,6 @@ export const ARTIFACT_FIELDS = [
     'is_cursed',
     'curse_description',
     'owner_type',
-    'owner_id',
     'owner_name',
     'location_macro',
     'location_micro',
@@ -117,7 +124,10 @@ export const BESTIARY_FIELDS = [
 ] as const;
 
 export const CHARACTER_FIELDS = [
+    'id',
+    'short_id',
     'user_id',
+    'status',
     'character_name',
     'race',
     'class',
@@ -136,16 +146,4 @@ export const TIMELINE_FIELDS = [
     'description',
     'session_id',
     'timestamp',
-] as const;
-
-/** Weights exist only on npc/character/faction history: elsewhere they stay null. */
-export const HISTORY_EVENT_FIELDS = [
-    'id',
-    'description',
-    'event_type',
-    'session_id',
-    'timestamp',
-    'is_manual',
-    'moral_weight',
-    'ethical_weight',
 ] as const;

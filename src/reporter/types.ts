@@ -2,13 +2,6 @@
  * Reporter Types
  */
 
-import { SessionMetrics } from '../monitor';
-
-export interface RecipientConfig {
-    envVarName: string;
-    fallbackEnvVar?: string;
-}
-
 export interface AggregatedCostByPhase {
     phase: string;
     models: string[];          // Every model used in this phase
@@ -21,7 +14,12 @@ export interface AggregatedCostByPhase {
 }
 
 export interface ArchiveResult {
-    raw: string;
+    /**
+     * Absent for a session whose raw text has been archived and cleared from the
+     * database: the file already exists on the bucket and rebuilding it from
+     * empty columns would overwrite it with a page of «not available».
+     */
+    raw?: string;
     cleaned: string;
     summary?: string;
 }

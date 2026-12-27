@@ -27,6 +27,8 @@ interface Declared {
     exportName: string;
     name: string;
     aliases: string[];
+    /** The aliases Discord publishes as commands of their own. */
+    slashAliases: string[];
     category?: CommandCategory;
     descriptionKey?: string;
     adminOnly: boolean;
@@ -61,9 +63,13 @@ function declaredCommands(): Declared[] {
                 const name = body.match(/name:\s*'([^']+)'/);
                 if (!name) continue;
                 const aliases = body.match(/aliases:\s*\[([^\]]*)\]/);
+                const slashAliases = body.match(/slashAliases:\s*\[([^\]]*)\]/);
                 out.push({
                     exportName: m[1],
                     name: name[1],
+                    slashAliases: slashAliases
+                        ? slashAliases[1].split(',').map(s => s.trim().replace(/'/g, '')).filter(Boolean)
+                        : [],
                     aliases: aliases
                         ? aliases[1].split(',').map(s => s.trim().replace(/'/g, '')).filter(Boolean)
                         : [],
@@ -88,7 +94,7 @@ const CATEGORY_TITLES: Record<CommandCategory, string> = {
     campagna: '🗺️ Campaigns',
     admin: '⚙️ Settings',
     meta: '💛 About Lestapenna',
-    dev: '⚠️ Danger zone',
+    dev: '🛠️ Maintenance',
 };
 
 function permission(cmd: Declared): string {
@@ -111,7 +117,7 @@ function main(): void {
         '> Do not edit by hand: the previous version of this file was written by',
         '> hand and ended up documenting commands that no longer existed.',
         '',
-        `All commands use the \`$\` prefix. ${commands.length} commands, `
+        `All commands are slash commands. ${commands.length} commands, `
         + `in ${CATEGORY_ORDER.length} groups.`,
         '',
     ];
@@ -122,21 +128,21 @@ function main(): void {
 
         lines.push(`## ${CATEGORY_TITLES[category]}`, '');
         if (category === 'dev') {
-            lines.push('> These are destructive or maintenance commands. They ask for',
-                '> confirmation, but they cannot be undone.', '');
+            lines.push('> Narrow repair commands for a session in this Discord server.', '');
         }
         lines.push('| Command | Also | Who | What it does |', '| :--- | :--- | :--- | :--- |');
         for (const cmd of inCategory) {
-            const aliases = cmd.aliases.length ? cmd.aliases.map(a => `\`$${a}\``).join(', ') : '—';
+            // Only what Discord publishes: the other aliases route but cannot be typed.
+            const aliases = cmd.slashAliases.length ? cmd.slashAliases.map((a: string) => `\`/${a}\``).join(', ') : '—';
             const description = cmd.descriptionKey ? dict[cmd.descriptionKey] ?? '' : '';
-            lines.push(`| \`$${cmd.name}\` | ${aliases} | ${permission(cmd)} | ${description} |`);
+            lines.push(`| \`/${cmd.name}\` | ${aliases} | ${permission(cmd)} | ${description} |`);
         }
         lines.push('');
     }
 
     lines.push('---', '',
-        'Type `$help` in Discord for the same list, browsable and in your',
-        'server’s language, or `$help <command>` for one command in detail.', '');
+        'Type `/help` in Discord for the same list, browsable and in your',
+        'server’s language, or `/help <command>` for one command in detail.', '');
 
     fs.writeFileSync(OUTPUT, lines.join('\n'), 'utf8');
     console.log(`COMMANDS.md rigenerato: ${commands.length} comandi.`);

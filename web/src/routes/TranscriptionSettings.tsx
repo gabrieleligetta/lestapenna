@@ -1,137 +1,174 @@
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
     useProviderModels,
+    useRemotePcStatus,
     useRemoteWhisperModels,
     useTranscriptionActions,
     useTranscriptionSettings,
-    useWakeMethods,
 } from '../api/hooks';
-import type {
-    AiCredentialStatus,
-    AiModelOption,
-    TranscriptionEngine,
-    WakeMethod,
-} from '../api/types';
+import type { AiCredentialStatus, AiModelOption } from '../api/types';
 import { ModelSelect } from '../components/ModelSelect';
+import { NodeHardwareLine, nodeVramFreeMb } from '../components/NodeHardware';
 import { useT } from '../i18n';
+import { Badge } from '../components/Badge';
 import { FormFeedback } from '../components/FormFeedback';
-import { providerAvailability } from '../components/aiProviders';
-import { RemotePcPanel } from '../components/RemotePcPanel';
+import { verifiedProviders } from '../components/aiProviders';
+import { ErrorState, Loading } from '../components/StateViews';
 
 /** Hours of speech in a typical session, for the estimate. */
 const TYPICAL_SESSION_HOURS = 4;
 
 /**
- * How this table turns audio into text.
+ * Where this table's audio goes to become text.
  *
- * The two routes never cross on their own: falling back from a switched-off PC
- * to a paid model would spend money nobody authorized, over a fault that is
- * often solved by turning a computer on. That is why the choice is exclusive
- * and switching the PC on is a button of its own.
+ * Two questions, in the order they actually depend on each other: first **who**
+ * transcribes — a machine of yours, Gemini, OpenAI — and only then how that
+ * one does it. They used to be one flat list of three, which put "a Gemini
+ * batch job" beside "my own computer" as if they were comparable choices, and
+ * offered a Gemini-only mode to a table that had chosen OpenAI.
+ *
+ * The stored shape is unchanged: `engine` plus `cloud.provider` already say all
+ * of this, so the two steps are read back out of them rather than stored twice.
+ *
+ * The two routes never cross on their own: falling back from a switched-off
+ * machine to a paid model would spend money nobody authorized, over a fault
+ * that is often solved by switching a computer on.
  */
+type Destination = 'remote' | 'gemini' | 'openai' | '';
+
 export function TranscriptionSettings({
-    guildId, readOnly, credentials,
+    guildId, readOnly, credentials, inWizard = false,
 }: {
     guildId: string;
     readOnly: boolean;
-    /** What the table has a key for. Decides which cloud models are offered. */
+    /** What the table has a key for. Decides which cloud providers are offered. */
     credentials: AiCredentialStatus[];
+    /**
+     * Whether this is the setup wizard, which changes two things.
+     *
+     * It heads its own step, so the section does not repeat the title and the
+     * same sentence underneath it. It starts with direct transcription;
+     * Batch needs a paid Gemini project confirmed in the settings page.
+     *
+     * Same shape as `StorageSettings`, which takes the wizard's `step` and
+     * drops its own heading for it.
+     */
+    inWizard?: boolean;
 }) {
     const t = useT();
     const settings = useTranscriptionSettings(guildId);
-    const methods = useWakeMethods(guildId);
     const actions = useTranscriptionActions(guildId);
 
-    const [engine, setEngine] = useState<TranscriptionEngine | ''>('');
-    const [url, setUrl] = useState('');
-    const [mac, setMac] = useState('');
-    const [wakeMethodId, setWakeMethodId] = useState('udp');
-    const [wakeOptions, setWakeOptions] = useState<Record<string, string>>({});
-    const [shutdown, setShutdown] = useState(false);
-    const [cloudModel, setCloudModel] = useState('gpt-4o-mini-transcribe');
+    const [destination, setDestination] = useState<Destination>('');
+    /**
+     * Gemini's second question, and only Gemini's: it is the one with a Batch API.
+     */
+    const [geminiMode, setGeminiMode] = useState<'cloud' | 'batch'>('cloud');
+    const [batchPaidConfirmed, setBatchPaidConfirmed] = useState(false);
+    const [cloudModel, setCloudModel] = useState('');
+    const [cloudConcurrency, setCloudConcurrency] = useState(2);
+    const [batchModel, setBatchModel] = useState('');
     const [remoteModel, setRemoteModel] = useState('');
-    const [tokenDraft, setTokenDraft] = useState('');
-    const [shutdownTokenDraft, setShutdownTokenDraft] = useState('');
     const [saved, setSaved] = useState(false);
 
     useEffect(() => {
         const data = settings.data;
         if (!data) return;
-        setEngine(data.engine ?? '');
-        setUrl(data.remote.url ?? '');
-        setMac(data.remote.wake.mac_address ?? '');
-        setWakeMethodId(data.remote.wake.method);
-        setWakeOptions(
-            Object.fromEntries(
-                Object.entries(data.remote.wake.options).map(([key, value]) => [key, String(value ?? '')]),
-            ),
-        );
-        setShutdown(data.remote.shutdown_enabled);
+        // Read the two steps back out of the one stored engine.
+        if (data.engine === 'remote') setDestination('remote');
+        else if (data.engine === 'batch') { setDestination('gemini'); setGeminiMode('batch'); }
+        else if (data.engine === 'cloud') { setDestination(data.cloud.provider === 'gemini' ? 'gemini' : 'openai'); setGeminiMode('cloud'); }
+        else setDestination('');
+        setBatchPaidConfirmed(data.batch_paid_confirmed);
         setCloudModel(data.cloud.model);
+        setCloudConcurrency(data.cloud.concurrency);
+        setBatchModel(data.batch.model);
         setRemoteModel(data.remote.model ?? '');
     }, [settings.data]);
 
-    // Both providers, because the choice of transcription model is exactly
-    // where a table on Gemini may still want OpenAI's dedicated endpoint — or
-    // the other way round, to keep a single key for the whole flow.
     const openaiModels = useProviderModels(guildId, 'openai');
     const geminiModels = useProviderModels(guildId, 'gemini');
-    const remoteModels = useRemoteWhisperModels(guildId, engine === 'remote');
+    const remoteModels = useRemoteWhisperModels(guildId, destination === 'remote');
+    // A table can run the companion app for Ollama alone and never install a
+    // speech model. Offering it as a place to transcribe would be offering
+    // sessions that quietly never get transcribed.
+    const machine = useRemotePcStatus(guildId, true);
+    const machineCanTranscribe = machine.data?.capabilities?.asr !== false;
 
     // Only what this table has a key for: a cloud model on a provider it cannot
     // authenticate against is audio nobody will transcribe, discovered after the
     // session rather than here.
-    const usableProviders = new Set(
-        providerAvailability(credentials)
-            .filter((entry) => entry.usable)
-            .map((entry) => entry.provider),
-    );
-    const cloudModels: AiModelOption[] = [
-        ...(usableProviders.has('openai') ? openaiModels.data?.transcription ?? [] : []),
-        ...(usableProviders.has('gemini') ? geminiModels.data?.transcription ?? [] : []),
-    ];
-    const installedModels: AiModelOption[] = (remoteModels.data?.models ?? []).map((id) => ({
-        id,
+    const usableProviders = new Set(verifiedProviders(credentials, ['openai', 'gemini']));
+    const geminiOptions = geminiModels.data?.transcription ?? [];
+    const openaiOptions = openaiModels.data?.transcription ?? [];
+    const cloudOptions = destination === 'openai' ? openaiOptions : geminiOptions;
+
+    const installedModels: AiModelOption[] = (remoteModels.data?.models ?? []).map((model) => ({
+        id: model.id,
         label: null,
-        recommended: id === remoteModels.data?.current,
+        recommended: model.id === remoteModels.data?.current,
         input_per_million: null,
         output_per_million: null,
         per_minute_usd: null,
         per_image_usd: null,
         context_tokens: null,
         runs_on_your_hardware: true,
+        included_in_subscription: false,
+        size_on_disk_mb: model.size_on_disk_mb,
     }));
 
-    if (!settings.data) return null;
+    if (settings.isLoading) return <Loading />;
+    if (settings.isError && !settings.data) {
+        return <ErrorState error={settings.error} onRetry={() => settings.refetch()} />;
+    }
+    if (!settings.data) return <ErrorState onRetry={() => settings.refetch()} />;
     const data = settings.data;
-    const method: WakeMethod | undefined = methods.data?.find((entry) => entry.id === wakeMethodId);
     const disabled = readOnly || actions.busy;
+
+    /** Moving to another provider carries a model that provider does not have. */
+    function chooseDestination(next: Destination) {
+        setDestination(next);
+        if (next === 'openai' || next === 'gemini') {
+            const options = next === 'openai' ? openaiOptions : geminiOptions;
+            if (options.length > 0 && !options.some((option) => option.id === cloudModel)) {
+                setCloudModel(options[0].id);
+            }
+        }
+    }
 
     async function save() {
         setSaved(false);
+        const engine = destination === 'remote'
+            ? 'remote'
+            : destination === 'gemini' && geminiMode === 'batch'
+                ? 'batch'
+                : destination === '' ? null : 'cloud';
         const result = await actions.save({
-            engine: engine === '' ? null : engine,
-            remote_url: url.trim() || null,
-            shutdown_enabled: shutdown,
-            wake: {
-                mac_address: mac.trim() || null,
-                method: wakeMethodId,
-                options: wakeOptions,
-            },
-            // The provider is not sent: the server infers it from the model,
-            // and it is the only side that knows the refreshed catalogue.
-            ...(cloudModel.trim() ? { cloud_model: cloudModel.trim() } : {}),
-            remote_model: remoteModel.trim() || null,
+            engine,
+            batch_paid_confirmed: batchPaidConfirmed,
+            ...(engine === 'cloud' && cloudModel.trim()
+                ? { cloud_model: cloudModel.trim(), cloud_concurrency: cloudConcurrency }
+                : {}),
+            ...(engine === 'batch' && batchModel.trim() ? { batch_model: batchModel.trim() } : {}),
+            ...(engine === 'remote' ? { remote_model: remoteModel.trim() || null } : {}),
         });
         if (result) setSaved(true);
     }
 
     const perMinute = data.cloud_usd_per_minute;
 
+    // The `id` is named so a campaign — which can only *report* the engine —
+    // can send whoever wants to change it to the exact place where it changes.
     return (
-        <section className="settings-section">
-            <h2>{t.transcription.title}</h2>
-            <p className="settings-hint">{t.transcription.intro}</p>
+        <section className="settings-section" id="transcription">
+            {/* The wizard heads its own step, and says the same thing there. */}
+            {!inWizard && (
+                <>
+                    <h2>{t.transcription.title}</h2>
+                    <p className="settings-hint">{t.transcription.intro}</p>
+                </>
+            )}
 
             {!data.usable && (
                 <p className="form-error" role="alert">
@@ -140,216 +177,214 @@ export function TranscriptionSettings({
             )}
 
             <fieldset className="ai-tier">
-                <legend>{t.transcription.title}</legend>
+                <legend>{t.transcription.destinationTitle}</legend>
 
                 <label className="settings-form__check">
                     <input
                         type="radio"
-                        name="transcription-engine"
-                        checked={engine === 'remote'}
-                        disabled={disabled}
-                        onChange={() => setEngine('remote')}
+                        name="transcription-destination"
+                        checked={destination === 'remote'}
+                        disabled={disabled || !machineCanTranscribe}
+                        onChange={() => chooseDestination('remote')}
                     />
                     <span>
-                        {t.transcription.engineRemote}
-                        <small>{t.transcription.engineRemoteHint}</small>
+                        {t.transcription.destRemote}{' '}
+                        <Badge tone="warning">{t.transcription.experimental}</Badge>
+                        <small>
+                            {machineCanTranscribe ? t.transcription.destRemoteHint : (
+                                <>
+                                    {/* Saying why it cannot be picked and stopping
+                                        there leaves the reader to find the page
+                                        that fixes it. A model is installed from
+                                        the machine's own page. */}
+                                    {t.transcription.destRemoteNoAsr}{' '}
+                                    <Link to={`/guilds/${guildId}/remote`}>
+                                        {t.transcription.configureRemote}
+                                    </Link>
+                                </>
+                            )}
+                        </small>
                     </span>
                 </label>
 
-                <label className="settings-form__check">
-                    <input
-                        type="radio"
-                        name="transcription-engine"
-                        checked={engine === 'cloud'}
-                        disabled={disabled}
-                        onChange={() => setEngine('cloud')}
-                    />
-                    <span>
-                        {t.transcription.engineCloud}
-                        <small>{t.transcription.engineCloudHint}</small>
-                    </span>
-                </label>
+                {/* A provider without a key is not a choice, it is a session
+                    nobody transcribes — found out afterwards. */}
+                {usableProviders.has('gemini') && (
+                    <label className="settings-form__check">
+                        <input
+                            type="radio"
+                            name="transcription-destination"
+                            checked={destination === 'gemini'}
+                            disabled={disabled}
+                            onChange={() => chooseDestination('gemini')}
+                        />
+                        <span>
+                            {t.transcription.destGemini}
+                            <small>{t.transcription.destGeminiHint}</small>
+                        </span>
+                    </label>
+                )}
+
+                {usableProviders.has('openai') && (
+                    <label className="settings-form__check">
+                        <input
+                            type="radio"
+                            name="transcription-destination"
+                            checked={destination === 'openai'}
+                            disabled={disabled}
+                            onChange={() => chooseDestination('openai')}
+                        />
+                        <span>
+                            {t.transcription.destOpenai}
+                            <small>{t.transcription.destOpenaiHint}</small>
+                        </span>
+                    </label>
+                )}
             </fieldset>
 
-            {engine === 'remote' && (
+            {/* The machine itself is configured on its own page: here a table
+                only decides whether to send its audio there. */}
+            {destination === 'remote' && (
                 <>
+                    {remoteModels.isError && !remoteModels.data && (
+                        <ErrorState error={remoteModels.error} onRetry={() => remoteModels.refetch()} />
+                    )}
                     <label>
-                        <span>{t.transcription.machineUrl}</span>
-                        <input
-                            value={url}
-                            disabled={disabled}
-                            placeholder="http://100.x.y.z:3001"
-                            onChange={(event) => setUrl(event.target.value)}
-                        />
-                        <small>{t.transcription.machineUrlHint}</small>
-                    </label>
-
-                    <label>
-                        <span>{t.transcription.authToken}</span>
-                        <div className="ai-credential__row">
-                            <input
-                                type="password"
-                                value={tokenDraft}
-                                autoComplete="off"
-                                disabled={disabled}
-                                onChange={(event) => setTokenDraft(event.target.value)}
-                            />
-                            <button
-                                type="button"
-                                disabled={disabled || tokenDraft.trim() === ''}
-                                onClick={async () => {
-                                    await actions.saveAuthToken(tokenDraft.trim());
-                                    setTokenDraft('');
-                                }}
-                            >
-                                {t.aiSettings.saveKey}
-                            </button>
-                        </div>
-                        <small>{t.transcription.authTokenHint}</small>
-                        {data.remote.auth_token_configured && (
-                            <small className="status">{t.transcription.authTokenConfigured}</small>
-                        )}
-                    </label>
-
-                    <label>
-                        <span>{t.campaignTranscription.model}</span>
+                        <span>{t.transcription.model}</span>
                         <ModelSelect
                             value={remoteModel}
                             options={installedModels}
                             disabled={disabled}
+                            // Read off the machine itself, so the list is the
+                            // whole truth: a name typed here could only be one
+                            // that is not installed.
+                            allowCustom={false}
                             allowEmpty
-                            emptyLabel={t.aiSettings.useDefault}
+                            emptyLabel={t.transcription.machineModelDefault}
                             onChange={setRemoteModel}
+                            vramFreeMb={nodeVramFreeMb(machine.data)}
                         />
+                        <NodeHardwareLine status={machine.data} />
                         {/* The machine being off is its normal state, not an
                             error: a choice made now still saves. */}
                         {remoteModels.data?.reason === 'UNREACHABLE' && (
-                            <small>{t.campaignTranscription.pcOff}</small>
+                            <small>{t.transcription.pcOff}</small>
                         )}
                         {remoteModels.data?.reason === 'UNAUTHORIZED' && (
-                            <small className="form-error">{t.campaignTranscription.pcUnauthorized}</small>
+                            <small className="form-error">{t.transcription.pcUnauthorized}</small>
+                        )}
+                        {/* The one reason that used to render nothing, leaving an
+                            empty select with no account of itself. */}
+                        {remoteModels.data?.reason === 'NOT_CONFIGURED' && (
+                            <small>{t.transcription.machineNotConfigured}</small>
                         )}
                     </label>
-
                     <p className="settings-hint">{t.transcription.freeOnOwnMachine}</p>
+                    <p>
+                        <Link to={`/guilds/${guildId}/remote`}>{t.transcription.configureRemote}</Link>
+                    </p>
+                </>
+            )}
 
-                    {/* The state of the machine, and the two buttons that change
-                        it, in one place. The old pair of buttons said nothing
-                        about the computer unless you pressed one of them. */}
-                    <RemotePcPanel
-                        guildId={guildId}
-                        enabled={engine === 'remote'}
-                        disabled={disabled}
-                        shutdownEnabled={shutdown}
-                        shutdownTokenConfigured={data.remote.shutdown_token_configured}
-                        canWake={mac.trim() !== ''}
-                    />
+            {/* Only Gemini has a Batch API, so only Gemini gets asked this —
+                and only where the question belongs. */}
+            {destination === 'gemini' && !inWizard && (
+                <fieldset className="ai-tier">
+                    <legend>{t.transcription.geminiModeTitle}</legend>
+
+                    <p className="settings-hint">{t.transcription.batchTierHint}</p>
 
                     <label className="settings-form__check">
                         <input
                             type="checkbox"
-                            checked={shutdown}
+                            checked={batchPaidConfirmed}
                             disabled={disabled}
-                            onChange={(event) => setShutdown(event.target.checked)}
+                            onChange={(event) => {
+                                setBatchPaidConfirmed(event.target.checked);
+                                if (!event.target.checked) setGeminiMode('cloud');
+                            }}
+                        />
+                        <span>{t.transcription.batchPaidConfirm}</span>
+                    </label>
+
+                    <label className="settings-form__check">
+                        <input
+                            type="radio"
+                            name="gemini-mode"
+                            checked={geminiMode === 'cloud'}
+                            disabled={disabled}
+                            onChange={() => setGeminiMode('cloud')}
                         />
                         <span>
-                            {t.transcription.shutdown}
-                            <small>{t.transcription.shutdownHint}</small>
+                            {t.transcription.engineCloud}
+                            <small>{t.transcription.engineCloudHint}</small>
                         </span>
                     </label>
 
-                    {/* Needed by both the automatic shutdown and the button
-                        above, and until now writable from nowhere: the vault key
-                        was read by the post-session shutdown and had no route. */}
-                    <label>
-                        <span>{t.remotePc.shutdownToken}</span>
-                        <div className="ai-credential__row">
-                            <input
-                                type="password"
-                                value={shutdownTokenDraft}
-                                autoComplete="off"
-                                disabled={disabled}
-                                onChange={(event) => setShutdownTokenDraft(event.target.value)}
-                            />
-                            <button
-                                type="button"
-                                disabled={disabled || shutdownTokenDraft.trim() === ''}
-                                onClick={async () => {
-                                    await actions.saveShutdownToken(shutdownTokenDraft.trim());
-                                    setShutdownTokenDraft('');
-                                }}
-                            >
-                                {t.aiSettings.saveKey}
-                            </button>
-                        </div>
-                        <small>{t.remotePc.shutdownTokenHint}</small>
-                        {data.remote.shutdown_token_configured && (
-                            <small className="status">{t.transcription.authTokenConfigured}</small>
-                        )}
+                    <label className="settings-form__check">
+                        <input
+                            type="radio"
+                            name="gemini-mode"
+                            checked={geminiMode === 'batch'}
+                            disabled={disabled || !batchPaidConfirmed}
+                            onChange={() => setGeminiMode('batch')}
+                        />
+                        <span>
+                            {t.transcription.engineBatch}
+                            <small>{t.transcription.engineBatchHint}</small>
+                        </span>
                     </label>
-
-                    <fieldset className="ai-tier">
-                        <legend>{t.transcription.wakeTitle}</legend>
-                        <p className="settings-hint">{t.transcription.wakeIntro}</p>
-
-                        <label>
-                            <span>{t.transcription.macAddress}</span>
-                            <input
-                                value={mac}
-                                disabled={disabled}
-                                placeholder="AA:BB:CC:DD:EE:FF"
-                                onChange={(event) => setMac(event.target.value)}
-                            />
-                            <small>{t.transcription.macAddressHint}</small>
-                        </label>
-
-                        <label>
-                            <span>{t.transcription.wakeMethod}</span>
-                            <select
-                                value={wakeMethodId}
-                                disabled={disabled}
-                                onChange={(event) => {
-                                    setWakeMethodId(event.target.value);
-                                    setWakeOptions({});
-                                }}
-                            >
-                                {(methods.data ?? []).map((entry) => (
-                                    <option key={entry.id} value={entry.id}>{entry.label}</option>
-                                ))}
-                            </select>
-                            {method && <small>{method.description}</small>}
-                        </label>
-
-                        {/* The method declares its own fields: this page
-                            knows nothing about routers, and adding one does
-                            not touch it. */}
-                        {method?.fields.map((field) => (
-                            <WakeFieldInput
-                                key={field.name}
-                                field={field}
-                                method={method.id}
-                                value={wakeOptions[field.name] ?? ''}
-                                configured={data.remote.wake.configured_secrets.includes(field.name)}
-                                disabled={disabled}
-                                onChange={(value) => setWakeOptions((current) => ({ ...current, [field.name]: value }))}
-                                onSaveSecret={(value) => actions.saveWakeSecret(method.id, field.name, value)}
-                            />
-                        ))}
-                    </fieldset>
-                </>
+                </fieldset>
             )}
 
-            {engine === 'cloud' && (
+            {destination === 'gemini' && geminiMode === 'batch' && (
+                geminiModels.isError && !geminiModels.data ? (
+                    <ErrorState error={geminiModels.error} onRetry={() => geminiModels.refetch()} />
+                ) : <label>
+                    <span>{t.transcription.batchModel}</span>
+                    <ModelSelect
+                        value={batchModel}
+                        options={geminiOptions}
+                        disabled={disabled}
+                        onChange={setBatchModel}
+                    />
+                    <small>{t.transcription.batchModelHint}</small>
+                </label>
+            )}
+
+            {((destination === 'gemini' && geminiMode === 'cloud') || destination === 'openai') && (
                 <>
+                    {destination === 'gemini' && geminiModels.isError && !geminiModels.data && (
+                        <ErrorState error={geminiModels.error} onRetry={() => geminiModels.refetch()} />
+                    )}
+                    {destination === 'openai' && openaiModels.isError && !openaiModels.data && (
+                        <ErrorState error={openaiModels.error} onRetry={() => openaiModels.refetch()} />
+                    )}
                     <label>
                         <span>{t.transcription.cloudModel}</span>
                         <ModelSelect
                             value={cloudModel}
-                            options={cloudModels}
+                            options={cloudOptions}
                             disabled={disabled}
                             onChange={setCloudModel}
                         />
                         <small>{t.transcription.cloudModelHint}</small>
+                    </label>
+
+                    <label>
+                        <span>{t.transcription.cloudConcurrency}</span>
+                        <input
+                            type="number"
+                            min={1}
+                            max={10}
+                            value={cloudConcurrency}
+                            disabled={disabled}
+                            onChange={(event) => {
+                                const parsed = Number.parseInt(event.target.value, 10);
+                                setCloudConcurrency(Number.isFinite(parsed) ? Math.min(10, Math.max(1, parsed)) : 1);
+                            }}
+                        />
+                        <small>{t.transcription.cloudConcurrencyHint}</small>
                     </label>
 
                     {/* The price is shown before choosing, not after the fact. */}
@@ -363,6 +398,7 @@ export function TranscriptionSettings({
                                 String(TYPICAL_SESSION_HOURS),
                                 (perMinute * 60 * TYPICAL_SESSION_HOURS).toFixed(2),
                             )}
+                            {destination === 'gemini' && <> {t.transcription.geminiFreePriceHint}</>}
                         </p>
                     )}
                 </>
@@ -372,67 +408,5 @@ export function TranscriptionSettings({
 
             <button type="button" disabled={disabled} onClick={save}>{t.transcription.save}</button>
         </section>
-    );
-}
-
-function WakeFieldInput({
-    field, method, value, configured, disabled, onChange, onSaveSecret,
-}: {
-    field: WakeMethod['fields'][number];
-    method: string;
-    value: string;
-    configured: boolean;
-    disabled: boolean;
-    onChange: (value: string) => void;
-    onSaveSecret: (value: string) => Promise<unknown>;
-}) {
-    const t = useT();
-    const [draft, setDraft] = useState('');
-
-    // A secret does not mix with the other settings: it goes to the vault, with
-    // its own write path, and never comes back from a GET.
-    if (field.secret) {
-        return (
-            <label>
-                <span>{field.label}</span>
-                <div className="ai-credential__row">
-                    <input
-                        type="password"
-                        value={draft}
-                        autoComplete="off"
-                        disabled={disabled}
-                        placeholder={field.placeholder ?? ''}
-                        onChange={(event) => setDraft(event.target.value)}
-                    />
-                    <button
-                        type="button"
-                        disabled={disabled || draft.trim() === ''}
-                        onClick={async () => {
-                            await onSaveSecret(draft.trim());
-                            setDraft('');
-                        }}
-                    >
-                        {t.aiSettings.saveKey}
-                    </button>
-                </div>
-                {field.hint && <small>{field.hint}</small>}
-                {configured && <small className="status">{t.transcription.authTokenConfigured}</small>}
-            </label>
-        );
-    }
-
-    return (
-        <label>
-            <span>{field.label}</span>
-            <input
-                type={field.kind === 'number' ? 'number' : 'text'}
-                value={value}
-                disabled={disabled}
-                placeholder={field.placeholder ?? ''}
-                onChange={(event) => onChange(event.target.value)}
-                data-wake-method={method}
-            />
-            {field.hint && <small>{field.hint}</small>}
-        </label>
     );
 }

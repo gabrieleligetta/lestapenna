@@ -66,7 +66,8 @@ nobody's way.
 
 ## Trying it without installing anything
 
-Invite the bot to your server, open the settings, paste an OpenAI or Gemini key.
+[Add the bot to your server](https://discord.com/oauth2/authorize?client_id=1452746443772268615),
+open the settings, paste an OpenAI or Gemini key.
 The bot refuses to record until you have a transcription route configured — a
 recording with no engine behind it is audio nobody will ever be able to read,
 and it is better to say so beforehand than after four hours.

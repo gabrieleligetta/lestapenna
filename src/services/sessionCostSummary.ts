@@ -1,11 +1,7 @@
 import { logger } from '../utils/logger';
+import { aiUsageRepository } from '../db/repositories/AiUsageRepository';
 
 const log = logger('SessionCost');
-
-export interface SessionCostMetrics {
-    totalCostUSD?: number | null;
-    totalCostEUR?: number | null;
-}
 
 /**
  * Records the final cost of a session.
@@ -13,21 +9,22 @@ export interface SessionCostMetrics {
  * It replaces the old `completeSessionBilling`/`failAndRefundSessionBilling`:
  * there is nothing left to charge or refund, but the total is still a product
  * fact — it is what the session cost the user **on their own provider
- * account**. The per-phase details are already in `ai_usage_log`, and
- * `monitor.endSession()` has already aggregated the month into `usage_tracking`: here we
- * only track the outcome, so the total appears in the logs next to the session
- * id.
+ * account**, so it appears in the logs next to the session id.
+ *
+ * Read from `ai_usage_log`, never from the monitor's in-memory totals. Those
+ * restart with every run, so a session that stopped and was resumed reported
+ * only its last run: the 2026-09-24 session logged «completata — $0.917» against
+ * $1.43 in the ledger, the $0.51 transcription left out. No rows is «not
+ * available», not $0: a model with no published price writes nothing.
  */
 export function recordSessionCostSummary(
     sessionId: string,
     outcome: 'COMPLETED' | 'FAILED',
-    metrics: SessionCostMetrics | null | undefined,
 ): void {
-    const usd = metrics?.totalCostUSD ?? null;
-    const eur = metrics?.totalCostEUR ?? null;
-    const cost = usd === null
+    const { costUsd, costEur } = aiUsageRepository.getRunCost(sessionId);
+    const cost = costUsd === null
         ? 'costo non disponibile'
-        : `$${usd.toFixed(4)}${eur === null ? '' : ` (≈ €${eur.toFixed(4)})`}`;
+        : `$${costUsd.toFixed(4)}${costEur === null ? '' : ` (≈ €${costEur.toFixed(4)})`}`;
 
     if (outcome === 'COMPLETED') {
         log.info(`Sessione ${sessionId} completata — ${cost}`);

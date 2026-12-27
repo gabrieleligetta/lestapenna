@@ -56,6 +56,13 @@ export interface SummaryResponse {
     summary: string;
     title: string;
     tokens: number;
+    /**
+     * True when there was no transcript and no notes at all: the orchestrator
+     * skips ingestion, Discord publishing, and session numbering for this
+     * outcome — a session that never produced audio has nothing to number or
+     * announce, and numbering it anyway is what leaves a permanent gap.
+     */
+    isEmpty?: boolean;
     loot?: Array<{ name: string; quantity?: number; description?: string }>;
     loot_removed?: Array<{ name: string; quantity?: number; description?: string }>;
     quests?: Array<{ id?: string; title: string; description?: string; status?: string; type?: 'MAJOR' | 'MINOR' }>;
@@ -99,12 +106,20 @@ export interface SummaryResponse {
     travel_sequence?: Array<{
         macro: string;
         micro: string;
+        /** Short id of an atlas place the Analyst recognised. */
+        location_id?: string;
         reason?: string;
+        /** Minutes into the session, off the `[t=Nm]` markers in the transcript. */
+        atMinute?: number;
+        /** @deprecated Read `scenes`; kept for answers cached before it existed. */
+        title?: string;
     }>;
+    /** The evening's named stretches — a separate cut from `travel_sequence`. */
+    scenes?: Array<{ atMinute?: number; title: string }>;
     present_npcs?: string[];
     // 🆕 Last known position of each NPC present (macro/micro as in travel_sequence).
     // Used to set last_seen_location by resolving against the DB atlas.
-    npc_locations?: Array<{ name: string; location_id?: string; macro?: string; micro?: string }>;
+    npc_locations?: Array<{ name: string; npc_id?: string; location_id?: string; macro?: string; micro?: string }>;
     session_data?: {
         travels: Array<{
             timestamp: number;
@@ -148,9 +163,12 @@ export interface SummaryResponse {
         is_cursed?: boolean;
         curse_description?: string;
         owner_type?: string;
+        owner_id?: string;
         owner_name?: string;
+        location_id?: string;
         location_macro?: string;
         location_micro?: string;
+        faction_id?: string;
         faction_name?: string;
         status?: string;
     }>;
@@ -221,10 +239,48 @@ export interface AnalystOutput {
         alignment_ethical?: 'LAWFUL' | 'NEUTRAL' | 'CHAOTIC';
     }>;
     location_updates: Array<{ id?: string; macro: string; micro: string; description: string }>;  // 🆕 id for direct lookup
-    travel_sequence: Array<{ macro: string; micro: string; reason?: string }>;
+    travel_sequence: Array<{
+        macro: string;
+        micro: string;
+        /** Short id of an atlas place the Analyst recognised. */
+        location_id?: string;
+        reason?: string;
+        /**
+         * Minutes into the session, read off the `[t=Nm]` markers in the transcript.
+         *
+         * The one field that makes a move locatable: without it every entry of this
+         * sequence lands on the session's start time and no fragment can be placed.
+         * Optional because an older model, or a truncated answer, simply omits it —
+         * and the places pass then pays for a reading of its own.
+         */
+        atMinute?: number;
+        /**
+         * What the stretch beginning here is called, in three or four words.
+         *
+         * Superseded by `scenes`, and kept because the answers already cached in
+         * `sessions.analyst_data` carry it: a heading belongs to a scene, and a move is
+         * only one of the reasons a scene opens.
+         *
+         * @deprecated Read `scenes`; fall back to this only for a cached answer.
+         */
+        title?: string;
+    }>;
+    /**
+     * How the evening divides into named stretches.
+     *
+     * A separate cut from `travel_sequence`, on separate boundaries, because they are
+     * separate things: a chase crosses three rooms and stays one scene, an argument in
+     * one room is three. Measured on the campaign's archive, hanging the heading off the
+     * move gave nine sessions out of twenty a single title over three hours of play.
+     */
+    scenes?: Array<{
+        /** Minutes into the session, off the same `[t=Nm]` markers. */
+        atMinute?: number;
+        title: string;
+    }>;
     present_npcs: string[];
     // 🆕 Last known position of each NPC present (macro/micro as in travel_sequence).
-    npc_locations: Array<{ name: string; location_id?: string; macro?: string; micro?: string }>;
+    npc_locations: Array<{ name: string; npc_id?: string; location_id?: string; macro?: string; micro?: string }>;
     // Moved from Writer
     log: string[];
     character_growth: Array<{
@@ -258,6 +314,10 @@ export interface AnalystOutput {
         type?: 'GUILD' | 'KINGDOM' | 'CULT' | 'ORGANIZATION' | 'GENERIC';
         alignment_moral?: 'GOOD' | 'NEUTRAL' | 'EVIL';  // 🆕
         alignment_ethical?: 'LAWFUL' | 'NEUTRAL' | 'CHAOTIC';  // 🆕
+        /** The faction's own conduct as a body, -10..10: becomes a weighted faction event. */
+        moral_impact?: number;
+        ethical_impact?: number;
+        impact_reason?: string;
         reputation_change?: {
             value: number;
             reason: string;
@@ -288,9 +348,12 @@ export interface AnalystOutput {
         is_cursed?: boolean;
         curse_description?: string;
         owner_type?: 'PC' | 'NPC' | 'FACTION' | 'LOCATION' | 'NONE';
+        owner_id?: string;
         owner_name?: string;
+        location_id?: string;
         location_macro?: string;
         location_micro?: string;
+        faction_id?: string;
         faction_name?: string;
         status?: 'FUNCTIONAL' | 'DESTROYED' | 'LOST' | 'SEALED' | 'DORMANT';
     }>;

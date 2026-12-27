@@ -53,6 +53,15 @@ export interface WakeMethod {
     description: string;
     fields: WakeField[];
     /**
+     * Built, registered and working, but not offered in the list.
+     *
+     * For a method that is right for somebody and wrong to suggest to everybody.
+     * The one that exists today asks for the router's administrator password,
+     * which is not a thing to put in a menu next to «magic packet». A
+     * self-hoster who wants it names it in `WAKE_METHODS_OPT_IN`.
+     */
+    optIn?: boolean;
+    /**
      * Sends the signal. Throws when it cannot.
      *
      * It does not wait for the PC to be up: `wakeAndWait` does that, the same for

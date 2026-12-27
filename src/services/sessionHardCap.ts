@@ -8,16 +8,17 @@
  */
 
 import { Client, TextChannel } from 'discord.js';
-import { disconnect } from './recorder';
-import { getActiveSession, deleteActiveSession, decrementRecordingCount } from '../state/sessionState';
+import { getActiveSession } from '../state/sessionState';
 import { getGuildConfig } from '../db';
 import { logger } from '../utils/logger';
-import { launchSessionProcessing } from './sessionProcessing';
+import { terminateRecordingSession } from './sessionTermination';
+import { config } from '../config';
+import { getGuildLocale, t } from '../i18n';
 
 const log = logger('SessionHardCap');
 
 /** Technical duration cap for a single recording (10 hours). */
-export const SESSION_HARD_CAP_MINUTES = 600;
+export const SESSION_HARD_CAP_MINUTES = config.sessionLifecycle.hardCapMs / 60_000;
 
 const hardCapTimers = new Map<string, NodeJS.Timeout>();
 
@@ -36,31 +37,33 @@ export function scheduleSessionHardCap(guildId: string, sessionId: string, clien
         const active = await getActiveSession(guildId);
         if (active !== sessionId) return;
 
-        log.warn(`Sessione ${sessionId}: limite tecnico di ${SESSION_HARD_CAP_MINUTES} minuti raggiunto, arresto automatico.`);
-
-        await deleteActiveSession(guildId);
-        try {
-            await disconnect(guildId, { processSession: false });
-        } finally {
-            await decrementRecordingCount(guildId);
-        }
+        log.warn(`Session ${sessionId}: technical cap of ${SESSION_HARD_CAP_MINUTES} minutes reached, stopping automatically.`);
 
         const commandChannelId = getGuildConfig(guildId, 'cmd_channel_id');
+        try {
+            await terminateRecordingSession({
+                guildId, sessionId, channelId: commandChannelId || undefined, source: 'hard_cap',
+            });
+        } catch (error) {
+            log.error(`Automatic stop failed for session ${sessionId}`, error as Error);
+            return;
+        }
+
         let channel: TextChannel | undefined;
         if (commandChannelId) {
             try {
                 channel = await client.channels.fetch(commandChannelId) as TextChannel;
                 if (channel) {
-                    await channel.send(`⏱️ Limite tecnico di sessione (${SESSION_HARD_CAP_MINUTES / 60}h) raggiunto. Elaborazione avviata automaticamente.`);
+                    await channel.send(t(getGuildLocale(guildId), 'session.hardCapReached', {
+                        hours: SESSION_HARD_CAP_MINUTES / 60,
+                    }));
                 }
             } catch {
-                log.warn(`Impossibile accedere al canale comandi ${commandChannelId}`);
+                log.warn(`Command channel ${commandChannelId} is not reachable`);
             }
         }
 
-        if (channel) launchSessionProcessing(sessionId, guildId, channel.id);
-        else launchSessionProcessing(sessionId, guildId);
-    }, SESSION_HARD_CAP_MINUTES * 60 * 1000);
+    }, config.sessionLifecycle.hardCapMs);
 
     hardCapTimers.set(guildId, timer);
 }

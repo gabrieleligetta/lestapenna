@@ -7,6 +7,7 @@ export interface CampaignMember {
     user_id: string;
     role: CampaignRole;
     added_at: number | null;
+    recap_email: string | null;
 }
 
 /**
@@ -26,7 +27,7 @@ export const campaignMemberRepository = {
 
     list: (campaignId: number): CampaignMember[] => {
         return db.prepare(`
-            SELECT campaign_id, user_id, role, added_at
+            SELECT campaign_id, user_id, role, added_at, recap_email
             FROM campaign_members WHERE campaign_id = ?
             ORDER BY role DESC, added_at ASC
         `).all(campaignId) as CampaignMember[];
@@ -66,5 +67,25 @@ export const campaignMemberRepository = {
             "SELECT COUNT(*) AS count FROM campaign_members WHERE campaign_id = ? AND role = 'MASTER'",
         ).get(campaignId) as { count: number };
         return row.count;
+    },
+
+    get: (campaignId: number, userId: string): CampaignMember | null =>
+        db.prepare(`SELECT campaign_id, user_id, role, added_at, recap_email
+                      FROM campaign_members WHERE campaign_id = ? AND user_id = ?`)
+            .get(campaignId, userId) as CampaignMember | undefined ?? null,
+
+    setRecapEmail: (campaignId: number, userId: string, email: string | null): boolean =>
+        db.prepare('UPDATE campaign_members SET recap_email = ? WHERE campaign_id = ? AND user_id = ?')
+            .run(email, campaignId, userId).changes > 0,
+
+    /** First nomination only. The unique index is the final guard against races. */
+    assignMaster: (campaignId: number, userId: string): boolean => {
+        if (campaignMemberRepository.countMasters(campaignId) > 0) return false;
+        try {
+            return campaignMemberRepository.setRole(campaignId, userId, 'MASTER');
+        } catch (error) {
+            if (String(error).includes('idx_campaign_members_one_master')) return false;
+            throw error;
+        }
     },
 };

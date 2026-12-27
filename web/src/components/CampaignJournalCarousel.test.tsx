@@ -14,8 +14,14 @@ const CAMPAIGNS: CampaignSummary[] = [
         currentLocation: { macro: 'Sword Coast', micro: 'Neverwinter' },
         language: 'en',
         tarotArcanum: 'tower',
+        cardGround: null,
         coverUrl: '/api/v1/campaigns/7/cover/thumbnail',
         canWrite: true,
+        worldConfigured: true,
+        expectedPlayers: 4,
+        setupComplete: true,
+        canConfigure: true,
+        narrators: 1,
     },
     {
         id: 11,
@@ -25,8 +31,14 @@ const CAMPAIGNS: CampaignSummary[] = [
         currentLocation: { macro: 'Barovia', micro: null },
         language: 'en',
         tarotArcanum: 'moon',
+        cardGround: null,
         coverUrl: null,
         canWrite: false,
+        worldConfigured: true,
+        expectedPlayers: 4,
+        setupComplete: true,
+        canConfigure: true,
+        narrators: 1,
     },
     {
         id: 18,
@@ -36,8 +48,14 @@ const CAMPAIGNS: CampaignSummary[] = [
         currentLocation: null,
         language: 'en',
         tarotArcanum: 'star',
+        cardGround: null,
         coverUrl: null,
         canWrite: false,
+        worldConfigured: true,
+        expectedPlayers: 4,
+        setupComplete: true,
+        canConfigure: true,
+        narrators: 1,
     },
 ];
 
@@ -50,6 +68,7 @@ const LABELS: CampaignJournalCarouselLabels = {
     location: 'Location',
     arcanumName: (arcanum) => ({ tower: 'The Tower', moon: 'The Moon', star: 'The Star' } as Record<string, string>)[arcanum] ?? arcanum,
     coverAlt: (name) => `Cover of ${name}`,
+    needsSetup: 'Still to finish',
 };
 
 function renderCarousel() {
@@ -155,6 +174,82 @@ describe('CampaignJournalCarousel', () => {
         // and that is decoration: exactly one picture is announced to a screen
         // reader.
         expect(screen.getAllByRole('img')).toHaveLength(1);
+    });
+
+    it('deals cards with the back of the server’s deck, in that deck’s colours', () => {
+        const { container } = renderCarousel();
+
+        const backs = container.querySelectorAll<HTMLElement>('.tarot-card__back');
+        expect(backs).toHaveLength(3);
+        // The deck of guild-42 is the same on every visit and on every machine,
+        // so its printing is pinned here rather than recomputed: a gilt deck on
+        // a green ground.
+        backs.forEach((back) => {
+            expect(back.style.getPropertyValue('--tarot-edge')).toBe('#cba45d');
+            expect(back.style.getPropertyValue('--tarot-cover')).toBe('#263f2d');
+            expect(back.querySelector('.tarot-back__medallion')).toBeInTheDocument();
+        });
+
+        // The face is printed in the deck's metal — one deck, one metal — on
+        // the campaign's own ground, so a shelf is not six of the same card.
+        const card = container.querySelector<HTMLElement>('.tarot-card');
+        expect(card!.style.getPropertyValue('--tarot-edge')).toBe('#cba45d');
+        expect(card!.style.getPropertyValue('--tarot-cover')).toBe('#163c48');
+    });
+
+    it('gives two servers two different decks', () => {
+        const first = renderCarousel().container.querySelector<HTMLElement>('.tarot-card__back');
+        const other = renderWithProviders(
+            <CampaignJournalCarousel campaigns={CAMPAIGNS} guildId="guild-7" labels={LABELS} />,
+        ).container.querySelector<HTMLElement>('.tarot-card__back');
+
+        // guild-7's deck is silvered where guild-42's is gilt.
+        expect(other!.style.getPropertyValue('--tarot-edge')).not.toBe(
+            first!.style.getPropertyValue('--tarot-edge'),
+        );
+        // A different symbol too, not merely a different colour.
+        expect(other!.querySelector('.tarot-back__medallion')!.innerHTML).not.toBe(
+            first!.querySelector('.tarot-back__medallion')!.innerHTML,
+        );
+    });
+
+    it('obeys what the server chose over what its id would draw', () => {
+        const { container } = renderWithProviders(
+            <CampaignJournalCarousel
+                campaigns={[{ ...CAMPAIGNS[0], cardGround: 5 }]}
+                guildId="guild-42"
+                deck={{ motif: 'star', ground: 1, metal: 'silver' }}
+                labels={LABELS}
+            />,
+        );
+
+        // The back takes the deck's ground and metal…
+        const back = container.querySelector<HTMLElement>('.tarot-card__back')!;
+        expect(back.style.getPropertyValue('--tarot-cover')).toBe('#163c48');
+        expect(back.style.getPropertyValue('--tarot-edge')).toBe('#c2ccda');
+
+        // …while the face keeps the ground this campaign chose for itself, in
+        // the deck's metal: one deck, one metal, six colours of card.
+        const card = container.querySelector<HTMLElement>('.tarot-card')!;
+        expect(card.style.getPropertyValue('--tarot-cover')).toBe('#493543');
+        expect(card.style.getPropertyValue('--tarot-edge')).toBe('#c2ccda');
+    });
+
+    it('marks an unfinished campaign and sends its card to its own setup, not to itself', () => {
+        renderWithProviders(
+            <CampaignJournalCarousel
+                campaigns={[CAMPAIGNS[0], { ...CAMPAIGNS[1], setupComplete: false }]}
+                guildId="guild-42"
+                labels={LABELS}
+            />,
+        );
+
+        const links = screen.getAllByRole('link');
+        expect(links[0]).toHaveAttribute('href', '/guilds/guild-42/campaigns/7');
+        expect(links[1]).toHaveAttribute('href', '/guilds/guild-42/campaigns/11/setup');
+
+        // One mark, on the card that is owed something.
+        expect(screen.getAllByText('Still to finish')).toHaveLength(1);
     });
 
     it('supports arrow, Home and End keys without requiring drag gestures', () => {

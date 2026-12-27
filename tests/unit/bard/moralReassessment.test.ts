@@ -139,4 +139,38 @@ describe('reassessNpcMoralWeights', () => {
         expect(result[0].moral_impact).toBe(-8);
         expect(result[0].ethical_impact).toBe(-8);
     });
+    // Two events of one NPC above the threshold: keyed by name, both took a single answer.
+    it('gives each event of the same NPC its own reassessment, by index', async () => {
+        mockCreate.mockResolvedValue({
+            choices: [{ message: { content: JSON.stringify({
+                reassessments: [
+                    { index: 2, name: 'La Spietata', moral_impact: -7, ethical_impact: 2, motive: 'cruelty' },
+                    { index: 1, name: 'La Spietata', moral_impact: -1, ethical_impact: 3, motive: 'duty' },
+                ]
+            }) } }]
+        });
+        const candidate = (event: string) => ({
+            name: 'La Spietata', event, type: 'COMBAT', moral_impact: -4, ethical_impact: 3,
+            dossierDescription: '', recentHistory: ''
+        });
+
+        const result = await reassessNpcMoralWeights([candidate('Guards the gate'), candidate('Executes a prisoner')]);
+
+        expect(result.map(r => [r.moral_impact, r.ethical_impact])).toEqual([[-1, 3], [-7, 2]]);
+    });
+
+    it('falls back to the name only when it names a single event', async () => {
+        mockCreate.mockResolvedValue({
+            choices: [{ message: { content: JSON.stringify({
+                reassessments: [{ name: 'La Spietata', moral_impact: -9, ethical_impact: 0, motive: 'x' }]
+            }) } }]
+        });
+        const candidate = { name: 'La Spietata', event: 'e', type: 'COMBAT', moral_impact: -4, ethical_impact: 3, dossierDescription: '', recentHistory: '' };
+
+        const twice = await reassessNpcMoralWeights([candidate, candidate]);
+        expect(twice.map(r => r.moral_impact)).toEqual([-4, -4]);
+
+        const once = await reassessNpcMoralWeights([candidate]);
+        expect(once[0].moral_impact).toBe(-9);
+    });
 });

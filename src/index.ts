@@ -4,12 +4,14 @@ import sodium from 'libsodium-wrappers';
 import { Client, GatewayIntentBits } from 'discord.js';
 import { CommandDispatcher } from './commands';
 import { registerAllCommands } from './commands/registry';
+import { handleConsentButton } from './commands/consentButtons';
+import { registerSlashCommands } from './commands/slashRegistration';
 import { registerReadyHandler } from './bootstrap/ready';
 import { registerVoiceStateHandler } from './bootstrap/voiceState';
 import { registerGuildJoinHandler } from './bootstrap/guildJoin';
 import { registerGuildLeaveHandler } from './bootstrap/guildLeave';
-import { config } from './config';
-import { startApiServer } from './api/server';
+import { assertSystemStorage, config } from './config';
+import { startApiServer } from './api/main';
 import { secretVault } from './services/secretVault';
 import { printAiBanner, checkOllamaModelsAvailable } from './bard/config';
 import { db } from './db/client';
@@ -19,12 +21,14 @@ import { setDiscordClient } from './discordClient';
 
 const log = logger('Bootstrap');
 
+// No privileged intents. The commands are slash commands, which arrive as
+// interactions, and publishing a recap in a channel needs no intent — only
+// receiving messages does. `MessageContent` was the one thing standing between
+// this bot and Discord's verification above a hundred servers.
 const client = new Client({
     intents: [
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildVoiceStates,
-        GatewayIntentBits.GuildMessages,
-        GatewayIntentBits.MessageContent,
     ],
 });
 
@@ -42,10 +46,18 @@ registerVoiceStateHandler(client);
 registerGuildJoinHandler(client);
 registerGuildLeaveHandler(client);
 
-// Message Handler
-client.on('messageCreate', async (message) => {
-    // Dispatcher handles checks, prefix, routing
-    await dispatcher.dispatch(message);
+// Command handler
+// Publishing them needs a logged-in client, so it waits for the connection
+// rather than happening next to the registration above.
+client.once('ready', () => void registerSlashCommands(client, dispatcher.getCommands()));
+
+client.on('interactionCreate', async (interaction) => {
+    if (interaction.isButton()) {
+        await handleConsentButton(interaction).catch(error => log.error('Consent button failed', error as Error));
+        return;
+    }
+    if (!interaction.isChatInputCommand()) return;
+    await dispatcher.dispatchInteraction(interaction);
 });
 
 // --- Graceful Shutdown ---
@@ -91,6 +103,12 @@ process.on('SIGINT', () => shutdown('SIGINT'));
 // Start Bot + API Server
 (async () => {
     await sodium.ready;
+
+    // Before anything else that could half-work: the system bucket holds the
+    // reports and the database backups, and an instance without one loses both
+    // silently — the report at the moment somebody writes it, the backup every
+    // night until anyone notices.
+    assertSystemStorage();
 
     // Loud on purpose: without the vault, tables cannot entrust their own
     // keys to the instance, and AI only works with the environment ones.

@@ -77,7 +77,9 @@ export const ANALYST_OUTPUT_SCHEMA = {
             items: {
                 type: 'object' as const,
                 properties: {
+                    id: { type: 'string' as const },
                     name: { type: 'string' as const },
+                    previous_name: { type: 'string' as const },
                     quantity: { type: 'integer' as const },
                     description: { type: 'string' as const },
                     category: { type: 'string' as const, enum: ['WEAPON', 'ARMOR', 'CONSUMABLE', 'TOOL', 'MATERIAL', 'TREASURE', 'QUEST_ITEM', 'OTHER'] }
@@ -91,6 +93,7 @@ export const ANALYST_OUTPUT_SCHEMA = {
             items: {
                 type: 'object' as const,
                 properties: {
+                    id: { type: 'string' as const },
                     name: { type: 'string' as const },
                     quantity: { type: 'integer' as const },
                     description: { type: 'string' as const }
@@ -106,6 +109,7 @@ export const ANALYST_OUTPUT_SCHEMA = {
                 properties: {
                     id: { type: 'string' as const },
                     title: { type: 'string' as const },
+                    previous_title: { type: 'string' as const },
                     description: { type: 'string' as const },
                     status: { type: 'string' as const, enum: ['OPEN', 'IN_PROGRESS', 'COMPLETED', 'FAILED'] },
                     type: { type: 'string' as const, enum: ['MAJOR', 'MINOR'] }
@@ -119,7 +123,9 @@ export const ANALYST_OUTPUT_SCHEMA = {
             items: {
                 type: 'object' as const,
                 properties: {
+                    id: { type: 'string' as const },
                     name: { type: 'string' as const },
+                    previous_name: { type: 'string' as const },
                     status: { type: 'string' as const },
                     description: { type: 'string' as const },
                     abilities: { type: 'array' as const, items: { type: 'string' as const } },
@@ -137,6 +143,7 @@ export const ANALYST_OUTPUT_SCHEMA = {
                 properties: {
                     id: { type: 'string' as const },
                     name: { type: 'string' as const },
+                    previous_name: { type: 'string' as const },
                     description: { type: 'string' as const },
                     role: { type: 'string' as const },
                     status: { type: 'string' as const, enum: ['ALIVE', 'DEAD', 'MISSING'] },
@@ -155,6 +162,8 @@ export const ANALYST_OUTPUT_SCHEMA = {
                     id: { type: 'string' as const },
                     macro: { type: 'string' as const },
                     micro: { type: 'string' as const },
+                    previous_macro: { type: 'string' as const },
+                    previous_micro: { type: 'string' as const },
                     description: { type: 'string' as const }
                 },
                 required: ['macro', 'micro', 'description'],
@@ -168,9 +177,35 @@ export const ANALYST_OUTPUT_SCHEMA = {
                 properties: {
                     macro: { type: 'string' as const },
                     micro: { type: 'string' as const },
-                    reason: { type: 'string' as const }
+                    location_id: { type: 'string' as const },
+                    reason: { type: 'string' as const },
+                    // The `[t=Nm]` marker the arrival happens under. Not required: an
+                    // answer without it still places the party, it just cannot say when,
+                    // and the places pass reads the transcript itself instead.
+                    atMinute: { type: 'number' as const },
+                    // Three or four words for the stretch that begins here. Kept for the
+                    // answers already cached from before `scenes` existed: a heading is a
+                    // scene's business now, and a move is only one reason a scene opens.
+                    title: { type: 'string' as const }
                 },
                 required: ['macro', 'micro'],
+                additionalProperties: false
+            }
+        },
+        // How the evening divides into named stretches — a separate cut from
+        // `travel_sequence`, on separate boundaries: a chase crosses three rooms and stays
+        // one scene, an argument in one room is three.
+        scenes: {
+            type: 'array' as const,
+            items: {
+                type: 'object' as const,
+                properties: {
+                    // The `[t=Nm]` marker the scene opens under. Without it the scene
+                    // cannot be placed, and the transcript is read again instead.
+                    atMinute: { type: 'number' as const },
+                    title: { type: 'string' as const }
+                },
+                required: ['title'],
                 additionalProperties: false
             }
         },
@@ -184,6 +219,7 @@ export const ANALYST_OUTPUT_SCHEMA = {
                 type: 'object' as const,
                 properties: {
                     name: { type: 'string' as const },
+                    npc_id: { type: 'string' as const },
                     location_id: { type: 'string' as const },
                     macro: { type: 'string' as const },
                     micro: { type: 'string' as const }
@@ -249,10 +285,14 @@ export const ANALYST_OUTPUT_SCHEMA = {
                 properties: {
                     id: { type: 'string' as const },
                     name: { type: 'string' as const },
+                    previous_name: { type: 'string' as const },
                     description: { type: 'string' as const },
                     type: { type: 'string' as const, enum: ['GUILD', 'KINGDOM', 'CULT', 'ORGANIZATION', 'GENERIC'] },
                     alignment_moral: { type: 'string' as const, enum: ['GOOD', 'NEUTRAL', 'EVIL'] },
                     alignment_ethical: { type: 'string' as const, enum: ['LAWFUL', 'NEUTRAL', 'CHAOTIC'] },
+                    moral_impact: { type: 'integer' as const },
+                    ethical_impact: { type: 'integer' as const },
+                    impact_reason: { type: 'string' as const },
                     reputation_change: {
                         type: 'object' as const,
                         properties: {
@@ -302,14 +342,18 @@ export const ANALYST_OUTPUT_SCHEMA = {
                 properties: {
                     id: { type: 'string' as const },
                     name: { type: 'string' as const },
+                    previous_name: { type: 'string' as const },
                     description: { type: 'string' as const },
                     effects: { type: 'string' as const },
                     is_cursed: { type: 'boolean' as const },
                     curse_description: { type: 'string' as const },
                     owner_type: { type: 'string' as const, enum: ['PC', 'NPC', 'FACTION', 'LOCATION', 'NONE'] },
+                    owner_id: { type: 'string' as const },
                     owner_name: { type: 'string' as const },
+                    location_id: { type: 'string' as const },
                     location_macro: { type: 'string' as const },
                     location_micro: { type: 'string' as const },
+                    faction_id: { type: 'string' as const },
                     faction_name: { type: 'string' as const },
                     status: { type: 'string' as const, enum: ['FUNCTIONAL', 'DESTROYED', 'LOST', 'SEALED', 'DORMANT'] }
                 },
@@ -337,7 +381,13 @@ export const ANALYST_OUTPUT_SCHEMA = {
         'npc_dossier_updates', 'location_updates', 'travel_sequence',
         'present_npcs', 'npc_locations', 'log', 'character_growth',
         'npc_events', 'world_events', 'faction_updates',
-        'faction_affiliations', 'artifacts', 'artifact_events'
+        'faction_affiliations', 'artifacts', 'artifact_events',
+        // `scenes` was the one array the schema defined and did not demand, and a model that
+        // planned six of them in its reasoning still shipped an object without the key —
+        // silently, because the normalizer fills a missing array with `[]`. An empty list is a
+        // claim (this evening had no scenes); an absent key is an omission. The other sixteen
+        // arrays have always had to be stated, and this one is no different.
+        'scenes'
     ],
     additionalProperties: false
 } as const;
@@ -434,6 +484,86 @@ export const APPEARANCE_OUTPUT_SCHEMA = {
     additionalProperties: false,
 } as const;
 
+/**
+ * Schema for the scene brief: what actually happened, in one moment.
+ *
+ * The same flat shape as `APPEARANCE_OUTPUT_SCHEMA` above, and for the first of
+ * its reasons: the evidence is a sibling of the value, so a line nobody can
+ * quote is unrepresentable rather than merely discouraged.
+ *
+ * Two lists instead of one because they are addressed differently downstream —
+ * the scene's fields become one paragraph, a subject's become a clause on that
+ * subject's line, next to the reference picture that says who they are. And
+ * `found` is a field of its own: «the records do not hold this moment» is an
+ * answer the model must be able to give without having to give an empty one.
+ */
+export const SCENE_BRIEF_OUTPUT_SCHEMA = {
+    type: 'object' as const,
+    properties: {
+        found: { type: 'boolean' as const },
+        scene: {
+            type: 'array' as const,
+            items: {
+                type: 'object' as const,
+                properties: {
+                    field: { type: 'string' as const },
+                    value: { type: 'string' as const },
+                    evidence: { type: 'string' as const },
+                    source: {
+                        type: 'string' as const,
+                        enum: ['sheet', 'history', 'faction', 'transcript', 'rag'],
+                    },
+                    session: { type: 'string' as const },
+                    confidence: { type: 'string' as const, enum: ['HIGH', 'MEDIUM', 'LOW'] },
+                },
+                required: ['field', 'value', 'evidence', 'source', 'confidence'],
+                additionalProperties: false,
+            },
+        },
+        subjects: {
+            type: 'array' as const,
+            items: {
+                type: 'object' as const,
+                properties: {
+                    name: { type: 'string' as const },
+                    field: { type: 'string' as const },
+                    value: { type: 'string' as const },
+                    evidence: { type: 'string' as const },
+                    source: {
+                        type: 'string' as const,
+                        enum: ['sheet', 'history', 'faction', 'transcript', 'rag'],
+                    },
+                    session: { type: 'string' as const },
+                    confidence: { type: 'string' as const, enum: ['HIGH', 'MEDIUM', 'LOW'] },
+                },
+                required: ['name', 'field', 'value', 'evidence', 'source', 'confidence'],
+                additionalProperties: false,
+            },
+        },
+        /** Evidence for a face, never a caption: no words are drawn in a picture. */
+        dialogue: {
+            type: 'array' as const,
+            items: {
+                type: 'object' as const,
+                properties: {
+                    speaker: { type: 'string' as const },
+                    line: { type: 'string' as const },
+                    evidence: { type: 'string' as const },
+                    session: { type: 'string' as const },
+                },
+                required: ['speaker', 'line', 'evidence'],
+                additionalProperties: false,
+            },
+        },
+        not_recorded: {
+            type: 'array' as const,
+            items: { type: 'string' as const },
+        },
+    },
+    required: ['found', 'scene', 'subjects', 'dialogue', 'not_recorded'],
+    additionalProperties: false,
+} as const;
+
 /** Schema for the Writer phase output (narrative + metadata). */
 export const WRITER_OUTPUT_SCHEMA = {
     type: 'object' as const,
@@ -444,13 +574,48 @@ export const WRITER_OUTPUT_SCHEMA = {
         metadata: {
             type: 'object' as const,
             properties: {
-                tone: { type: 'string' as const },
-                actNumber: { type: 'integer' as const },
-                totalActs: { type: 'integer' as const }
+                tone: { type: 'string' as const }
             },
             additionalProperties: false
         }
     },
     required: ['title', 'narrative'],
     additionalProperties: false
+} as const;
+
+/** The registers the coverage check can find a gap in — the only ones a verdict may add to. */
+export const COVERAGE_REGISTERS = [
+    'present_npcs', 'npc_dossier_updates', 'loot', 'artifacts', 'location_updates', 'faction_updates',
+] as const;
+
+/**
+ * The answer to the coverage check: one verdict per point, and only what is added.
+ *
+ * It replaced sending the whole extraction back to be rewritten, which cost ~12k output tokens a
+ * round to change two fields and gave the model no way to say «that point is wrong» except by
+ * returning the same JSON again. Here declining is a value (`not_in_game`, `already_covered`) with
+ * a quote behind it, and an addition travels with the quote that justifies it.
+ */
+export const COVERAGE_VERDICT_SCHEMA = {
+    type: 'object' as const,
+    properties: {
+        verdicts: {
+            type: 'array' as const,
+            items: {
+                type: 'object' as const,
+                properties: {
+                    point: { type: 'integer' as const },
+                    verdict: { type: 'string' as const, enum: ['added', 'already_covered', 'not_in_game'] },
+                    evidence: { type: 'string' as const },
+                    additions: {
+                        type: 'object' as const,
+                        properties: Object.fromEntries(COVERAGE_REGISTERS.map(key => [key, ANALYST_OUTPUT_SCHEMA.properties[key]])),
+                        additionalProperties: false,
+                    },
+                },
+                required: ['point', 'verdict', 'evidence'],
+            },
+        },
+    },
+    required: ['verdicts'],
 } as const;

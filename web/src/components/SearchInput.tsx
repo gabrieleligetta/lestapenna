@@ -13,11 +13,15 @@ export function SearchInput({
     onChange,
     label,
     delay = 250,
+    /** Two search boxes can share a page — a list and the scope switcher — and
+     *  a label points at exactly one id. */
+    id = 'list-search',
 }: {
     value: string;
     onChange: (next: string) => void;
     label: string;
     delay?: number;
+    id?: string;
 }) {
     const [draft, setDraft] = useState(value);
 
@@ -34,12 +38,12 @@ export function SearchInput({
 
     return (
         <div className="search-input">
-            <label className="visually-hidden" htmlFor="list-search">
+            <label className="visually-hidden" htmlFor={id}>
                 {label}
             </label>
             <Icon name="search" className="search-input__icon" />
             <input
-                id="list-search"
+                id={id}
                 type="search"
                 value={draft}
                 placeholder={label}

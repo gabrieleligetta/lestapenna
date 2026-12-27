@@ -1,5 +1,6 @@
 import type { SessionMetrics } from '../monitor';
 import type { AggregatedCostByPhase } from './types';
+import type { PhaseCostBreakdown } from '../db/repositories/AiUsageRepository';
 
 const PHASE_ORDER = [
     'transcription',
@@ -23,35 +24,29 @@ const PHASE_DISPLAY_NAMES: Record<string, string> = {
     chat: 'Chat / RAG Query',
 };
 
-function aggregateCosts(metrics: SessionMetrics): AggregatedCostByPhase[] {
-    const aggregated: Record<string, AggregatedCostByPhase> = {};
-    for (const cost of metrics.costMetrics?.breakdown ?? []) {
-        const existing = aggregated[cost.phase];
-        if (!existing) {
-            aggregated[cost.phase] = {
-                phase: cost.phase,
-                models: [cost.model],
-                providers: new Set([cost.provider]),
-                inputTokens: cost.inputTokens,
-                cachedInputTokens: cost.cachedInputTokens || 0,
-                outputTokens: cost.outputTokens,
-                costUSD: cost.costUSD,
-                costEUR: cost.costEUR ?? null,
-            };
-            continue;
-        }
-        if (!existing.models.includes(cost.model)) existing.models.push(cost.model);
-        existing.providers.add(cost.provider);
-        existing.inputTokens += cost.inputTokens;
-        existing.cachedInputTokens += cost.cachedInputTokens || 0;
-        existing.outputTokens += cost.outputTokens;
-        existing.costUSD += cost.costUSD;
-        existing.costEUR = existing.costEUR === null || cost.costEUR == null
-            ? null
-            : existing.costEUR + cost.costEUR;
-    }
+/**
+ * What the session cost, as the ledger has it.
+ *
+ * The monitor's own `costMetrics` restart with every run, so a session that
+ * stopped and was resumed mailed the cost of its last run alone. `ai_usage_log`
+ * holds every run, which is why the total and the rows are read from there.
+ */
+export interface SessionLedgerCost {
+    total: { costUsd: number | null; costEur: number | null };
+    phases: PhaseCostBreakdown[];
+}
 
-    return Object.values(aggregated).sort((a, b) => {
+function aggregateCosts(phases: PhaseCostBreakdown[]): AggregatedCostByPhase[] {
+    return phases.map((row): AggregatedCostByPhase => ({
+        phase: row.phase,
+        models: row.models ? row.models.split(',') : [],
+        providers: new Set(row.providers ? row.providers.split(',') : []),
+        inputTokens: row.input_tokens,
+        cachedInputTokens: row.cached_input_tokens || 0,
+        outputTokens: row.output_tokens,
+        costUSD: row.cost_usd,
+        costEUR: row.cost_eur,
+    })).sort((a, b) => {
         const indexA = PHASE_ORDER.indexOf(a.phase);
         const indexB = PHASE_ORDER.indexOf(b.phase);
         if (indexA === -1 && indexB === -1) return a.phase.localeCompare(b.phase);
@@ -76,8 +71,8 @@ function renderMoney(costEUR: number | null | undefined, costUSD: number): strin
 }
 
 /** Pure renderer kept separate from email/network code so currency output is testable. */
-export function renderCostAnalysisRows(metrics: SessionMetrics): string {
-    const phases = aggregateCosts(metrics);
+export function renderCostAnalysisRows(metrics: SessionMetrics, ledger: SessionLedgerCost): string {
+    const phases = aggregateCosts(ledger.phases);
     const costMetrics = metrics.costMetrics;
     const rateNote = costMetrics?.usdPerEur && costMetrics.exchangeRateDate
         ? `Cambio ${costMetrics.exchangeRateSource === 'STALE_ECB' ? 'BCE in cache' : 'BCE'}: ` +
@@ -118,7 +113,9 @@ export function renderCostAnalysisRows(metrics: SessionMetrics): string {
         <tr>
             <td><strong>Total Cost</strong></td>
             <td style="font-weight: bold; font-size: 16px; color: #d35400;">
-                ${renderMoney(costMetrics?.totalCostEUR, costMetrics?.totalCostUSD ?? 0)}
+                ${ledger.total.costUsd === null
+                    ? '<strong style="color: #777;">Costo non disponibile</strong>'
+                    : renderMoney(ledger.total.costEur, ledger.total.costUsd)}
                 <br/><small style="font-weight: normal; color: #777;">${rateNote}</small>
             </td>
         </tr>

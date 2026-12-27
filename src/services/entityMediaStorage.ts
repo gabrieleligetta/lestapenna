@@ -1,38 +1,64 @@
-import {
-    DeleteObjectCommand,
-    GetObjectCommand,
-    HeadObjectCommand,
-    ListObjectsV2Command,
-    type ListObjectsV2CommandOutput,
-    PutObjectCommand,
-} from '@aws-sdk/client-s3';
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import { config } from '../config';
-import { getS3Client } from './backup';
+import { assertTenantStorageReachable, resolveTenantStorage, StorageNotConfiguredError, flagTenantStorageFailure } from './tenantStorage';
 import { logger } from '../utils/logger';
+import type { ObjectStore } from './objectStore';
+import { operatorObjectStore } from './storageAdapters/s3';
+import { fallbackObjectStores } from './storageProfiles';
+import { withArchiveOperation } from './archiveOperations';
+import { forgetStorageObject, indexedLocations, recordStorageObject } from './storageInventory';
+import { assertObjectKey, localObjectPath } from './storageObjectKey';
 
 const log = logger('EntityMediaStorage');
-const OBJECT_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9/_.-]*$/;
 
-export type EntityMediaReadResult =
-    | { kind: 'redirect'; url: string }
-    | { kind: 'buffer'; body: Buffer };
+/**
+ * Prefixes whose second segment is the guild the object belongs to.
+ *
+ * The key has always been the tenant discriminator here — the erasure paths
+ * sweep `media/{guildId}/` and `ai-jobs/{guildId}/` precisely because of it —
+ * and under BYOB it is also what decides which bucket a request goes to. Making
+ * that total, rather than true of three prefixes out of four, is what lets one
+ * place do the routing instead of thirty-seven call sites carrying a guild id
+ * they would each have to look up.
+ */
+const GUILD_SCOPED_PREFIXES = ['media', 'scenes', 'ai-jobs', 'references'];
 
-function validateObjectKey(key: string): void {
-    if (!OBJECT_KEY_RE.test(key) || key.includes('..') || key.startsWith('/')) {
-        throw new Error('Invalid media object key');
-    }
+/**
+ * The guild an object key belongs to, or `undefined` for a key written before
+ * the layout carried one.
+ *
+ * `references/{campaignId}/…` is that exception: it is the layout
+ * `dataErasure.ts` already documents as a trap, and rows written under it stay
+ * readable on the operator's bucket rather than being rewritten. New references
+ * carry the guild like everything else.
+ */
+export function guildFromMediaKey(key: string): string | undefined {
+    const parts = key.split('/');
+    const [prefix, second] = parts;
+    // Three segments, not a non-empty third one. `deleteByPrefix` asks this
+    // about `media/{guildId}/` — a prefix, trailing slash and all — and the
+    // stricter test answered «no guild» for every one of them, which sent the
+    // whole erasure to the operator's legacy bucket and reported the deletion
+    // as done. Objects that survive an erasure are the one outcome that must
+    // never be rounded up to success.
+    if (!GUILD_SCOPED_PREFIXES.includes(prefix) || !second || parts.length < 3) return undefined;
+    // A legacy `references/{campaignId}/{scope}/…` has a numeric second segment;
+    // a guild id is a Discord snowflake and never one of those in this position,
+    // because a campaign id is small and sequential.
+    if (prefix === 'references' && /^\d{1,9}$/.test(second)) return undefined;
+    return second;
 }
 
-function localPathFor(key: string): string {
-    validateObjectKey(key);
-    const root = path.resolve(config.mediaStorage.localDirectory);
-    const target = path.resolve(root, key);
-    if (!target.startsWith(`${root}${path.sep}`)) throw new Error('Media path escapes local storage root');
-    return target;
-}
+/**
+ * Always the bytes: nothing hands the browser a store URL any more, because a
+ * table's store need not be one the browser can reach. `kind` is what is left of
+ * the redirect variant, kept so the callers read explicitly.
+ */
+export type EntityMediaReadResult = { kind: 'buffer'; body: Buffer };
+
+const validateObjectKey = (key: string) => assertObjectKey(key, 'media');
+const localPathFor = (key: string) => localObjectPath(key, config.mediaStorage.localDirectory, 'media');
 
 /** Files under a local directory, counted so the local driver can report the same number the OCI one does. */
 async function countLocalFiles(target: string): Promise<number> {
@@ -54,26 +80,102 @@ async function countLocalFiles(target: string): Promise<number> {
     return count;
 }
 
+/**
+ * What still has to be true before this class is usable.
+ *
+ * It runs in the constructor, and five `@Injectable()` services build one in a
+ * field initializer, so anything thrown here happens **during Nest's dependency
+ * injection**: it is a boot failure, not a request failure. That is worth
+ * remembering before adding a rule to it.
+ *
+ * `OCI_MEDIA_BUCKET_NAME` used to be one of those rules, and after BYOB it
+ * cannot be. New pictures go to the bucket the table brought; the operator's
+ * media bucket is a read-through for what was drawn before that, and a fresh
+ * instance has none — demanding one would mean an installation that refuses to
+ * start until it invents a bucket it will never write to. Its absence is
+ * handled where it is read, by `readTargets` skipping a target that is not
+ * there.
+ *
+ * The production rule stays: pictures on the local disk of a shared instance
+ * are still the wrong answer, whoever owns the bucket.
+ */
 function assertConfigured(): void {
-    const { driver, bucketName } = config.mediaStorage;
+    const { driver } = config.mediaStorage;
     if (process.env.NODE_ENV === 'production' && driver !== 'oci') {
         throw new Error('[MediaStorage] Production requires MEDIA_STORAGE_DRIVER=oci');
-    }
-    if (driver === 'oci' && !bucketName) {
-        throw new Error('[MediaStorage] OCI_MEDIA_BUCKET_NAME is required for the OCI media driver');
-    }
-    if (driver === 'local' && process.env.NODE_ENV === 'production') {
-        throw new Error('[MediaStorage] Local media storage is forbidden in production');
     }
 }
 
 /**
- * Entity images never share the recordings bucket. Local storage exists only
- * for tests and explicitly opted-in development.
+ * Entity media uses the table's archive abstraction. Local storage exists only
+ * for tests and explicitly opted-in development; legacy media remains readable.
  */
 export class EntityMediaStorage {
     constructor() {
         assertConfigured();
+    }
+
+    /**
+     * Which store an object key belongs to.
+     *
+     * The table's own, when the key names a guild that brought one. Otherwise
+     * the operator's media bucket, which after BYOB is a **read-and-clean-up**
+     * surface only: everything drawn before the cutover is still there and the
+     * pictures a table already has must not disappear from their own sheets.
+     *
+     * `write` is the difference that matters. A write with nowhere of the
+     * table's own to go is an error, never a quiet landing on the operator's
+     * account — the same rule the recordings follow, for the same reason.
+     */
+    private targetFor(key: string, mode: 'read' | 'write'): ObjectStore {
+        const guildId = guildFromMediaKey(key);
+        if (guildId) {
+            try {
+                const storage = resolveTenantStorage(guildId, { ignoreProtection: mode === 'read' });
+                return storage.objectStore;
+            } catch (error) {
+                if (!(error instanceof StorageNotConfiguredError) || mode === 'write') throw error;
+            }
+        } else if (mode === 'write') {
+            throw new Error(`[MediaStorage] Key without a guild cannot be written: ${key}`);
+        }
+
+        const bucket = config.mediaStorage.bucketName;
+        if (!bucket) {
+            throw new StorageNotConfiguredError(guildId ?? '(chiave senza gilda)', 'not_configured');
+        }
+        return operatorObjectStore(bucket);
+    }
+
+    /** Every store an object could be in, the table's own first. */
+    private readTargets(key: string): ObjectStore[] {
+        const targets: ObjectStore[] = [];
+        const guildId = guildFromMediaKey(key);
+        if (guildId) {
+            try {
+                const storage = resolveTenantStorage(guildId, { ignoreProtection: true });
+                targets.push(storage.objectStore);
+            } catch (error) {
+                if (!(error instanceof StorageNotConfiguredError)) throw error;
+            }
+            targets.push(...fallbackObjectStores(guildId));
+        }
+        if (config.mediaStorage.bucketName) {
+            targets.push(operatorObjectStore(config.mediaStorage.bucketName));
+        }
+        return targets;
+    }
+
+    /** Indexed per-guild locations; the operator legacy bucket is the only unindexed compatibility target. */
+    private indexedReadTargets(key: string): Array<{ store: ObjectStore; key: string }> {
+        const guildId = guildFromMediaKey(key);
+        const targets = guildId
+            ? indexedLocations(guildId, [key]).map(location => ({ store: location.store, key: location.key }))
+            : [];
+        if (config.mediaStorage.bucketName) {
+            targets.push({ store: operatorObjectStore(config.mediaStorage.bucketName), key });
+        }
+        return targets;
     }
 
     isEnabled(): boolean {
@@ -89,6 +191,10 @@ export class EntityMediaStorage {
     }
 
     async put(key: string, body: Buffer, contentType = 'image/webp'): Promise<void> {
+        return withArchiveOperation(guildFromMediaKey(key), () => this.putObject(key, body, contentType));
+    }
+
+    private async putObject(key: string, body: Buffer, contentType: string): Promise<void> {
         this.requireEnabled();
         validateObjectKey(key);
         if (config.mediaStorage.driver === 'local') {
@@ -100,15 +206,17 @@ export class EntityMediaStorage {
             return;
         }
 
-        await getS3Client().send(
-            new PutObjectCommand({
-                Bucket: config.mediaStorage.bucketName!,
-                Key: key,
-                Body: body,
-                ContentType: contentType,
-                CacheControl: 'private, max-age=31536000, immutable',
-            }),
-        );
+        const target = this.targetFor(key, 'write');
+        try {
+            await target.putBytes(key, body, contentType);
+            const guildId = guildFromMediaKey(key);
+            if (guildId) recordStorageObject(guildId, key, body.byteLength);
+        }
+        catch (error) {
+            const guildId = guildFromMediaKey(key);
+            if (guildId) flagTenantStorageFailure(guildId, error);
+            throw error;
+        }
     }
 
     /**
@@ -132,22 +240,25 @@ export class EntityMediaStorage {
             }
         }
 
-        try {
-            const response = await getS3Client().send(
-                new GetObjectCommand({ Bucket: config.mediaStorage.bucketName!, Key: key }),
-            );
-            const body = response.Body as { transformToByteArray?: () => Promise<Uint8Array> } | undefined;
-            if (!body?.transformToByteArray) return null;
-            return Buffer.from(await body.transformToByteArray());
-        } catch (error) {
-            const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
-            if (status === 404 || (error as { name?: string }).name === 'NoSuchKey') return null;
-            log.error(`Media fetch failed for ${key}`, error as Error);
-            throw error;
+        let failure: unknown;
+        for (const location of this.indexedReadTargets(key)) {
+            try {
+                const body = await location.store.getBytes(location.key);
+                if (body) return body;
+            } catch (error) {
+                log.error(`Media fetch failed for ${key}`, error as Error);
+                failure = error;
+            }
         }
+        if (failure) throw failure;
+        return null;
     }
 
     async delete(key: string): Promise<void> {
+        return withArchiveOperation(guildFromMediaKey(key), () => this.deleteObject(key));
+    }
+
+    private async deleteObject(key: string): Promise<void> {
         this.requireEnabled();
         validateObjectKey(key);
         if (config.mediaStorage.driver === 'local') {
@@ -159,12 +270,15 @@ export class EntityMediaStorage {
             return;
         }
 
-        await getS3Client().send(
-            new DeleteObjectCommand({
-                Bucket: config.mediaStorage.bucketName!,
-                Key: key,
-            }),
-        );
+        const guildId = guildFromMediaKey(key);
+        if (guildId) assertTenantStorageReachable(guildId);
+
+        // Both stores: a picture drawn before the table brought its own bucket
+        // still has to go when somebody deletes it.
+        for (const store of this.readTargets(key)) {
+            await store.remove(key);
+        }
+        if (guildId) forgetStorageObject(guildId, key);
     }
 
     /**
@@ -178,8 +292,15 @@ export class EntityMediaStorage {
      *
      * Returns how many objects went, so a caller reporting an erasure can say
      * something true about the storage rather than only about the database.
+     *
+     * `writtenBefore` spares what is newer: a deletion retried days later must not
+     * take the pictures of a server that has since come back.
      */
-    async deleteByPrefix(prefix: string): Promise<number> {
+    async deleteByPrefix(prefix: string, writtenBefore?: number): Promise<number> {
+        return withArchiveOperation(guildFromMediaKey(prefix), () => this.deleteObjectsByPrefix(prefix, writtenBefore));
+    }
+
+    private async deleteObjectsByPrefix(prefix: string, writtenBefore = Infinity): Promise<number> {
         this.requireEnabled();
         validateObjectKey(prefix);
 
@@ -190,29 +311,32 @@ export class EntityMediaStorage {
             return count;
         }
 
-        const client = getS3Client();
-        const bucket = config.mediaStorage.bucketName!;
+        const guildId = guildFromMediaKey(prefix);
+        if (guildId) assertTenantStorageReachable(guildId);
+
         // Oracle Object Storage rejects the bulk DeleteObjectsCommand ("Missing
         // required header ... Content-MD5"), so objects go one at a time.
         const CONCURRENCY = 25;
         let deleted = 0;
 
         try {
+            for (const store of this.readTargets(prefix)) {
             let continuationToken: string | undefined = undefined;
             do {
-                const response: ListObjectsV2CommandOutput = await client.send(
-                    new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix, ContinuationToken: continuationToken }),
-                );
-                const keys = (response.Contents || []).map(object => object.Key).filter((key): key is string => !!key);
+                const response = await store.list(prefix, continuationToken);
+                const keys = response.objects
+                    .filter(object => (object.lastModified?.getTime() ?? 0) <= writtenBefore)
+                    .map(object => object.key);
 
                 for (let i = 0; i < keys.length; i += CONCURRENCY) {
                     const batch = keys.slice(i, i + CONCURRENCY);
-                    await Promise.all(batch.map(key => client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }))));
+                    await Promise.all(batch.map(key => store.remove(key)));
                     deleted += batch.length;
                 }
 
-                continuationToken = response.NextContinuationToken;
+                continuationToken = response.continuationToken;
             } while (continuationToken);
+            }
 
             return deleted;
         } catch (error) {
@@ -235,21 +359,23 @@ export class EntityMediaStorage {
             }
         }
 
-        try {
-            await getS3Client().send(
-                new HeadObjectCommand({ Bucket: config.mediaStorage.bucketName!, Key: key }),
-            );
-            const url = await getSignedUrl(
-                getS3Client(),
-                new GetObjectCommand({ Bucket: config.mediaStorage.bucketName!, Key: key }),
-                { expiresIn: 5 * 60 },
-            );
-            return { kind: 'redirect', url };
-        } catch (error) {
-            const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
-            if (status === 404 || (error as { name?: string }).name === 'NotFound') return null;
-            log.error(`Media read failed for ${key}`, error as Error);
-            throw error;
+        let failure: unknown;
+        for (const location of this.indexedReadTargets(key)) {
+            try {
+                // Not a signed URL: it points the browser at the table's own bucket, and a
+                // self-hosted store on a private network is reachable by this process and by
+                // nobody else's browser — the link is valid and the portrait is a broken image.
+                // Same reason the session audio is streamed rather than redirected. Pictures are
+                // small enough to hand over whole, so this needs no Range.
+                const body = await location.store.getBytes(location.key);
+                if (!body) continue;
+                return { kind: 'buffer', body };
+            } catch (error) {
+                log.error(`Media read failed for ${key}`, error as Error);
+                failure = error;
+            }
         }
+        if (failure) throw failure;
+        return null;
     }
 }

@@ -12,12 +12,52 @@ export const campaignRepository = {
         return info.lastInsertRowid as number;
     },
 
+    /**
+     * The server's campaigns, oldest first.
+     *
+     * Chronological, because everywhere they are shown they are read as a
+     * sequence: the deck is a hand dealt left to right, and a picker in Discord
+     * is a list somebody scans from the top. Newest-first put the campaign made
+     * five minutes ago in front of the one the table has played for a year.
+     * `id` breaks a tie, since two made in the same millisecond have the same
+     * `created_at`.
+     */
     getCampaigns: (guildId: string): Campaign[] => {
-        return db.prepare('SELECT * FROM campaigns WHERE guild_id = ? ORDER BY created_at DESC').all(guildId) as Campaign[];
+        return db.prepare('SELECT * FROM campaigns WHERE guild_id = ? ORDER BY created_at ASC, id ASC').all(guildId) as Campaign[];
     },
 
     getActiveCampaign: (guildId: string): Campaign | undefined => {
         return db.prepare('SELECT * FROM campaigns WHERE guild_id = ? AND is_active = 1').get(guildId) as Campaign | undefined;
+    },
+
+    /**
+     * The campaign a channel identifies, when it identifies exactly one.
+     *
+     * Not «the first that matches»: a channel shared by two campaigns identifies
+     * neither, and saying so is the whole point — the caller falls back to the
+     * active campaign, which is the only thing that can tell two tables apart
+     * when they sit in the same room. `.all()` and a length check, therefore,
+     * rather than `.get()` and a coin flip.
+     */
+    getCampaignByChannel: (
+        guildId: string,
+        channelId: string,
+        kind: 'cmd' | 'summary' = 'cmd',
+    ): Campaign | null => {
+        const column = kind === 'cmd' ? 'cmd_channel_id' : 'summary_channel_id';
+        const rows = db.prepare(
+            `SELECT * FROM campaigns WHERE guild_id = ? AND ${column} = ?`,
+        ).all(guildId, channelId) as Campaign[];
+        return rows.length === 1 ? rows[0] : null;
+    },
+
+    setCampaignChannel: (campaignId: number, kind: 'cmd' | 'summary', channelId: string | null): void => {
+        const column = kind === 'cmd' ? 'cmd_channel_id' : 'summary_channel_id';
+        db.prepare(`UPDATE campaigns SET ${column} = ? WHERE id = ?`).run(channelId, campaignId);
+    },
+
+    setExpectedPlayers: (campaignId: number, expected: number | null): void => {
+        db.prepare('UPDATE campaigns SET expected_players = ? WHERE id = ?').run(expected, campaignId);
     },
 
     setCampaignLanguage: (campaignId: number, language: string | null): void => {
@@ -55,6 +95,16 @@ export const campaignRepository = {
         ).run(campaignId);
     },
 
+    /**
+     * The ground this campaign's card is printed on, or NULL for «you choose».
+     *
+     * Only the ground: the metal and the symbol belong to the server's deck,
+     * because a deck is printed one way and deals cards that match.
+     */
+    setCampaignCardGround: (campaignId: number, ground: number | null): void => {
+        db.prepare('UPDATE campaigns SET card_ground = ? WHERE id = ?').run(ground, campaignId);
+    },
+
     setCampaignTarotArcanum: (campaignId: number, arcanum: TarotArcanum): void => {
         db.prepare('UPDATE campaigns SET tarot_arcana = ? WHERE id = ?').run(arcanum, campaignId);
     },
@@ -64,16 +114,6 @@ export const campaignRepository = {
             db.prepare('UPDATE campaigns SET is_active = 0 WHERE guild_id = ?').run(guildId);
             db.prepare('UPDATE campaigns SET is_active = 1 WHERE id = ? AND guild_id = ?').run(campaignId, guildId);
         })();
-    },
-
-    updateCampaignLocation: (guildId: string, location: string): void => {
-        const campaign = campaignRepository.getActiveCampaign(guildId);
-        if (campaign) {
-            db.transaction(() => {
-                db.prepare('UPDATE campaigns SET current_location = ? WHERE id = ?').run(location, campaign.id);
-                db.prepare('INSERT INTO location_history (campaign_id, location, timestamp) VALUES (?, ?, ?)').run(campaign.id, location, Date.now());
-            })();
-        }
     },
 
     setCampaignYear: (campaignId: number, year: number): void => {
@@ -140,6 +180,7 @@ export const campaignRepository = {
 
             if (sessionIds.length > 0) {
                 const placeholders = sessionIds.map(() => '?').join(',');
+                db.prepare(`DELETE FROM archive_upload WHERE session_id IN (${placeholders})`).run(...sessionIds);
                 db.prepare(`DELETE FROM recordings WHERE session_id IN (${placeholders})`).run(...sessionIds);
                 db.prepare(`DELETE FROM session_notes WHERE session_id IN (${placeholders})`).run(...sessionIds);
                 // session_logs cascades from sessions.
@@ -179,16 +220,10 @@ export const campaignRepository = {
 
         const location = campaignRepository.getCampaignLocationById(campaignId);
 
-        let atlasDesc: string | null = null;
-        if (location && location.macro && location.micro) {
-            const row = db.prepare(`
-                SELECT description FROM location_atlas 
-                WHERE campaign_id = ? 
-                AND lower(macro_location) = lower(?) 
-                AND lower(micro_location) = lower(?)
-            `).get(campaignId, location.macro, location.micro) as { description: string } | undefined;
-            atlasDesc = row?.description || null;
-        }
+        // The atlas row the party stands in, by the key kept beside the declared names.
+        const atlasDesc = (db.prepare(`
+            SELECT a.description FROM campaigns c JOIN location_atlas a ON a.id = c.current_location_id WHERE c.id = ?
+        `).get(campaignId) as { description: string | null } | undefined)?.description || null;
 
         // Context strings construction (legacy/helper)
         const pcContext = chars.map((c: any) => `${c.character_name} (${c.race} ${c.class}): ${c.description || 'N/A'}`).join('\n');
@@ -206,32 +241,6 @@ export const campaignRepository = {
             quest_context: questContext,
             location_context: locContext
         };
-    },
-
-    /**
-     * Gets the next session number for a campaign (intelligent auto-increment)
-     * Uses MAX of: last_session_number from campaigns, or highest session_number from sessions table
-     */
-    getNextSessionNumber: (campaignId: number): number => {
-        // Get last_session_number from campaigns table
-        const campaignRow = db.prepare('SELECT last_session_number FROM campaigns WHERE id = ?').get(campaignId) as { last_session_number: number } | undefined;
-        const fromCampaign = campaignRow?.last_session_number || 0;
-
-        // Get MAX session_number from sessions for this campaign
-        const sessionRow = db.prepare('SELECT MAX(session_number) as max_num FROM sessions WHERE campaign_id = ?').get(campaignId) as { max_num: number } | undefined;
-        const fromSessions = sessionRow?.max_num || 0;
-
-        // Use the highest value + 1
-        const nextNumber = Math.max(fromCampaign, fromSessions) + 1;
-        console.log(`[SessionCounter] 📊 Campagna ${campaignId}: next=${nextNumber} (fromCampaign=${fromCampaign}, fromSessions=${fromSessions})`);
-        return nextNumber;
-    },
-
-    /**
-     * Updates the last_session_number for a campaign
-     */
-    updateLastSessionNumber: (campaignId: number, sessionNumber: number): void => {
-        db.prepare('UPDATE campaigns SET last_session_number = ? WHERE id = ?').run(sessionNumber, campaignId);
     },
 
     updatePartyAlignment: (campaignId: number, moral?: string, ethical?: string): void => {

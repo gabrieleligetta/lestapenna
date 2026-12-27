@@ -3,19 +3,24 @@ import { db } from '../../../db/client';
 import {
     artifactRepository,
     bestiaryRepository,
+    characterRepository,
     factionRepository,
     inventoryRepository,
     locationRepository,
     npcRepository,
     questRepository,
+    sessionRepository,
     worldRepository,
 } from '../../../db';
 import {
     ENTITY_DELETE_SPECS,
+    familyHistory,
     asRow,
     type CrudEntityType,
     type CrudRow,
     type EntityDeleteSpec,
+    type EventEditableType,
+    type HistorySpec,
 } from '../../../services/entityDeletion';
 import {
     ARTIFACT_STATUSES,
@@ -43,9 +48,12 @@ import {
  */
 export {
     CRUD_ENTITY_TYPES,
+    EVENT_EDITABLE_TYPES,
     isCrudEntityType,
+    isEventEditableType,
     type CrudEntityType,
     type CrudRow,
+    type EventEditableType,
     type HistorySpec,
 } from '../../../services/entityDeletion';
 
@@ -77,6 +85,7 @@ const npcSpec: EntityCrudSpec = {
     fields: [
         { key: 'name', type: 'text', required: true, maxLength: 160 },
         { key: 'description', type: 'longtext' },
+        { key: 'description_is_manual', type: 'bool' },
         { key: 'role', type: 'text', maxLength: 120 },
         { key: 'status', type: 'enum', values: NPC_STATUSES },
         { key: 'aliases', type: 'stringList', maxLength: 120, maxItems: 25 },
@@ -84,44 +93,33 @@ const npcSpec: EntityCrudSpec = {
     find: (campaignId, shortId) => asRow(npcRepository.getNpcByShortId(campaignId, shortId)),
     findByInput: (campaignId, input) => {
         const name = pickString(input, 'name');
-        return name ? asRow(npcRepository.getNpcEntry(campaignId, name)) : null;
+        return name ? asRow(npcRepository.findNpcByName(campaignId, name)) : null;
     },
-    create: (campaignId, input) => {
-        const name = pickRequired(input, 'name', '');
-        npcRepository.updateNpcEntry(
-            campaignId,
-            name,
-            pickString(input, 'description') ?? '',
-            pickString(input, 'role') ?? undefined,
-            pickString(input, 'status') ?? 'ALIVE',
-            undefined,
-            true,
-        );
+    create: (campaignId, input) => db.transaction(() => {
+        const created = npcRepository.createNpc(campaignId, pickRequired(input, 'name', ''), {
+            description: pickString(input, 'description') ?? '',
+            role: pickString(input, 'role') ?? undefined,
+            status: pickString(input, 'status') ?? 'ALIVE',
+            isManual: true,
+        });
         const aliases = input.aliases as string[] | undefined;
-        if (aliases?.length) npcRepository.updateNpcAliases(campaignId, name, aliases);
-        return reread(npcRepository.getNpcEntry(campaignId, name), 'NPC');
-    },
-    update: (campaignId, current, input) => {
-        const currentName = String(current.name);
-        const nextName = pickString(input, 'name', currentName) ?? currentName;
-
+        if (aliases?.length) npcRepository.updateNpcAliases(created.id, aliases);
+        return reread(npcRepository.getNpc(created.id), 'NPC');
+    }).immediate(),
+    // One transaction, by id: the order of the writes no longer matters, and a save that
+    // fails halfway — a name taken in between — leaves the dossier exactly as it was.
+    update: (_campaignId, current, input) => db.transaction(() => {
+        const id = Number(current.id);
         const fields: Record<string, unknown> = {};
         if (input.description !== undefined) fields.description = pickString(input, 'description') ?? '';
         if (input.role !== undefined) fields.role = pickString(input, 'role');
         if (input.status !== undefined) fields.status = pickString(input, 'status');
-        if (Object.keys(fields).length > 0) {
-            npcRepository.updateNpcFields(campaignId, currentName, fields, true);
-        }
-        if (input.aliases !== undefined) {
-            npcRepository.updateNpcAliases(campaignId, currentName, (input.aliases as string[]) ?? []);
-        }
-        // The rename repoints history and RAG references: it has to come last,
-        // so the updates by name above still hit the right row.
-        if (nextName.toLowerCase() !== currentName.toLowerCase()) {
-            npcRepository.renameNpcEntry(campaignId, currentName, nextName);
-        }
-        return reread(npcRepository.getNpcEntry(campaignId, nextName), 'NPC');
-    },
+        if (Object.keys(fields).length > 0) npcRepository.updateNpcFields(id, fields, true);
+        if (input.aliases !== undefined) npcRepository.updateNpcAliases(id, (input.aliases as string[]) ?? []);
+        const nextName = pickString(input, 'name');
+        if (nextName) npcRepository.renameNpc(id, nextName);
+        return reread(npcRepository.getNpc(id), 'NPC');
+    }).immediate(),
 };
 
 const locationSpec: EntityCrudSpec = {
@@ -130,58 +128,35 @@ const locationSpec: EntityCrudSpec = {
         { key: 'macro_location', type: 'text', required: true, maxLength: 160 },
         { key: 'micro_location', type: 'text', required: true, maxLength: 160 },
         { key: 'description', type: 'longtext' },
+        { key: 'description_is_manual', type: 'bool' },
     ],
     find: (campaignId, shortId) => asRow(locationRepository.getAtlasEntryByShortId(campaignId, shortId)),
     findByInput: (campaignId, input) => {
         const macro = pickString(input, 'macro_location');
         const micro = pickString(input, 'micro_location');
         if (!macro || !micro) return null;
-        return asRow(locationRepository.getAtlasEntryFull(campaignId, macro, micro));
+        return asRow(locationRepository.findAtlasEntryByName(campaignId, macro, micro));
     },
     create: (campaignId, input) => {
-        const macro = pickRequired(input, 'macro_location', '');
-        const micro = pickRequired(input, 'micro_location', '');
-        locationRepository.updateAtlasEntry(
+        const created = locationRepository.createAtlasEntry(
             campaignId,
-            macro,
-            micro,
-            pickString(input, 'description') ?? '',
-            undefined,
-            true,
+            pickRequired(input, 'macro_location', ''),
+            pickRequired(input, 'micro_location', ''),
+            { description: pickString(input, 'description') ?? '', isManual: true },
         );
-        return reread(locationRepository.getAtlasEntryFull(campaignId, macro, micro), 'Location');
+        return reread(locationRepository.getAtlasEntry(created.id), 'Location');
     },
-    update: (campaignId, current, input) => {
-        const currentMacro = String(current.macro_location);
-        const currentMicro = String(current.micro_location);
-        const nextMacro = pickString(input, 'macro_location', currentMacro) ?? currentMacro;
-        const nextMicro = pickString(input, 'micro_location', currentMicro) ?? currentMicro;
-
+    // One transaction, by id: a rename refused halfway leaves the description unwritten too.
+    update: (_campaignId, current, input) => db.transaction(() => {
+        const id = Number(current.id);
         if (input.description !== undefined) {
-            locationRepository.updateAtlasEntry(
-                campaignId,
-                currentMacro,
-                currentMicro,
-                pickString(input, 'description') ?? '',
-                undefined,
-                true,
-            );
+            locationRepository.updateAtlasDescription(id, { description: pickString(input, 'description') ?? '', isManual: true });
         }
-        const renamed =
-            nextMacro.toLowerCase() !== currentMacro.toLowerCase()
-            || nextMicro.toLowerCase() !== currentMicro.toLowerCase();
-        if (renamed) {
-            // `updateHistory: true` also moves the travel log, which is a
-            // separate table from atlas_history (see the web app's data map).
-            const renamedOk = locationRepository.renameAtlasEntry(
-                campaignId, currentMacro, currentMicro, nextMacro, nextMicro, true,
-            );
-            if (!renamedOk) {
-                throw new BadRequestException('Another atlas entry already uses that region and place');
-            }
-        }
-        return reread(locationRepository.getAtlasEntryFull(campaignId, nextMacro, nextMicro), 'Location');
-    },
+        const macro = pickString(input, 'macro_location', String(current.macro_location)) ?? String(current.macro_location);
+        const micro = pickString(input, 'micro_location', String(current.micro_location)) ?? String(current.micro_location);
+        locationRepository.renameAtlasEntry(id, macro, micro);
+        return reread(locationRepository.getAtlasEntry(id), 'Location');
+    }).immediate(),
 };
 
 const factionSpec: EntityCrudSpec = {
@@ -189,44 +164,38 @@ const factionSpec: EntityCrudSpec = {
     fields: [
         { key: 'name', type: 'text', required: true, maxLength: 160 },
         { key: 'description', type: 'longtext' },
+        { key: 'description_is_manual', type: 'bool' },
         { key: 'type', type: 'enum', values: FACTION_TYPES },
         { key: 'status', type: 'enum', values: FACTION_STATUSES },
     ],
     find: (campaignId, shortId) => asRow(factionRepository.getFactionByShortId(campaignId, shortId)),
     findByInput: (campaignId, input) => {
         const name = pickString(input, 'name');
-        return name ? asRow(factionRepository.getFaction(campaignId, name)) : null;
+        return name ? asRow(factionRepository.findFactionByName(campaignId, name)) : null;
     },
-    create: (campaignId, input) => {
-        const name = pickRequired(input, 'name', '');
-        factionRepository.createFaction(campaignId, name, {
+    create: (campaignId, input) => db.transaction(() => {
+        const created = factionRepository.createFaction(campaignId, pickRequired(input, 'name', ''), {
             description: pickString(input, 'description') ?? undefined,
             type: (pickString(input, 'type') ?? 'GENERIC') as never,
             isManual: true,
         });
+        if (!created) throw new BadRequestException('Faction could not be created');
         const status = pickString(input, 'status');
-        if (status) factionRepository.updateFaction(campaignId, name, { status } as never, true);
-        return reread(factionRepository.getFaction(campaignId, name), 'Faction');
-    },
-    update: (campaignId, current, input) => {
-        const currentName = String(current.name);
-        const nextName = pickString(input, 'name', currentName) ?? currentName;
-
+        if (status) factionRepository.updateFaction(created.id, { status } as never, true);
+        return reread(factionRepository.getFactionById(created.id), 'Faction');
+    }).immediate(),
+    // One transaction, by id: a rename refused halfway leaves the other fields unwritten too.
+    update: (_campaignId, current, input) => db.transaction(() => {
+        const id = Number(current.id);
         const fields: Record<string, unknown> = {};
         if (input.description !== undefined) fields.description = pickString(input, 'description');
         if (input.type !== undefined) fields.type = pickString(input, 'type');
         if (input.status !== undefined) fields.status = pickString(input, 'status');
-        if (Object.keys(fields).length > 0) {
-            factionRepository.updateFaction(campaignId, currentName, fields as never, true);
-        }
-        if (nextName.toLowerCase() !== currentName.toLowerCase()) {
-            const renamedOk = current.is_party === 1
-                ? factionRepository.renamePartyFaction(campaignId, nextName)
-                : factionRepository.renameFaction(campaignId, currentName, nextName);
-            if (!renamedOk) throw new BadRequestException('Another faction already uses that name');
-        }
-        return reread(factionRepository.getFaction(campaignId, nextName), 'Faction');
-    },
+        if (Object.keys(fields).length > 0) factionRepository.updateFaction(id, fields as never, true);
+        const nextName = pickString(input, 'name');
+        if (nextName) factionRepository.renameFaction(id, nextName);
+        return reread(factionRepository.getFactionById(id), 'Faction');
+    }).immediate(),
 };
 
 const questSpec: EntityCrudSpec = {
@@ -234,6 +203,7 @@ const questSpec: EntityCrudSpec = {
     fields: [
         { key: 'title', type: 'text', required: true, maxLength: 160 },
         { key: 'description', type: 'longtext' },
+        { key: 'description_is_manual', type: 'bool' },
         { key: 'status', type: 'enum', required: true, values: QUEST_STATUSES },
         { key: 'type', type: 'enum', required: true, values: QUEST_TYPES },
     ],
@@ -241,9 +211,7 @@ const questSpec: EntityCrudSpec = {
     findByInput: (campaignId, input) => {
         const title = pickString(input, 'title');
         if (!title) return null;
-        return asRow(db.prepare(
-            'SELECT * FROM quests WHERE campaign_id = ? AND lower(title) = lower(?)',
-        ).get(campaignId, title));
+        return asRow(questRepository.findQuestByTitle(campaignId, title));
     },
     create: (campaignId, input) =>
         reread(questRepository.createManualQuest(campaignId, {
@@ -261,52 +229,61 @@ const questSpec: EntityCrudSpec = {
         }), 'Quest'),
 };
 
+/** The session an item was picked up in: null clears it, one from another campaign is refused. */
+function inventorySessionOf(campaignId: number, input: CrudInput): string | null {
+    const sessionId = pickString(input, 'session_id');
+    if (sessionId && !sessionRepository.belongsToCampaign(sessionId, campaignId)) {
+        throw new BadRequestException('session_id does not belong to this campaign');
+    }
+    return sessionId;
+}
+
 const inventorySpec: EntityCrudSpec = {
     ...ENTITY_DELETE_SPECS.inventory,
     fields: [
         { key: 'item_name', type: 'text', required: true, maxLength: 160 },
         { key: 'description', type: 'longtext' },
+        { key: 'description_is_manual', type: 'bool' },
         { key: 'quantity', type: 'int', min: 0, max: 1_000_000 },
         { key: 'category', type: 'enum', values: INVENTORY_CATEGORIES },
+        { key: 'session_id', type: 'text', maxLength: 64 },
         { key: 'notes', type: 'longtext', maxLength: 4000 },
     ],
     find: (campaignId, shortId) => asRow(inventoryRepository.getInventoryItemByShortId(campaignId, shortId)),
     findByInput: (campaignId, input) => {
         const name = pickString(input, 'item_name');
-        return name ? asRow(inventoryRepository.getInventoryItemByName(campaignId, name)) : null;
+        return name ? asRow(inventoryRepository.findInventoryItemByName(campaignId, name)) : null;
     },
-    create: (campaignId, input) => {
-        const name = pickRequired(input, 'item_name', '');
-        inventoryRepository.addLoot(
+    create: (campaignId, input) => db.transaction(() => {
+        const id = inventoryRepository.addLoot(
             campaignId,
-            name,
+            pickRequired(input, 'item_name', ''),
             typeof input.quantity === 'number' ? input.quantity : 1,
-            undefined,
+            inventorySessionOf(campaignId, input) ?? undefined,
             pickString(input, 'description') ?? undefined,
             true,
             undefined,
             (pickString(input, 'category') ?? undefined) as never,
         );
         const notes = pickString(input, 'notes');
-        if (notes !== null) inventoryRepository.updateInventoryFields(campaignId, name, { notes }, true);
-        return reread(inventoryRepository.getInventoryItemByName(campaignId, name), 'Item');
-    },
-    update: (campaignId, current, input) => {
-        const currentName = String(current.item_name);
+        if (notes !== null) inventoryRepository.updateInventoryFields(id, { notes }, true);
+        return reread(inventoryRepository.getInventoryItem(id), 'Item');
+    }).immediate(),
+    // One transaction, by id: a rename refused halfway leaves the other fields unwritten too.
+    update: (campaignId, current, input) => db.transaction(() => {
+        const id = Number(current.id);
         const fields: Record<string, unknown> = {};
-        if (input.item_name !== undefined) fields.item_name = pickString(input, 'item_name', currentName);
+        if (input.item_name !== undefined) fields.item_name = pickString(input, 'item_name', String(current.item_name));
         if (input.description !== undefined) fields.description = pickString(input, 'description');
         if (input.notes !== undefined) fields.notes = pickString(input, 'notes');
         if (input.quantity !== undefined) fields.quantity = input.quantity;
-        if (Object.keys(fields).length > 0) {
-            inventoryRepository.updateInventoryFields(campaignId, currentName, fields as never, true);
-        }
-        const finalName = (fields.item_name as string) ?? currentName;
+        if (input.session_id !== undefined) fields.session_id = inventorySessionOf(campaignId, input);
+        if (Object.keys(fields).length > 0) inventoryRepository.updateInventoryFields(id, fields as never, true);
         if (input.category !== undefined) {
-            inventoryRepository.updateInventoryCategory(campaignId, finalName, pickString(input, 'category') as never);
+            inventoryRepository.updateInventoryCategory(campaignId, String(current.short_id), pickString(input, 'category') as never);
         }
-        return reread(inventoryRepository.getInventoryItemByName(campaignId, finalName), 'Item');
-    },
+        return reread(inventoryRepository.getInventoryItem(id), 'Item');
+    }).immediate(),
 };
 
 const artifactSpec: EntityCrudSpec = {
@@ -314,6 +291,7 @@ const artifactSpec: EntityCrudSpec = {
     fields: [
         { key: 'name', type: 'text', required: true, maxLength: 160 },
         { key: 'description', type: 'longtext' },
+        { key: 'description_is_manual', type: 'bool' },
         { key: 'effects', type: 'longtext', maxLength: 4000 },
         { key: 'status', type: 'enum', values: ARTIFACT_STATUSES },
         { key: 'is_cursed', type: 'bool' },
@@ -325,7 +303,7 @@ const artifactSpec: EntityCrudSpec = {
     find: (campaignId, shortId) => asRow(artifactRepository.getArtifactByShortId(campaignId, shortId)),
     findByInput: (campaignId, input) => {
         const name = pickString(input, 'name');
-        return name ? asRow(artifactRepository.getArtifactByName(campaignId, name)) : null;
+        return name ? asRow(artifactRepository.findArtifactByName(campaignId, name)) : null;
     },
     create: (campaignId, input) => {
         const name = pickRequired(input, 'name', '');
@@ -345,10 +323,9 @@ const artifactSpec: EntityCrudSpec = {
             } as never,
             true,
         );
-        return reread(artifactRepository.getArtifactByName(campaignId, name), 'Artifact');
+        return reread(artifactRepository.findArtifactByName(campaignId, name), 'Artifact');
     },
-    update: (campaignId, current, input) => {
-        const currentName = String(current.name);
+    update: (_campaignId, current, input) => {
         const fields: Record<string, unknown> = {};
         for (const key of [
             'name', 'description', 'effects', 'status',
@@ -360,12 +337,11 @@ const artifactSpec: EntityCrudSpec = {
         // The name is required: a patch that empties it does not delete it.
         if (fields.name === null) delete fields.name;
 
-        // updateArtifactFields repoints artifact_history when the name changes.
+        // One statement by id; a name another artifact has is refused before it is written.
         if (Object.keys(fields).length > 0) {
-            artifactRepository.updateArtifactFields(campaignId, currentName, fields as never, true);
+            artifactRepository.updateArtifactFields(Number(current.id), fields as never, true);
         }
-        const finalName = (fields.name as string) ?? currentName;
-        return reread(artifactRepository.getArtifactByName(campaignId, finalName), 'Artifact');
+        return reread(artifactRepository.getArtifact(Number(current.id)), 'Artifact');
     },
 };
 
@@ -374,6 +350,7 @@ const bestiarySpec: EntityCrudSpec = {
     fields: [
         { key: 'name', type: 'text', required: true, maxLength: 160 },
         { key: 'description', type: 'longtext' },
+        { key: 'description_is_manual', type: 'bool' },
         { key: 'status', type: 'enum', values: BESTIARY_STATUSES },
         { key: 'abilities', type: 'stringList', maxLength: 200, maxItems: 40 },
         { key: 'weaknesses', type: 'stringList', maxLength: 200, maxItems: 40 },
@@ -383,13 +360,12 @@ const bestiarySpec: EntityCrudSpec = {
     find: (campaignId, shortId) => asRow(bestiaryRepository.getMonsterByShortId(campaignId, shortId)),
     findByInput: (campaignId, input) => {
         const name = pickString(input, 'name');
-        return name ? asRow(bestiaryRepository.getMonsterByName(campaignId, name)) : null;
+        return name ? asRow(bestiaryRepository.findMonsterByName(campaignId, name)) : null;
     },
     create: (campaignId, input) => {
-        const name = pickRequired(input, 'name', '');
-        bestiaryRepository.upsertMonster(
+        const id = bestiaryRepository.upsertMonster(
             campaignId,
-            name,
+            pickRequired(input, 'name', ''),
             pickString(input, 'status') ?? 'ALIVE',
             undefined,
             {
@@ -402,10 +378,11 @@ const bestiarySpec: EntityCrudSpec = {
             undefined,
             true,
         );
-        return reread(bestiaryRepository.getMonsterByName(campaignId, name), 'Monster');
+        return reread(bestiaryRepository.getMonster(id), 'Monster');
     },
-    update: (campaignId, current, input) => {
-        const currentName = String(current.name);
+    // By id, atomically inside `updateBestiaryFields`: a rename onto a name in use writes nothing.
+    update: (_campaignId, current, input) => {
+        const id = Number(current.id);
         const fields: Record<string, unknown> = {};
         if (input.name !== undefined && pickString(input, 'name')) fields.name = pickString(input, 'name');
         if (input.description !== undefined) fields.description = pickString(input, 'description');
@@ -414,11 +391,8 @@ const bestiarySpec: EntityCrudSpec = {
         for (const key of ['abilities', 'weaknesses', 'resistances']) {
             if (input[key] !== undefined) fields[key] = (input[key] as string[]) ?? [];
         }
-        if (Object.keys(fields).length > 0) {
-            bestiaryRepository.updateBestiaryFields(campaignId, currentName, fields as never, true);
-        }
-        const finalName = (fields.name as string) ?? currentName;
-        return reread(bestiaryRepository.getMonsterByName(campaignId, finalName), 'Monster');
+        if (Object.keys(fields).length > 0) bestiaryRepository.updateBestiaryFields(id, fields as never, true);
+        return reread(bestiaryRepository.getMonster(id), 'Monster');
     },
 };
 
@@ -461,6 +435,16 @@ const timelineSpec: EntityCrudSpec = {
     },
 };
 
+/**
+ * What the event routes need, which is far less than editing the record itself: the entity, and
+ * where its history lives. `EntityCrudSpec` already satisfies it, so the CRUD families come in
+ * unchanged and only `characters` has to be described here.
+ */
+export interface EntityEventSpec {
+    find(campaignId: number, shortId: string): CrudRow | null;
+    history: HistorySpec | null;
+}
+
 export const ENTITY_CRUD_SPECS: Record<CrudEntityType, EntityCrudSpec> = {
     npcs: npcSpec,
     locations: locationSpec,
@@ -470,4 +454,19 @@ export const ENTITY_CRUD_SPECS: Record<CrudEntityType, EntityCrudSpec> = {
     artifacts: artifactSpec,
     bestiary: bestiarySpec,
     timeline: timelineSpec,
+};
+
+/**
+ * A player character has no record CRUD — it is born from a Discord user — but its chronicle is
+ * corrected like anyone else's, by the sheet's key — which is also why a character who is
+ * renamed, or succeeded under the same name, keeps exactly their own past.
+ */
+const characterEventSpec: EntityEventSpec = {
+    find: (campaignId, shortId) => asRow(characterRepository.getCharacterByShortId(campaignId, shortId)),
+    history: familyHistory('characters'),
+};
+
+export const ENTITY_EVENT_SPECS: Record<EventEditableType, EntityEventSpec> = {
+    ...ENTITY_CRUD_SPECS,
+    characters: characterEventSpec,
 };

@@ -7,9 +7,9 @@ import * as os from 'os';
 import * as fs from 'fs';
 import * as path from 'path';
 import { CapacitySample, SessionMetrics, MonitorProvider, RuntimePhase } from './types';
-import { calculateCost, resolvePricing } from './costs';
+import { resolvePricingFor, costUsdFor } from '../services/pricingSource';
+import type { AIProvider } from '../config';
 import { checkDiskSpace } from './utils';
-import { tenantRepository } from '../db/repositories/TenantRepository';
 import { aiUsageRepository } from '../db/repositories/AiUsageRepository';
 import { getSessionGuildId, getSessionCampaignId } from '../db';
 import { logger } from '../utils/logger';
@@ -18,8 +18,10 @@ import {
     type UsdEurRate,
 } from '../services/aiCostTransparency';
 import { attachEuroCosts } from './currency';
+import { calculateCacheStorageCost } from './costs';
 import { currentAiScope } from '../bard/ai/ambientScope';
 import { getProcessRole } from '../services/processRole';
+import { readEventLoop } from '../services/eventLoopMetrics';
 
 const log = logger('Monitor');
 
@@ -75,7 +77,7 @@ export class SystemMonitor {
             console.error("[Monitor] Errore lettura dimensione DB:", e);
         }
 
-        const metrics: SessionMetrics = seed ? JSON.parse(JSON.stringify(seed)) : {
+        const metrics: SessionMetrics = seed ? structuredClone(seed) : {
             sessionId,
             startTime: Date.now(),
             totalFiles: 0,
@@ -186,6 +188,10 @@ export class SystemMonitor {
                 const activeRecordingGuilds = role !== 'worker'
                     ? this.currentRecordingGuilds
                     : undefined;
+                // The thread that receives voice, measured by libuv rather than
+                // inferred from this sampler's own lateness: with several guilds
+                // recording it is what runs out before host CPU does.
+                const eventLoop = readEventLoop();
                 const capacitySample: CapacitySample = {
                     timestamp: now,
                     role,
@@ -196,6 +202,9 @@ export class SystemMonitor {
                     freeRamMB: freeMemMB,
                     loadAverage1m: Number(cpuLoad.toFixed(2)),
                     eventLoopLagMs,
+                    eventLoopP99Ms: eventLoop.p99Ms,
+                    eventLoopMaxMs: eventLoop.maxMs,
+                    eventLoopUtilization: eventLoop.utilization,
                     ...(role !== 'worker' ? {
                         activeFfmpegEncoders: this.activeFfmpegEncoders.get(sessionId) ?? 0,
                         ...(activeRecordingGuilds === undefined ? {} : { activeRecordingGuilds }),
@@ -579,25 +588,63 @@ export class SystemMonitor {
         outputTokens: number,
         cachedInputTokens: number = 0,
         latencyMs: number,
-        failed: boolean = false
-    ) {
-        if (!this.currentSession) return;
+        failed: boolean = false,
+        // ponytail: hardcoded multiplier, not a pricing-catalog field — move
+        // there if a second batch-priced provider/phase ever needs one.
+        // Applied to the computed cost, never the token counts: those still
+        // have to reflect real usage for sessionCostEstimator.ts's
+        // per-session/phase calibration query.
+        costMultiplier: number = 1,
+    ): boolean {
+        // Says whether the spend was actually taken down, because a caller that
+        // remembers «already logged» must not remember it after a call that did
+        // nothing. Without a session to accumulate into this is a silent no-op,
+        // and the batch pass — which marks its own flag straight afterwards —
+        // made a real Gemini charge permanently invisible that way.
+        if (!this.currentSession) return false;
 
         this.logAIRequest(provider, latencyMs, outputTokens, failed);
 
-        if (failed) return;
+        if (failed) return false;
 
         if (!this.currentSession.costMetrics) {
             this.currentSession.costMetrics = {
                 totalCostUSD: 0,
                 breakdown: [],
-                byProvider: { openai: 0, gemini: 0, ollama: 0, 'ollama-cloud': 0, anthropic: 0 }
+                byProvider: { openai: 0, gemini: 0, ollama: 0, anthropic: 0 }
             };
         }
 
-        const isBilledProvider = provider === 'openai' || provider === 'gemini' || provider === 'anthropic';
-        const pricing = isBilledProvider ? resolvePricing(model) : null;
-        const cost = isBilledProvider ? calculateCost(model, inputTokens, outputTokens, cachedInputTokens) : 0;
+        // Through the pricing layer rather than straight at the committed table:
+        // `resolvePricingFor` consults the nightly catalogue first, which is the
+        // only one that knows a model released after costs.ts was last edited.
+        // Reading the table directly is how a gemini-3.7-flash summary — a model
+        // this very deployment uses — was being booked at $0.00.
+        // With the session's scope, not without it: the scope is what carries the
+        // table's own declared rates and the capacity tier its requests go out on,
+        // and pricing this call blind to both states a rate the table never paid.
+        const guildId = getSessionGuildId(this.currentSession.sessionId);
+        const campaignId = getSessionCampaignId(this.currentSession.sessionId);
+        const scope = guildId
+            ? { guildId, ...(campaignId ? { campaignId } : {}) }
+            : undefined;
+        const resolved = resolvePricingFor(provider as AIProvider, model, scope);
+        const pricing = resolved.pricing;
+        // null means "we cannot state it", and the column is NOT NULL, so the
+        // figure stays 0 and `pricingSource` carries the distinction instead.
+        // Adding an unknown to a total would quietly turn it into a claim of free.
+        // `cached` is a subset of `input` on every provider we speak to, and `costUsdFor` prices it
+        // that way. If a provider ever starts reporting it as an addition instead, this is the only
+        // moment the change is visible — after it, every figure downstream is quietly wrong in a
+        // direction nobody would think to check.
+        if (cachedInputTokens > inputTokens) {
+            console.warn(`[Monitor] ⚠️ ${phase}: ${model} riporta ${cachedInputTokens} token cached su ${inputTokens} di input — il provider ha cambiato forma, i costi da qui in poi NON sono affidabili`);
+        }
+        // A caller with a multiplier of its own has already said what its capacity costs: the
+        // Batch API is not a tier on the Interactions request, and the two discounts do not stack.
+        const tier = costMultiplier === 1 ? undefined : 'standard';
+        const cost = (costUsdFor(resolved, { input: inputTokens, output: outputTokens, cached: cachedInputTokens }, tier) ?? 0)
+            * costMultiplier;
 
         this.currentSession.costMetrics.breakdown.push({
             phase,
@@ -610,13 +657,69 @@ export class SystemMonitor {
             inputPricePerMillion: pricing?.input,
             outputPricePerMillion: pricing?.output,
             cachedInputPricePerMillion: pricing?.cachedInput,
+            pricingSource: resolved.source,
         });
+
+        if (resolved.source === 'unknown') {
+            console.warn(`[Monitor] ⚠️ ${phase}: nessuna tariffa nota per ${model} (${provider}) — la riga vale 0 ma NON è gratis`);
+        }
 
         this.currentSession.costMetrics.totalCostUSD += cost;
         this.currentSession.costMetrics.byProvider[provider] += cost;
 
         const timestamp = new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
         console.log(`[${timestamp}] [Monitor] 💰 ${phase} (${model}): $${cost.toFixed(4)} USD`);
+        return true;
+    }
+
+    /**
+     * What an explicit context cache cost to hold, which no token count contains.
+     *
+     * Every other row in this breakdown is priced from tokens. This one is priced from *time*: a
+     * Gemini cache is billed per million tokens per hour for as long as it lives, on top of the
+     * creation charge (already booked as ordinary input) and the discounted reuse (already booked
+     * as `cachedInputTokens`). Leaving it out would not be a rounding error, it would be the one
+     * kind of spend in this pipeline that never appears anywhere — and the amounts being tiny is
+     * the reason to log it, not a reason to skip it: a table that leaks a cache for an hour
+     * deserves to find the charge here rather than only on the provider's invoice.
+     *
+     * The tokens are recorded as cached input because that is what they were, and the price
+     * columns stay empty: they are $/1M-token rates and this is a $/1M-token-hour one.
+     */
+    logCacheStorageCost(provider: MonitorProvider, model: string, tokens: number, seconds: number) {
+        if (!this.currentSession || tokens <= 0 || seconds <= 0) return;
+
+        if (!this.currentSession.costMetrics) {
+            this.currentSession.costMetrics = {
+                totalCostUSD: 0,
+                breakdown: [],
+                byProvider: { openai: 0, gemini: 0, ollama: 0, anthropic: 0 }
+            };
+        }
+
+        const known = calculateCacheStorageCost(model, tokens, seconds);
+        // null means "we cannot state it", exactly as above: the row stays 0 and `pricingSource`
+        // carries the distinction, because adding an unknown to a total claims it was free.
+        const cost = known ?? 0;
+
+        this.currentSession.costMetrics.breakdown.push({
+            phase: 'cache-storage',
+            provider,
+            model,
+            inputTokens: 0,
+            outputTokens: 0,
+            cachedInputTokens: tokens,
+            costUSD: cost,
+            pricingSource: known === null ? 'unknown' : 'builtin',
+        });
+
+        if (known === null) {
+            console.warn(`[Monitor] ⚠️ cache-storage: nessuna tariffa oraria nota per ${model} — la riga vale 0 ma NON è gratis`);
+        }
+
+        this.currentSession.costMetrics.totalCostUSD += cost;
+        this.currentSession.costMetrics.byProvider[provider] += cost;
+        console.log(`[Monitor] 💰 cache-storage (${model}): ${tokens.toLocaleString()} token per ${Math.round(seconds)}s = $${cost.toFixed(6)} USD`);
     }
 
     getCostSummaryByPhase(): Record<string, number> {
@@ -671,7 +774,7 @@ export class SystemMonitor {
 
     snapshotSession(sessionId: string): SessionMetrics | null {
         const metrics = this.sessions.get(sessionId);
-        return metrics ? JSON.parse(JSON.stringify(metrics)) : null;
+        return metrics ? structuredClone(metrics) : null;
     }
 
     discardSession(sessionId: string): void {
@@ -777,7 +880,7 @@ export class SystemMonitor {
             }
         }
         if (source.costMetrics) {
-            if (!target.costMetrics) target.costMetrics = JSON.parse(JSON.stringify(source.costMetrics));
+            if (!target.costMetrics) target.costMetrics = structuredClone(source.costMetrics);
             else {
                 target.costMetrics.totalCostUSD += source.costMetrics.totalCostUSD;
                 target.costMetrics.breakdown.push(...source.costMetrics.breakdown);
@@ -841,12 +944,12 @@ export class SystemMonitor {
         }
         const metrics = resolvedMetrics ?? null;
 
-        // Flush AI cost and audio minutes to usage_tracking
+        // Flush the session's AI cost to ai_usage_log
         if (metrics) {
             try {
-                // A single rate for the whole session: email, monthly aggregate and
-                // granular rows must agree exactly. If the ECB rate/cache is
-                // unavailable, EUR stays NULL and USD keeps being stored.
+                // A single rate for the whole session: email and granular rows
+                // must agree exactly. If the ECB rate/cache is unavailable, EUR
+                // stays NULL and USD keeps being stored.
                 if (metrics.costMetrics) {
                     const unavailableRate: UsdEurRate = {
                         source: 'UNAVAILABLE',
@@ -861,32 +964,6 @@ export class SystemMonitor {
                 }
 
                 const guildId = getSessionGuildId(metrics.sessionId);
-                if (guildId) {
-                    // AI cost
-                    const totalCost = metrics.costMetrics?.totalCostUSD ?? 0;
-                    if (totalCost > 0) {
-                        const totalCostEur = metrics.costMetrics?.totalCostEUR ?? null;
-                        tenantRepository.addAiCost(guildId, totalCost, totalCostEur);
-                        log.info(
-                            `Usage tracking: +$${totalCost.toFixed(4)} / ` +
-                            `${totalCostEur === null ? 'EUR unavailable' : `€${totalCostEur.toFixed(4)}`}`,
-                            { guildId },
-                        );
-                    }
-
-                    // Audio minutes
-                    const audioMinutes = metrics.totalAudioDurationSec / 60;
-                    if (audioMinutes > 0) {
-                        tenantRepository.addAudioMinutes(guildId, audioMinutes);
-                        log.info(`Usage tracking: +${audioMinutes.toFixed(1)} min audio`, { guildId });
-                    }
-
-                    // Storage bytes (uploaded)
-                    const uploadedBytes = (metrics.storageMetrics?.totalUploadedMB ?? 0) * 1024 * 1024;
-                    if (uploadedBytes > 0) {
-                        tenantRepository.addStorageBytes(guildId, Math.round(uploadedBytes));
-                    }
-                }
 
                 // Granular per-phase/model log (ai_usage_log): survives even when
                 // guildId cannot be resolved (guild_id stays NULL on the row).
@@ -907,6 +984,7 @@ export class SystemMonitor {
                             inputPricePerMillion: b.inputPricePerMillion,
                             outputPricePerMillion: b.outputPricePerMillion,
                             cachedInputPricePerMillion: b.cachedInputPricePerMillion,
+                            pricingSource: b.pricingSource,
                             costUSD: b.costUSD,
                             costEUR: b.costEUR,
                             usdPerEur: b.usdPerEur,

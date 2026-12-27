@@ -4,3 +4,17 @@ recordings
 batch_processing
 .env
 .git
+**/node_modules
+**/dist
+.env.*
+ai.config.local.json
+data
+transcripts
+audio_diagnostics
+mixed_sessions
+temp_mix
+temp_emails
+web/test-results
+web/playwright-report
+**/.env*
+terraform/

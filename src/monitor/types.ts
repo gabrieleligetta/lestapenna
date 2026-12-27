@@ -4,7 +4,7 @@
 
 import type { FxSource } from '../services/aiCostTransparency';
 
-export type MonitorProvider = 'openai' | 'gemini' | 'ollama' | 'ollama-cloud' | 'anthropic';
+export type MonitorProvider = 'openai' | 'gemini' | 'ollama' | 'anthropic';
 export type RuntimePhase = 'recording' | 'queued' | 'processing' | 'finalization' | 'other';
 
 export interface CapacitySample {
@@ -16,7 +16,20 @@ export interface CapacitySample {
     systemCpuPercent: number;
     freeRamMB: number;
     loadAverage1m: number;
+    /** Derived from this sampler's own tick: blind to anything shorter than it. */
     eventLoopLagMs: number;
+    /**
+     * The libuv delay histogram and the loop's utilization over the window.
+     *
+     * The one thread that receives voice is what runs out before host CPU does,
+     * and `eventLoopLagMs` above cannot see a block that does not straddle its
+     * tick. These three are what a session with several guilds recording has to
+     * be read on. Optional: samples written by an older build have none.
+     */
+    eventLoopP99Ms?: number;
+    eventLoopMaxMs?: number;
+    /** 0 = the loop was idle, 1 = it never stopped working. */
+    eventLoopUtilization?: number;
     activeFfmpegEncoders?: number;
     activeRecordingGuilds?: number;
 }
@@ -41,6 +54,9 @@ export interface CostBreakdown {
     inputPricePerMillion?: number;
     outputPricePerMillion?: number;
     cachedInputPricePerMillion?: number;
+    /** Where the rate came from — `unknown` is what keeps a costUSD of 0 from
+     *  being read as «free» once it reaches `ai_usage_log`. */
+    pricingSource?: import('../services/pricingSource').PricingSource | null;
 }
 
 export interface SessionMetrics {
@@ -82,6 +98,28 @@ export interface SessionMetrics {
     };
     /** 15-second host/process samples used for capacity planning. No user IDs. */
     capacitySamples?: CapacitySample[];
+    /**
+     * Whether any voice arrived late, and by how much.
+     *
+     * The counterpart of `capacitySamples`: those say how loaded the machine
+     * was, this says whether the load cost somebody audio. Read together they
+     * are what a decision about one more concurrent table rests on. Built from
+     * the recorder's own per-segment diagnostics, so nothing new is collected.
+     */
+    audioIntegrity?: import('../services/audioDiagnostics').AudioIntegritySummary | null;
+    /**
+     * The third leg of the same question: `capacitySamples` say how loaded the
+     * machine was, `audioIntegrity` says whether that load cost somebody audio,
+     * and this says what the WORKER was doing at the time — how long its ffmpeg
+     * passes queued, and whether it stood down because a table was recording.
+     *
+     * It became worth recording when the filter chain moved out of the capture:
+     * the worker went from a container that was idle most of the time to one that
+     * competes for the same cores, and «it steps back» is a claim that needs an
+     * instrument. Beside the CPU samples of the same minutes is the only place
+     * the two can be compared.
+     */
+    workSlot?: ReturnType<typeof import('../services/audioDiagnostics').summarizeWorkSlot>;
     runtimePhaseTransitions?: Array<{
         timestamp: number;
         role: string;
@@ -138,7 +176,6 @@ export interface SessionMetrics {
             openai: number;
             gemini: number;
             ollama: number;
-            'ollama-cloud': number;
             anthropic: number;
         };
     };

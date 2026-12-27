@@ -13,72 +13,65 @@
  * mistyping a command name.
  */
 
-import { TextChannel, Message } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, type ColorResolvable, EmbedBuilder } from 'discord.js';
 import { Command, CommandContext } from '../types';
 import { eraseUserData } from '../../services/dataErasure';
 import { baseEmbed, COLORS } from '../utils/embeds';
-import { t } from '../../i18n';
+import { t, type MessageKey } from '../../i18n';
+
+const CONFIRM_ID = 'forgetme:confirm';
 
 export const forgetMeCommand: Command = {
     name: 'forgetme',
     category: 'meta',
     descriptionKey: 'help.cmd.forgetme',
     aliases: ['dimenticami', 'olvidame', 'oubliemoi', 'vergissmich', 'esquecame'],
+    // Walks every table this person appears in, and deletes.
+    deferReply: true,
     requiresCampaign: false,
 
     async execute(ctx: CommandContext): Promise<void> {
         const { message } = ctx;
 
-        await message.reply({
-            embeds: [
-                baseEmbed(t(ctx.locale, 'privacy.forgetMeTitle'), { color: COLORS.warn })
-                    .setDescription(t(ctx.locale, 'privacy.forgetMeConfirm')),
-            ],
+        const screen = (key: MessageKey, color: ColorResolvable, params?: Record<string, string>) =>
+            baseEmbed(t(ctx.locale, 'privacy.forgetMeTitle'), { color }).setDescription(t(ctx.locale, key, params));
+
+        const prompt = await message.reply({
+            embeds: [screen('privacy.forgetMeConfirm', COLORS.warn)],
+            components: [new ActionRowBuilder<ButtonBuilder>().addComponents(
+                new ButtonBuilder()
+                    .setCustomId(CONFIRM_ID)
+                    .setLabel(t(ctx.locale, 'privacy.forgetMeButton'))
+                    .setStyle(ButtonStyle.Danger),
+            )],
         });
 
-        try {
-            const collected = await (message.channel as TextChannel).awaitMessages({
-                filter: (m: Message) =>
-                    m.author.id === message.author.id &&
-                    ['CONFIRM', 'CONFERMO'].includes(m.content.trim().toUpperCase()),
-                max: 1,
-                time: 30_000,
-                errors: ['time'],
-            });
-            if (collected.size === 0) return;
-        } catch {
+        // A button and not a typed word: since the commands became slash commands the bot does
+        // not receive messages, and a confirmation nobody could give made this one impossible.
+        const choice = await prompt.awaitMessageComponent({
+            filter: component => component.user.id === message.author.id && component.customId === CONFIRM_ID,
+            time: 60_000,
+        }).catch(() => null);
+        if (!choice) {
             await message.reply(t(ctx.locale, 'privacy.forgetMeTimeout'));
             return;
         }
+        await choice.deferUpdate();
+        const show = (embed: EmbedBuilder) => choice.editReply({ embeds: [embed], components: [] });
 
         try {
             const result = await eraseUserData(ctx.guildId, message.author.id);
-            const total = Object.values(result.rows).reduce((sum, n) => sum + n, 0);
-
-            if (result.failedPrefixes.length > 0) {
-                // Saying «done» when part of it survives would be the one failure
-                // mode this whole command exists to prevent.
-                await message.reply({
-                    embeds: [
-                        baseEmbed(t(ctx.locale, 'privacy.forgetMeTitle'), { color: COLORS.error })
-                            .setDescription(t(ctx.locale, 'privacy.forgetMePartial')),
-                    ],
-                });
-                return;
-            }
-
-            await message.reply({
-                embeds: [
-                    baseEmbed(t(ctx.locale, 'privacy.forgetMeTitle'), { color: COLORS.success })
-                        .setDescription(t(ctx.locale, 'privacy.forgetMeDone', {
-                            rows: String(total),
-                            files: String(result.objects + result.localFiles),
-                        })),
-                ],
-            });
+            // Saying «done» when part of it survives would be the one failure
+            // mode this whole command exists to prevent.
+            await show(result.failedPrefixes.length > 0
+                ? screen('privacy.forgetMePartial', COLORS.error)
+                : screen('privacy.forgetMeDone', COLORS.success, {
+                    rows: String(Object.values(result.rows).reduce((sum, n) => sum + n, 0)),
+                    files: String(result.objects + result.localFiles),
+                }));
         } catch (error) {
             console.error('[ForgetMe] Erasure failed:', error);
-            await message.reply(t(ctx.locale, 'privacy.forgetMeError'));
+            await show(screen('privacy.forgetMeError', COLORS.error));
         }
     },
 };

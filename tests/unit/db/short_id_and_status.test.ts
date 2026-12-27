@@ -5,10 +5,8 @@ import {
     addQuest,
     getOpenQuests,
     getQuestByShortId,
-    updateQuestStatus,
-    updateNpcEntry,
+    updateQuestStatusById,
     getNpcByShortId,
-    updateAtlasEntry,
     getAtlasEntryByShortId,
     upsertMonster,
     getMonsterByShortId,
@@ -21,6 +19,7 @@ import {
     generateShortId
 } from '../../../src/db/utils/idGenerator';
 import { QuestStatus } from '../../../src/db/types';
+import { seedNpc, seedPlace, questId } from '../../fixtures/entities';
 
 // Mock DB location to avoiding messing with prod
 const TEST_DB = ':memory:';
@@ -57,7 +56,7 @@ describe('Universal Short ID & Quest Status Tests', () => {
         addQuest(campaignId, title, 'session-1', 'Desc', QuestStatus.OPEN, 'MAJOR', true);
 
         // 2. Update to IN_PROGRESS
-        updateQuestStatus(campaignId, title, QuestStatus.IN_PROGRESS);
+        updateQuestStatusById(questId(campaignId, title), QuestStatus.IN_PROGRESS);
 
         // 3. Fetch open quests
         const open = getOpenQuests(campaignId);
@@ -70,7 +69,7 @@ describe('Universal Short ID & Quest Status Tests', () => {
 
     test('Short ID lookup tollera maiuscole, prefisso # e spazi', () => {
         const npcName = 'Test NPC SID Case';
-        updateNpcEntry(campaignId, npcName, 'Desc', 'Role', 'ALIVE', undefined, true);
+        seedNpc(campaignId, npcName, 'Desc', 'Role', 'ALIVE', undefined, true);
         const dbInstance = require('../../../src/db').db;
         const rec = dbInstance.prepare('SELECT short_id FROM npc_dossier WHERE name = ? AND campaign_id = ?').get(npcName, campaignId);
         expect(rec.short_id).toBeDefined();
@@ -84,7 +83,7 @@ describe('Universal Short ID & Quest Status Tests', () => {
 
         // NPC
         const npcName = 'Test NPC SID';
-        updateNpcEntry(campaignId, npcName, 'Desc', 'Role', 'ALIVE', undefined, true);
+        seedNpc(campaignId, npcName, 'Desc', 'Role', 'ALIVE', undefined, true);
 
         // We can't easily get the Short ID without querying by name first.
         const dbInstance = require('../../../src/db').db;
@@ -100,7 +99,7 @@ describe('Universal Short ID & Quest Status Tests', () => {
         // Location
         const macro = 'Test Macro';
         const micro = 'Test Micro';
-        updateAtlasEntry(campaignId, macro, micro, 'Desc', undefined, true);
+        seedPlace(campaignId, macro, micro, 'Desc', undefined, true);
         const atlasRecord = dbInstance.prepare('SELECT short_id FROM location_atlas WHERE macro_location = ? AND micro_location = ? AND campaign_id = ?').get(macro, micro, campaignId);
         expect(atlasRecord.short_id).toBeDefined();
 

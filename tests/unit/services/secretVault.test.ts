@@ -95,6 +95,11 @@ describe('secretVault', () => {
             expect(moved).toBeNull();
         });
 
+        it('does not decrypt with a truncated auth tag', () => {
+            const stored = secretVault.encrypt(IDENTITY, API_KEY);
+            expect(secretVault.decrypt(IDENTITY, { ...stored, authTag: stored.authTag.subarray(0, 4) })).toBeNull();
+        });
+
         it('does not decrypt if the ciphertext is tampered with', () => {
             const encrypted = secretVault.encrypt(IDENTITY, API_KEY);
             encrypted.ciphertext[0] ^= 0xff;

@@ -54,6 +54,21 @@ describe('entity media gallery', () => {
         expect(entityMediaRepository.getForEntity(campaignId, 'npc', 'npc-1')?.id).toBe('a');
     });
 
+    test('a scene asks for the reference sheet, and the card still shows the portrait', () => {
+        // Two different questions about the same gallery. The card asks «which
+        // picture represents this subject»; a scene asks «which picture should a
+        // model be handed to draw this subject again from», and that is the
+        // multi-view sheet when there is one — measured: a subject with a
+        // full-body sheet held its species in close-up, and the same subject with
+        // only a dark portrait lost it every time.
+        entityMediaRepository.add(picture('portrait-s', 'npc-sheet'));
+        entityMediaRepository.add({ ...picture('sheet-s', 'npc-sheet'), is_reference_sheet: 1 });
+
+        expect(entityMediaRepository.getForEntity(campaignId, 'npc', 'npc-sheet')?.id).toBe('portrait-s');
+        expect(entityMediaRepository
+            .getForEntity(campaignId, 'npc', 'npc-sheet', { preferSheet: true })?.id).toBe('sheet-s');
+    });
+
     test('promoting one demotes the other', () => {
         entityMediaRepository.setPrimary(campaignId, 'b');
 

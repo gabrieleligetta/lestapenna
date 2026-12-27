@@ -3,8 +3,7 @@
  */
 
 import { transporter } from './config';
-import { getGuildConfig, recordingRepository, characterRepository } from '../db';
-import { config } from '../config';
+import { getGuildConfig, recordingRepository, campaignMemberRepository } from '../db';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -21,7 +20,8 @@ const NO_RECIPIENTS: string[] = [];
 
 /**
  * Helper that returns the recipient list for SESSION REPORTS.
- * Combines: guild email ($setemail) + individual player emails (from $sono).
+ * Combines the guild address with each session participant's private campaign
+ * recap address.
  * Uses a Set to deduplicate (avoids a double send when the same address is in both).
  */
 export function getRecipients(envVarName: string, guildId?: string, sessionId?: string, campaignId?: number): string[] {
@@ -42,9 +42,9 @@ export function getRecipients(envVarName: string, guildId?: string, sessionId?: 
             const userIds = [...new Set(recordings.map(r => r.user_id).filter(Boolean))];
 
             for (const userId of userIds) {
-                const profile = characterRepository.getUserProfile(userId, campaignId);
-                if (profile.email) {
-                    emails.add(profile.email.toLowerCase());
+                const member = campaignMemberRepository.get(campaignId, userId);
+                if (member?.recap_email) {
+                    emails.add(member.recap_email.toLowerCase());
                 }
             }
         } catch (e) {

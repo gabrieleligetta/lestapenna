@@ -9,7 +9,7 @@ jest.mock('ioredis', () => {
             return 'OK';
         }),
         del: jest.fn(async (key: string) => (store.delete(key) ? 1 : 0)),
-        ttl: jest.fn(async (key: string) => (store.has(key) ? 3600 : -2)),
+        ttl: jest.fn(async (key: string) => (store.has(key) ? 3600 : -2))
     }));
 });
 
@@ -22,6 +22,7 @@ import { locationRepository } from '../../../src/db/repositories/LocationReposit
 import { WebSessionData } from '../../../src/api/auth/webSession.store';
 import { signIn } from '../../fixtures/signIn';
 import { SESSION_COOKIE_NAME } from '../../../src/api/auth/session.guard';
+import { seedNpc, npcId, seedPlace, placeId } from '../../fixtures/entities';
 
 const GUILD = 'events-test-guild';
 
@@ -35,7 +36,7 @@ function fakeSession(): WebSessionData {
         refreshToken: 'irrelevant',
         tokenExpiresAt: Date.now() + 999_999_999,
         guilds: [{ id: GUILD, name: 'My Table', icon: null, canManage: true }],
-        guildsFetchedAt: Date.now(),
+        guildsFetchedAt: Date.now()
     };
 }
 
@@ -57,16 +58,16 @@ describe('Entity history endpoints', () => {
 
         campaignId = campaignRepository.createCampaign(GUILD, 'Events Campaign');
 
-        npcRepository.updateNpcEntry(campaignId, 'Helena', 'An innkeeper', undefined, undefined, 'session-1');
-        npcRepository.addNpcEvent(campaignId, 'Helena', 'session-1', 'Met the party', 'REVELATION', false, T.middle);
-        npcRepository.addNpcEvent(campaignId, 'Helena', 'session-2', 'Betrayed them', 'BETRAYAL', false, T.newest);
-        npcRepository.addNpcEvent(campaignId, 'Helena', 'session-0', 'Was born', 'STATUS_CHANGE', false, T.oldest);
-        npcShortId = npcRepository.getNpcEntry(campaignId, 'Helena')!.short_id!;
+        seedNpc(campaignId, 'Helena', 'An innkeeper', undefined, undefined, 'session-1');
+        npcRepository.addNpcEvent(npcId(campaignId, 'Helena'), 'session-1', 'Met the party', 'REVELATION', false, T.middle);
+        npcRepository.addNpcEvent(npcId(campaignId, 'Helena'), 'session-2', 'Betrayed them', 'BETRAYAL', false, T.newest);
+        npcRepository.addNpcEvent(npcId(campaignId, 'Helena'), 'session-0', 'Was born', 'STATUS_CHANGE', false, T.oldest);
+        npcShortId = npcRepository.findNpcByName(campaignId, 'Helena')!.short_id!;
 
-        locationRepository.updateAtlasEntry(campaignId, 'Neverwinter', 'The Docks', 'A busy port', 'session-1');
-        locationRepository.addAtlasEvent(campaignId, 'Neverwinter', 'The Docks', 'session-1', 'A ship burned', 'GENERIC', false, T.middle);
-        locationRepository.addAtlasEvent(campaignId, 'Neverwinter', 'The Docks', 'session-2', 'The docks reopened', 'GENERIC', false, T.newest);
-        locationShortId = locationRepository.getAtlasEntryFull(campaignId, 'Neverwinter', 'The Docks')!.short_id!;
+        seedPlace(campaignId, 'Neverwinter', 'The Docks', 'A busy port', 'session-1');
+        locationRepository.addAtlasEvent(placeId(campaignId, 'Neverwinter', 'The Docks'), 'session-1', 'A ship burned', 'GENERIC', false, T.middle);
+        locationRepository.addAtlasEvent(placeId(campaignId, 'Neverwinter', 'The Docks'), 'session-2', 'The docks reopened', 'GENERIC', false, T.newest);
+        locationShortId = locationRepository.findAtlasEntryByName(campaignId, 'Neverwinter', 'The Docks')!.short_id!;
 
         sessionCookie = 'events-test-session';
         await signIn(sessionCookie, fakeSession());

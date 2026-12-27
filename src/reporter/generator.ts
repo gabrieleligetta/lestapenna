@@ -6,9 +6,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { SessionMetrics, monitor } from '../monitor';
 import { getReporterRoute } from './config';
-import { uploadToOracle } from '../services/backup';
+import { logsKey, uploadToArchive } from '../services/backup';
 import { getTechnicalRecipients, sendEmail } from './email';
 import { renderCostAnalysisRows } from './costReport';
+import { aiUsageRepository } from '../db/repositories/AiUsageRepository';
+import { summarizeAudioIntegrity, summarizeWorkSlot } from '../services/audioDiagnostics';
 
 export async function processSessionReport(metrics: SessionMetrics) {
     console.log(`[Reporter] 📝 Generazione report post-mortem per sessione ${metrics.sessionId}...`);
@@ -38,7 +40,6 @@ export async function processSessionReport(metrics: SessionMetrics) {
     const dbGrowthMB = dbEndMB - dbStartMB;
 
     // Disk Info
-    const diskTotal = metrics.diskUsage?.totalGB || 0;
     const diskFree = metrics.diskUsage?.freeGB || 0;
     const diskUsedPct = metrics.diskUsage?.usedPercent || 0;
 
@@ -71,6 +72,13 @@ export async function processSessionReport(metrics: SessionMetrics) {
     const thermalWarning = metrics.performanceTrend?.thermalThrottlingDetected
         ? '🔥 THERMAL THROTTLING DETECTED! CPU performance degraded by ' + metrics.performanceTrend.cpuDegradation + '%'
         : '';
+
+    // Read here rather than collected here: the recorder has been writing these
+    // per segment all along, and they only ever reached the mail attachment. In
+    // the JSON on the bucket they sit beside the CPU samples of the same
+    // minutes, which is the only place the two can be compared.
+    metrics.audioIntegrity = summarizeAudioIntegrity(metrics.sessionId);
+    metrics.workSlot = summarizeWorkSlot(metrics.sessionId);
 
     const statsJson = JSON.stringify(metrics, null, 2);
 
@@ -170,7 +178,10 @@ Rispondi in italiano, in modo conciso (max 10 righe), segnalando SOLO problemi R
             <td>Errors</td>
             <td style="color: ${metrics.errors.length > 0 ? 'red' : 'green'};">${metrics.errors.length}</td>
         </tr>
-        ${renderCostAnalysisRows(metrics)}
+        ${renderCostAnalysisRows(metrics, {
+            total: aiUsageRepository.getRunCost(metrics.sessionId),
+            phases: aiUsageRepository.getSessionCostByPhase(metrics.sessionId),
+        })}
     </table>
     
     ${metrics.errors.length > 0 ? `<h3>⚠️ Errors</h3><pre>${metrics.errors.join('\n')}</pre>` : ''}
@@ -235,11 +246,13 @@ Rispondi in italiano, in modo conciso (max 10 righe), segnalando SOLO problemi R
     const logPath = path.join(__dirname, '..', '..', 'recordings', logFileName); // Adjust path
     fs.writeFileSync(logPath, statsJson);
 
-    // 5. Upload su Oracle
+    // 5. Upload to the session owner's configured archive
     let metricsUploaded = false;
     try {
-        metricsUploaded = Boolean(await uploadToOracle(logPath, logFileName, undefined, `logs/${logFileName}`));
-        console.log("[Reporter] ☁️ Metriche caricate su Oracle Cloud.");
+        metricsUploaded = Boolean(
+            await uploadToArchive(logPath, logFileName, metrics.sessionId, logsKey(metrics.sessionId, logFileName)),
+        );
+        console.log("[Reporter] ☁️ Metriche caricate nello storage configurato.");
     } catch (e) {
         console.error("[Reporter] ❌ Errore upload metriche:", e);
     }

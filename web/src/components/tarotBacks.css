@@ -1,0 +1,142 @@
+/*
+ * What a card is printed in, before anything says otherwise.
+ *
+ * Only the defaults live here. The six colourways are values in
+ * `tarotBacks.tsx` that a component hands over as custom properties: a
+ * stylesheet can forget to define a class, and did — a variant that declared
+ * nothing let a card's back take the campaign's colour instead of its deck's.
+ * An element that carries its own palette cannot lose that argument.
+ */
+.tarot-card,
+.guild-deck,
+.guild-deck-draw__card {
+    --tarot-ink: #f8ecd0;
+    --tarot-muted: #d8c9aa;
+    --tarot-edge: #cba45d;
+    --tarot-cover: #352146;
+    --tarot-cover-deep: #1b1128;
+}
+
+/*
+ * The printed back: a fine ground, a gilt frame, and the medallion in the
+ * middle of it.
+ *
+ * Ground and frame are drawn here rather than in the SVG because they have to
+ * fit the shape they are on, and a deck and a campaign card are not the same
+ * shape. The medallion is square and stays square, so nothing round ever comes
+ * out as an egg.
+ */
+.tarot-back {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    border-radius: inherit;
+    color: var(--tarot-edge);
+    /* The engraved ground: a fine diaper of hairlines, at the density a printed
+       back has — close enough to read as texture, faint enough that the
+       medallion stays the thing you look at. */
+    background-image:
+        repeating-linear-gradient(
+            45deg,
+            color-mix(in srgb, var(--tarot-edge) 13%, transparent) 0 0.5px,
+            transparent 0.5px 0.5rem
+        ),
+        repeating-linear-gradient(
+            -45deg,
+            color-mix(in srgb, var(--tarot-edge) 13%, transparent) 0 0.5px,
+            transparent 0.5px 0.5rem
+        );
+    /* It is a printed surface, not a target: everything about hit-testing on a
+       card assumes nothing sits between the pointer and the link. */
+    pointer-events: none;
+}
+
+/* The double rule of the border, with the corner ticks a plate is cut with —
+   the same eight hairline gradients the face of a card is framed by. */
+.tarot-back::before {
+    content: '';
+    position: absolute;
+    inset: 0.5rem;
+    border: 1px solid color-mix(in srgb, var(--tarot-edge) 46%, transparent);
+    border-radius: var(--radius-2);
+    background:
+        linear-gradient(var(--tarot-edge), var(--tarot-edge)) 0 0 / 0.8rem 1px no-repeat,
+        linear-gradient(var(--tarot-edge), var(--tarot-edge)) 0 0 / 1px 0.8rem no-repeat,
+        linear-gradient(var(--tarot-edge), var(--tarot-edge)) 100% 0 / 0.8rem 1px no-repeat,
+        linear-gradient(var(--tarot-edge), var(--tarot-edge)) 100% 0 / 1px 0.8rem no-repeat,
+        linear-gradient(var(--tarot-edge), var(--tarot-edge)) 0 100% / 0.8rem 1px no-repeat,
+        linear-gradient(var(--tarot-edge), var(--tarot-edge)) 0 100% / 1px 0.8rem no-repeat,
+        linear-gradient(var(--tarot-edge), var(--tarot-edge)) 100% 100% / 0.8rem 1px no-repeat,
+        linear-gradient(var(--tarot-edge), var(--tarot-edge)) 100% 100% / 1px 0.8rem no-repeat;
+    opacity: 0.62;
+}
+
+/* An inner rule, a hair inside the first: two lines close together are what
+   make a border look engraved rather than boxed. */
+.tarot-back::after {
+    content: '';
+    position: absolute;
+    inset: 0.72rem;
+    border: 1px solid color-mix(in srgb, var(--tarot-edge) 26%, transparent);
+    border-radius: 0.35rem;
+}
+
+.tarot-back__medallion {
+    /* Square, always: it is the one part that must not be stretched. */
+    width: 74%;
+    aspect-ratio: 1;
+    opacity: 0.95;
+}
+
+/*
+ * The same back at the size of a thumbnail.
+ *
+ * The engraving above is measured in `rem`, which is right on a deck 176px
+ * across and wrong at 38: the double rule landed halfway to the middle and read
+ * as a box drawn inside the card rather than as its frame, and six ornaments at
+ * that size are mush. A printed card seen small keeps its ground, one rule and
+ * its medallion — so that is what this keeps, at the same proportion.
+ */
+.tarot-back--small::before {
+    inset: 0.14rem;
+    border-radius: 0.2rem;
+    background-size:
+        0.28rem 1px, 1px 0.28rem,
+        0.28rem 1px, 1px 0.28rem,
+        0.28rem 1px, 1px 0.28rem,
+        0.28rem 1px, 1px 0.28rem;
+}
+
+.tarot-back--small::after,
+.tarot-back--small .tarot-back__ornaments {
+    display: none;
+}
+
+/*
+ * The small ornament a printed back carries where its border turns: a star at
+ * each corner, a crescent at the head and the foot.
+ *
+ * Painted through a mask rather than dropped in as pictures, which is what lets
+ * them be the deck's own gilt: the element is a sheet of `--tarot-edge` and the
+ * mask decides where the gilt shows. Six layers, one element — and, being
+ * masks, they keep their square shape whatever shape the card is.
+ */
+.tarot-back__ornaments {
+    --corner-star: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 0l1.5 6.5L16 8l-6.5 1.5L8 16l-1.5-6.5L0 8l6.5-1.5z'/%3E%3C/svg%3E");
+    --edge-moon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 12'%3E%3Cpath d='M8 1a5 5 0 1 0 0 10 6 6 0 0 1 0-10z'/%3E%3C/svg%3E");
+    position: absolute;
+    inset: 0.34rem;
+    background: var(--tarot-edge);
+    opacity: 0.62;
+    mask-image:
+        var(--corner-star), var(--corner-star), var(--corner-star), var(--corner-star),
+        var(--edge-moon), var(--edge-moon);
+    mask-position:
+        left top, right top, left bottom, right bottom,
+        center top, center bottom;
+    mask-size: 0.62rem 0.62rem, 0.62rem 0.62rem, 0.62rem 0.62rem, 0.62rem 0.62rem, 0.7rem 0.52rem, 0.7rem 0.52rem;
+    mask-repeat: no-repeat;
+    pointer-events: none;
+}

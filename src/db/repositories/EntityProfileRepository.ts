@@ -197,6 +197,39 @@ export const entityProfileRepository = {
      * decision a person takes, and this is how they get told there is one to
      * take.
      */
+    /**
+     * Which entities of this campaign already have an analysed appearance.
+     *
+     * One query for a whole page of names, because the alternative — asking per
+     * entity while building a mention list — is a query per row of a register
+     * that can hold a thousand. Keys are `"<type>:<entity_key>"`, and the value
+     * says whether a person owns those traits by hand.
+     */
+    listAnalysed(campaignId: number): Map<string, { isManual: boolean }> {
+        const rows = db.prepare(`
+            SELECT entity_type, entity_key, appearance_json, is_manual
+            FROM entity_profile
+            WHERE campaign_id = ?
+        `).all(campaignId) as Array<Pick<EntityProfileEntry,
+            'entity_type' | 'entity_key' | 'appearance_json' | 'is_manual'>>;
+
+        const analysed = new Map<string, { isManual: boolean }>();
+        for (const row of rows) {
+            // A row whose appearance is `{}` is a run that found nothing, and
+            // for the purpose of "is there anything to draw from" that is the
+            // same as no row at all.
+            let hasTraits = false;
+            try {
+                hasTraits = Object.keys(JSON.parse(row.appearance_json ?? '{}') ?? {}).length > 0;
+            } catch {
+                hasTraits = false;
+            }
+            if (!hasTraits) continue;
+            analysed.set(`${row.entity_type}:${row.entity_key}`, { isManual: row.is_manual === 1 });
+        }
+        return analysed;
+    },
+
     markStale(campaignId: number, sessionId: string, refs: Array<{
         entityType: EntityMediaType;
         entityKey: string;
@@ -281,6 +314,24 @@ export function parsePersonality(entry: EntityProfileEntry | null): {
     } catch {
         return { fields: null, text: raw };
     }
+}
+
+/**
+ * Renders the personality half of a profile as a flat "key: value" string, the
+ * way `appearance_text` already renders the appearance half. `parsePersonality`
+ * carries both shapes the column has held: the current JSON object
+ * (`{temperament, manner, voice}`) and the legacy plain-text prose.
+ */
+export function renderPersonality(entry: EntityProfileEntry | null): string {
+    const { fields, text } = parsePersonality(entry);
+    if (text) return text.trim();
+    if (fields) {
+        const parts = Object.entries(fields as Record<string, unknown>)
+            .filter(([, v]) => typeof v === 'string' && (v as string).trim())
+            .map(([k, v]) => `${k}: ${(v as string).trim()}`);
+        return parts.join(', ');
+    }
+    return '';
 }
 
 /** `hair.colour` → the value inside `{ hair: { colour } }`. */

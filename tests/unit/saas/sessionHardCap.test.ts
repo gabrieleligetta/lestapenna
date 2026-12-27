@@ -5,28 +5,19 @@
  * do with plans or quotas — those no longer exist.
  */
 
-const disconnectMock = jest.fn().mockResolvedValue(true);
-jest.mock('../../../src/services/recorder', () => ({
-    disconnect: disconnectMock,
+const terminateRecordingSessionMock = jest.fn().mockResolvedValue({ disconnected: true, enqueued: true });
+jest.mock('../../../src/services/sessionTermination', () => ({
+    terminateRecordingSession: (...args: unknown[]) => terminateRecordingSessionMock(...args),
 }));
 
 const getActiveSessionMock = jest.fn();
-const deleteActiveSessionMock = jest.fn().mockResolvedValue(undefined);
-const decrementRecordingCountMock = jest.fn().mockResolvedValue(undefined);
 jest.mock('../../../src/state/sessionState', () => ({
     getActiveSession: (...args: unknown[]) => getActiveSessionMock(...args),
-    deleteActiveSession: (...args: unknown[]) => deleteActiveSessionMock(...args),
-    decrementRecordingCount: (...args: unknown[]) => decrementRecordingCountMock(...args),
 }));
 
 const getGuildConfigMock = jest.fn().mockReturnValue(undefined);
 jest.mock('../../../src/db', () => ({
     getGuildConfig: (...args: unknown[]) => getGuildConfigMock(...args),
-}));
-
-const launchSessionProcessingMock = jest.fn();
-jest.mock('../../../src/services/sessionProcessing', () => ({
-    launchSessionProcessing: (...args: unknown[]) => launchSessionProcessingMock(...args),
 }));
 
 import {
@@ -59,8 +50,7 @@ describe('Session hard cap (10h technical safety stop)', () => {
         // Advance to just under the cap — must not have stopped anything yet
         await jest.advanceTimersByTimeAsync(SESSION_HARD_CAP_MINUTES * 60 * 1000 - 1000);
 
-        expect(disconnectMock).not.toHaveBeenCalled();
-        expect(launchSessionProcessingMock).not.toHaveBeenCalled();
+        expect(terminateRecordingSessionMock).not.toHaveBeenCalled();
     });
 
     it('stops the session automatically once the 10h cap is reached', async () => {
@@ -69,9 +59,9 @@ describe('Session hard cap (10h technical safety stop)', () => {
 
         await jest.advanceTimersByTimeAsync(SESSION_HARD_CAP_MINUTES * 60 * 1000);
 
-        expect(deleteActiveSessionMock).toHaveBeenCalledWith('guild-1');
-        expect(disconnectMock).toHaveBeenCalledWith('guild-1', { processSession: false });
-        expect(launchSessionProcessingMock).toHaveBeenCalledWith('sess-1', 'guild-1');
+        expect(terminateRecordingSessionMock).toHaveBeenCalledWith({
+            guildId: 'guild-1', sessionId: 'sess-1', source: 'hard_cap',
+        });
     });
 
     it('does not act if the session already ended by other means (stop/auto-leave)', async () => {
@@ -81,8 +71,7 @@ describe('Session hard cap (10h technical safety stop)', () => {
 
         await jest.advanceTimersByTimeAsync(SESSION_HARD_CAP_MINUTES * 60 * 1000);
 
-        expect(disconnectMock).not.toHaveBeenCalled();
-        expect(launchSessionProcessingMock).not.toHaveBeenCalled();
+        expect(terminateRecordingSessionMock).not.toHaveBeenCalled();
     });
 
     it('clearSessionHardCap cancels a pending timer', async () => {
@@ -92,6 +81,6 @@ describe('Session hard cap (10h technical safety stop)', () => {
 
         await jest.advanceTimersByTimeAsync(SESSION_HARD_CAP_MINUTES * 60 * 1000);
 
-        expect(disconnectMock).not.toHaveBeenCalled();
+        expect(terminateRecordingSessionMock).not.toHaveBeenCalled();
     });
 });

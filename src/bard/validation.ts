@@ -2,6 +2,8 @@
  * Bard Validation - Batch validation system
  */
 
+import { resolveEntity } from '../services/entityResolver';
+import type { NpcEntry } from '../db/types';
 import { ValidationBatchInput, ValidationBatchOutput } from './types';
 import { getMetadataClient } from './config';
 import { monitor } from '../monitor';
@@ -16,6 +18,10 @@ import { reassessNpcMoralWeights, MoralReassessmentCandidate } from './moralReas
 // serious INTERACTION/COMBAT events, not just BETRAYAL/DEATH. Rare by construction: most
 // sessions have no NPC events above this threshold.
 const MORAL_REASSESSMENT_THRESHOLD = 3;
+
+// Prefixes of the positional refs the Validator copies back on each event.
+const NPC_EVENT_REF = 'n';
+const CHARACTER_EVENT_REF = 'c';
 
 // ============================
 // ID-First Resolution System
@@ -84,7 +90,7 @@ async function applyMoralReassessment(
     if (flagged.length === 0) return;
 
     const candidates: MoralReassessmentCandidate[] = flagged.map(evt => {
-        const npc = npcRepository.getNpcEntry(campaignId, evt.name);
+        const npc = resolveEntity<NpcEntry>(campaignId, 'npcs', { id: evt.id, names: [evt.name] });
         return {
             name: evt.name,
             event: evt.event || '',
@@ -97,15 +103,14 @@ async function applyMoralReassessment(
     });
 
     console.log(`[Validator] 🎭 ${candidates.length} evento/i NPC sopra soglia impatto (>=${MORAL_REASSESSMENT_THRESHOLD}), avvio reassessment movente...`);
+    // Same order as the candidates: by name, two events of one NPC took the same values.
     const reassessed = await reassessNpcMoralWeights(candidates);
-    const byName = new Map(reassessed.map(r => [r.name.toLowerCase(), r]));
-
-    for (const evt of flagged) {
-        const revised = byName.get(evt.name.toLowerCase());
-        if (!revised) continue;
+    flagged.forEach((evt, i) => {
+        const revised = reassessed[i];
+        if (!revised) return;
         evt.moral_impact = revised.moral_impact;
         evt.ethical_impact = revised.ethical_impact;
-    }
+    });
 }
 
 /**
@@ -136,14 +141,30 @@ export async function validateBatch(
         });
     }
 
-    // 2. Character Events - ID Resolution (usa User ID → character_name)
+    /*
+     * 2. Character events — the id the model gives back, resolved to a name.
+     *
+     * The prompt asks for «the PC's ID», and until characters had a short id the
+     * only thing they could be addressed by was their player's Discord id, so
+     * this looked one up. They have one now: the roster, the manifesto and
+     * `find_entities` all hand the model a 5-character id, which is what it
+     * would send back — and looking *that* up as a Discord id finds nobody and
+     * silently leaves an unnormalised name to open a history under.
+     *
+     * Short id first, then the Discord id for a model still answering the old
+     * way. A name is what the history is keyed on, so getting it right here is
+     * what keeps one character's chapters in one place.
+     */
     if (input.character_events && input.character_events.length > 0) {
         for (const event of input.character_events) {
             if (!event.id) continue;
-            const profile = characterRepository.getUserProfile(event.id, campaignId);
-            if (profile?.character_name && event.name !== profile.character_name) {
-                console.log(`[Character Event] 🎯 ID Match: ${event.id} → ${profile.character_name}`);
-                event.name = profile.character_name;
+            const character = characterRepository.getCharacterByShortId(campaignId, String(event.id))
+                ?? (characterRepository.getUserProfile(String(event.id), campaignId).character_name
+                    ? characterRepository.getActiveCharacter(String(event.id), campaignId)
+                    : null);
+            if (character?.character_name && event.name !== character.character_name) {
+                console.log(`[Character Event] 🎯 ID Match: ${event.id} → ${character.character_name}`);
+                event.name = character.character_name;
             }
         }
     }
@@ -224,7 +245,8 @@ export async function validateBatch(
             if (processedNpcs.has(event.name)) continue;
             processedNpcs.add(event.name);
 
-            const history = getNpcHistory(campaignId, event.name).slice(-10);
+            const npc = resolveEntity<NpcEntry>(campaignId, 'npcs', { id: event.id, names: [event.name] });
+            const history = npc ? getNpcHistory(npc.id).slice(-10) : [];
             if (history.length > 0) {
                 context.npcHistories[event.name] = history.map((h: any) =>
                     `[${h.event_type}] ${h.description}`
@@ -242,7 +264,8 @@ export async function validateBatch(
             if (processedChars.has(event.name)) continue;
             processedChars.add(event.name);
 
-            const history = getCharacterHistory(campaignId, event.name).slice(-3);
+            const character = resolveEntity<{ id: number }>(campaignId, 'characters', { id: event.id, names: [event.name] });
+            const history = character ? getCharacterHistory(character.id).slice(-3) : [];
             if (history.length > 0) {
                 context.charHistories[event.name] = history.map((h: any) =>
                     `[${h.event_type}] ${h.description}`
@@ -260,7 +283,8 @@ export async function validateBatch(
             if (processedArtifacts.has(event.name)) continue;
             processedArtifacts.add(event.name);
 
-            const history = artifactRepository.getArtifactHistory(campaignId, event.name).slice(-5);
+            const artifact = resolveEntity<{ id: number }>(campaignId, 'artifacts', { id: event.id, names: [event.name] });
+            const history = artifact ? artifactRepository.getArtifactHistory(artifact.id).slice(-5) : [];
             if (history.length > 0) {
                 context.artifactHistories[event.name] = history.map((h: any) =>
                     `[${h.event_type}] ${h.description}`
@@ -274,7 +298,15 @@ export async function validateBatch(
         context.existingQuests = getOpenQuests(campaignId).map((q: any) => q.title);
     }
 
-    const prompt = buildValidationPrompt(context, input);
+    // Each event carries its position, which the Validator copies back: a name cannot tell
+    // two events of the same PC or NPC apart (see mergeValidationResults).
+    const withRefs = (events: any[] | undefined, prefix: string) =>
+        events?.map((event, i) => ({ ...event, ref: `${prefix}${i}` }));
+    const prompt = buildValidationPrompt(context, {
+        ...input,
+        npc_events: withRefs(input.npc_events, NPC_EVENT_REF),
+        character_events: withRefs(input.character_events, CHARACTER_EVENT_REF),
+    });
 
     const startAI = Date.now();
     try {
@@ -284,10 +316,12 @@ export async function validateBatch(
             system: "You are the Archive Keeper of a D&D campaign. Validate data in batch. Answer ONLY with valid JSON, keeping the rewritten texts in the SAME language as the input data.",
             prompt,
             lightModel: true,
-            maxTokensNative: 12000,
-            // Batch data validation = a simple classification task, a textbook case
-            // for a low effort/thinking level (see GenerateParams.reasoningEffort).
-            reasoningEffort: 'low'
+            // No maxTokensNative cap: 12000 was a local-hardware ceiling and was hitting every
+            // provider, including Gemini in prod, not just local Ollama sweeps.
+            // 'low' (no deliberation) was live when this batch produced two consecutive unparseable
+            // JSON responses at 16k output tokens with zero thinking — no room to notice the
+            // syntax break mid-batch. 'medium' everywhere now (see docs/local-vs-cloud).
+            reasoningEffort: 'medium'
         });
 
         console.log(`[Validator] Validazione completata in ${ai.latencyMs}ms (${ai.usage.input}+${ai.usage.output} tokens)`);
@@ -329,31 +363,65 @@ export async function validateBatch(
             console.log(`[Validator] ⚠️ Campo 'quests' mancante o malformato nella risposta IA. Applicato fallback conservativo.`);
         }
 
-        // Helper to merge Validator output (Description/Type) with Analyst input (ID/Alignments)
-        const mergeValidationResults = (outputItems: any[], inputItems: any[], nameField: string = 'name') => {
+        /*
+         * Merges the Validator's rewrite (text/type) with the Analyst's entry it came from (ids, weights).
+         *
+         * Matched by the positional `ref` stamped on the events sent, then by name+type, then by name,
+         * each input taken once. Matching by name alone gave every event of one PC or NPC the first
+         * one's weights: on production a TRAUMA scored 0 by the Analyst was stored as +2, and a -5
+         * betrayal behind a 0-weight first event was stored as 0.
+         */
+        const mergeValidationResults = (outputItems: any[], inputItems: any[], nameField: string = 'name', refPrefix?: string) => {
             if (!outputItems || !inputItems) return outputItems;
-            return outputItems.map(outItem => {
-                // Try to find matching input item by name (case-insensitive)
-                const match = inputItems.find(inItem =>
-                    inItem[nameField] && outItem[nameField] &&
-                    inItem[nameField].toLowerCase() === outItem[nameField].toLowerCase()
-                );
+            const used = new Set<number>();
+            const sameName = (inItem: any, outItem: any) =>
+                Boolean(inItem[nameField] && outItem[nameField]) &&
+                String(inItem[nameField]).toLowerCase() === String(outItem[nameField]).toLowerCase();
+            const take = (accept: (inItem: any) => boolean) => {
+                const index = inputItems.findIndex((inItem, i) => !used.has(i) && accept(inItem));
+                if (index < 0) return undefined;
+                used.add(index);
+                return inputItems[index];
+            };
+            return outputItems.map(({ ref, ...outItem }) => {
+                // A ref names its input only if the name agrees: a ref copied onto the wrong entity is ignored.
+                // An event split in two keeps the same ref, so a ref match does not require an unused input.
+                const refIndex = refPrefix && typeof ref === 'string' && ref.startsWith(refPrefix)
+                    ? Number(ref.slice(refPrefix.length))
+                    : NaN;
+                const byRef = Number.isInteger(refIndex) && inputItems[refIndex] && sameName(inputItems[refIndex], outItem)
+                    ? (used.add(refIndex), inputItems[refIndex])
+                    : undefined;
+                const match = byRef
+                    ?? take((inItem) => sameName(inItem, outItem) && inItem.type === outItem.type)
+                    ?? take((inItem) => sameName(inItem, outItem));
 
                 if (match) {
                     return {
                         ...outItem,
                         // Preserve Critical Metadata from Analyst if missing in Validator output
                         id: outItem.id || match.id,
-                        moral_impact: outItem.moral_impact ?? match.moral_impact,
-                        ethical_impact: outItem.ethical_impact ?? match.ethical_impact,
-                        faction_id: outItem.faction_id ?? match.faction_id // 🆕 Preserve Faction ID
+                        // The proof a rename needs (renameOnIngest): the Validator never echoes it back.
+                        previous_name: outItem.previous_name ?? match.previous_name,
+                        previous_title: outItem.previous_title ?? match.previous_title,
+                        // The weights are the Analyst's: the Validator only rewrites the sentence.
+                        moral_impact: match.moral_impact ?? outItem.moral_impact,
+                        ethical_impact: match.ethical_impact ?? outItem.ethical_impact,
+                        faction_id: outItem.faction_id ?? match.faction_id, // 🆕 Preserve Faction ID
+                        category: outItem.category ?? match.category // loot: the Validator never echoes it back
                     };
                 }
                 return outItem;
             });
         };
 
-        const npcEventsKeep = mergeValidationResults(result.npc_events?.keep || [], input.npc_events || []);
+        // Loot is normalized here, never filtered: it is what the party has, and a model weighing
+        // the value of a common sword kept it one run in two. A shorter answer means it dropped
+        // something, so the guarantee is here and not in the prompt: the Analyst's list stands.
+        const lootAnswer = mergeValidationResults(result.loot?.keep || result.loot || [], input.loot || []);
+        const lootKept = lootAnswer.length >= (input.loot?.length ?? 0) ? lootAnswer : (input.loot || []);
+
+        const npcEventsKeep = mergeValidationResults(result.npc_events?.keep || [], input.npc_events || [], 'name', NPC_EVENT_REF);
         await applyMoralReassessment(campaignId, npcEventsKeep, context.npcHistories);
 
         return {
@@ -362,22 +430,26 @@ export async function validateBatch(
                 skip: result.npc_events?.skip || []
             },
             character_events: {
-                keep: mergeValidationResults(result.character_events?.keep || [], input.character_events || []),
+                keep: mergeValidationResults(result.character_events?.keep || [], input.character_events || [], 'name', CHARACTER_EVENT_REF),
                 skip: result.character_events?.skip || []
             },
             world_events: result.world_events || { keep: input.world_events || [], skip: [] },
-            artifact_events: {
-                keep: mergeValidationResults(result.artifact_events?.keep || [], input.artifact_events || []),
-                skip: result.artifact_events?.skip || []
-            },
-            loot: {
-                keep: mergeValidationResults(result.loot?.keep || result.loot || [], input.loot || []), // Handles both {keep: []} and [] formats
-                skip: result.loot?.skip || []
-            },
-            loot_removed: {
-                keep: mergeValidationResults(result.loot_removed?.keep || result.loot_removed || [], input.loot_removed || []),
-                skip: result.loot_removed?.skip || []
-            },
+            // The Validator prompt is never given artifact_events or loot_removed and never
+            // returns them, so filtering against its answer drops every entry: mirror
+            // world_events above and keep the Analyst's input when there is nothing to merge.
+            artifact_events: result.artifact_events
+                ? {
+                    keep: mergeValidationResults(result.artifact_events.keep || [], input.artifact_events || []),
+                    skip: result.artifact_events.skip || []
+                }
+                : { keep: input.artifact_events || [], skip: [] },
+            loot: { keep: lootKept, skip: [] },
+            loot_removed: result.loot_removed
+                ? {
+                    keep: mergeValidationResults(result.loot_removed.keep || result.loot_removed || [], input.loot_removed || []),
+                    skip: result.loot_removed.skip || []
+                }
+                : { keep: input.loot_removed || [], skip: [] },
             quests: {
                 keep: mergeValidationResults(normalizedQuests.keep, input.quests || [], 'title'),
                 skip: normalizedQuests.skip

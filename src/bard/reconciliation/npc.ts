@@ -2,9 +2,11 @@
  * Bard Reconciliation - NPC name reconciliation
  */
 
+import { resolveEntity } from '../../services/entityResolver';
+import type { NpcEntry } from '../../db/types';
 import { getAllNpcs, getCampaignCharacters, getNpcHistory, npcRepository } from '../../db';
 import { getReconcileClient } from '../config';
-import { levenshteinDistance, levenshteinSimilarity, containsSubstring, stripPrefix, safeJsonParse } from '../helpers';
+import { levenshteinDistance, levenshteinSimilarity, containsSubstring, stripPrefix } from '../helpers';
 import { generateJson, generateText } from '../llm/generate';
 import { searchKnowledge } from '../rag/search';
 import {
@@ -13,7 +15,9 @@ import {
     AI_CONFIRM_SAME_ENTITY_SEMANTIC_PROMPT,
     SMART_MERGE_PROMPT
 } from '../prompts';
-import { semanticShortlist, parseSchedaName, aiConfirmSameEntity } from './semantic';
+import { semanticShortlist, parseSchedaName, aiConfirmSameEntity, parseYesNo } from './semantic';
+import { isStrongNameEvidence } from './evidence';
+import { learnAlias } from './aliasMemory';
 
 // ============================================
 // SEMANTIC RECONCILIATION (embedding-based) — see reconciliation/semantic.ts
@@ -57,10 +61,11 @@ async function aiConfirmSameNpcByEvents(
     campaignId: number,
     newName: string,
     newDescription: string,
-    candidateName: string,
-    candidateDescription: string
+    candidate: { id: number; name: string; description?: string | null },
 ): Promise<boolean> {
-    const candidateHistory = getNpcHistory(campaignId, candidateName)
+    const candidateName = candidate.name;
+    const candidateDescription = candidate.description || '';
+    const candidateHistory = getNpcHistory(candidate.id)
         .slice(-12)
         .map((h: any) => `[${h.event_type || h.type || 'EVENT'}] ${h.description || h.event || ''}`)
         .filter(Boolean)
@@ -73,7 +78,7 @@ async function aiConfirmSameNpcByEvents(
             `${newName} ${candidateName} ${newDescription}`.substring(0, 1000),
             6
         );
-        ragContext = fragments.map((f, i) => `RAG ${i + 1}: ${f.substring(0, 900)}`).join('\n\n');
+        ragContext = fragments.map((f, i) => `RAG ${i + 1}: ${f}`).join('\n\n');
     } catch (e: any) {
         console.warn(`[NPC Reconcile] ⚠️ RAG non disponibile per confronto eventi: ${e?.message || e}`);
     }
@@ -108,8 +113,9 @@ Answer ONLY with JSON:
             label: 'reconcile',
             system: 'You are an NPC identity reconciler. Compare events and answer only with JSON.',
             prompt,
-            maxTokensNative: 1000,
-            reasoningEffort: 'low'
+            // No cap: 1000 was tight enough to compete with 'medium' thinking for the same budget
+            // on Ollama; the JSON schema is what bounds the shape, not a token ceiling.
+            reasoningEffort: 'medium'
         });
         const parsed: any = ai.parsed;
         const same = parsed?.same === true && Number(parsed?.confidence || 0) >= 0.72;
@@ -139,11 +145,12 @@ async function aiConfirmSamePersonExtended(
             label: 'reconcile',
             system: 'Answer only YES or NO.',
             prompt,
-            maxTokens: 5,
-            reasoningEffort: 'low'
+            // No maxTokens cap: with 'medium' thinking (see below), 5 tokens left no room for the
+            // YES/NO answer itself once thinking took its share. The prompt already asks for a
+            // one-word answer.
+            reasoningEffort: 'medium'
         });
-        const answer = ai.content.toUpperCase().trim();
-        return answer.includes("YES") || answer.includes("SI") || answer.includes("SÌ");
+        return parseYesNo(ai.content);
     } catch (e) {
         console.error("[Reconcile] ❌ Errore AI confirm:", e);
         return false;
@@ -162,11 +169,12 @@ export async function aiConfirmSamePerson(name1: string, name2: string, context:
             label: 'reconcile',
             system: 'Answer only YES or NO.',
             prompt,
-            maxTokens: 5,
-            reasoningEffort: 'low'
+            // No maxTokens cap: with 'medium' thinking (see below), 5 tokens left no room for the
+            // YES/NO answer itself once thinking took its share. The prompt already asks for a
+            // one-word answer.
+            reasoningEffort: 'medium'
         });
-        const answer = ai.content.toUpperCase().trim();
-        return answer.includes("YES") || answer.includes("SI") || answer.includes("SÌ");
+        return parseYesNo(ai.content);
     } catch (e) {
         console.error("[Reconcile] ❌ Errore AI confirm:", e);
         return false;
@@ -181,12 +189,16 @@ export async function reconcileNpcName(
     campaignId: number,
     newName: string,
     newDescription: string = "",
-    playerCharacters: string[] = []
+    playerCharacters: string[] = [],
+    declaredId?: string | null
 ): Promise<{ canonicalName: string; existingNpc: any; isPlayerCharacter?: boolean; confidence?: number } | null> {
     // -1. PC Check (Highest Priority) - Skip if this is a player character
     const effectivePlayerCharacters = playerCharacters.length > 0
         ? playerCharacters
-        : getCampaignCharacters(campaignId)
+        // Retired characters included: this is the guard that stops a player
+        // character being written into the world as an NPC, and somebody who
+        // died is still not an NPC.
+        : getCampaignCharacters(campaignId, { includeRetired: true })
             .map((c: any) => c.character_name)
             .filter(Boolean);
 
@@ -201,6 +213,19 @@ export async function reconcileNpcName(
     }
 
     // 0. ID Match (Highest Priority)
+    //
+    // Two ways an id arrives, and only the second one used to be read. The Analyst is handed the
+    // canonical roster with every `[ID: xxxxx]` and its output schema asks for the id back in its
+    // own field — but nothing passed that field down here, so a model that answered correctly had
+    // its answer thrown away and replaced with a question to another model.
+    if (declaredId) {
+        const npcByDeclaredId = npcRepository.getNpcByShortId(campaignId, declaredId);
+        if (npcByDeclaredId) {
+            console.log(`[Reconcile] 🆔 "${newName}" → "${npcByDeclaredId.name}" via short id ${declaredId}`);
+            return { canonicalName: npcByDeclaredId.name, existingNpc: npcByDeclaredId, confidence: 1.0 };
+        }
+    }
+
     // Look for patterns like [#abc12] or plain #abc12 if needed, but the standard format is [#id]
     const idMatch = newName.match(/\[#([a-zA-Z0-9]+)\]/);
     if (idMatch) {
@@ -217,6 +242,18 @@ export async function reconcileNpcName(
 
     const newNameLower = newName.toLowerCase().trim();
     const newNameComparable = stripPrefix(newNameLower).normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+    // 0b. An alias already on file — a settled fact, not a similarity.
+    //
+    // `Vierre` carries `Pierre` and `Pier`; `Mangiatrice di Farfalle` carries `Entità
+    // mangia-farfalle`. Someone wrote those, or an earlier reconciliation confirmed them, and the
+    // lookup for exactly this has existed all along — with its only two callers in
+    // `IngestionService`, which runs *after* this decision has already been made.
+    const byAlias = resolveEntity<NpcEntry>(campaignId, 'npcs', { names: [newName] });
+    if (byAlias && byAlias.name.toLowerCase() !== newNameLower) {
+        console.log(`[Reconcile] 🏷️ "${newName}" → "${byAlias.name}" via alias registrato`);
+        return { canonicalName: byAlias.name, existingNpc: byAlias, confidence: 1.0 };
+    }
 
     const exactMatch = existingNpcs.find((n: any) => n.name.toLowerCase() === newNameLower);
     if (exactMatch) {
@@ -286,7 +323,6 @@ export async function reconcileNpcName(
         // 2. Substring Match (CAUTION: "Viktor" in "Fratello di Viktor" is NOT a match!)
         // Only treat as high-confidence if the shorter name IS the full first word (e.g., "Leosin" in "Leosin Erantar")
         if (containsSubstring(newName, existingName)) {
-            const shorterLen = Math.min(newNameClean.length, existingNameClean.length);
             const longerName = newNameClean.length > existingNameClean.length ? newNameClean : existingNameClean;
             const shorterName = newNameClean.length > existingNameClean.length ? existingNameClean : newNameClean;
 
@@ -353,12 +389,10 @@ export async function reconcileNpcName(
     // 5. Semantic cross-check (embedding-based) — catches identities with different names
     // (title vs proper name). It ALWAYS runs when there is a description, EXCEPT when a
     // strong syntactic auto-merge match already exists (cheap path, no embedding/AI).
-    const SYNTACTIC_AUTO_MERGE_REASONS = [
-        'exact_match', 'first_char_typo', 'typo_dist_1',
-        'strong_prefix_match', 'substring_prefix_match', 'full_token_overlap'
-    ];
+    // The six reasons that used to be listed here are exactly the NAME_STRONG ones this loop can
+    // mint, so the predicate says the same thing without a second copy to keep in step.
     const hasStrongSyntactic = candidates.some(c =>
-        c.similarity >= 0.90 && SYNTACTIC_AUTO_MERGE_REASONS.some(r => c.reason.includes(r))
+        c.similarity >= 0.90 && isStrongNameEvidence(c.reason)
     );
     if (!hasStrongSyntactic && newDescription && newDescription.length > 30) {
         const semantic = await semanticNpcShortlist(campaignId, newDescription, existingNpcs);
@@ -434,19 +468,15 @@ export async function reconcileNpcName(
             );
 
         if (!isSame && ['semantic_match', 'desc_mentions_query', 'query_desc_mentions_entity', 'partial_token_overlap'].some(r => candidate.reason.includes(r))) {
-            isSame = await aiConfirmSameNpcByEvents(
-                campaignId,
-                newName,
-                newDescription,
-                candidate.npc.name,
-                candidate.npc.description || ""
-            );
+            isSame = await aiConfirmSameNpcByEvents(campaignId, newName, newDescription, candidate.npc);
         }
 
         if (isSame) {
             // Blend original similarity with AI boost, capped below auto-merge threshold
             const aiConfidence = Math.min(0.94, candidate.similarity + 0.15);
             console.log(`[Reconcile] ✅ CONFERMATO: "${newName}" = "${candidate.npc.name}" (sim=${candidate.similarity.toFixed(2)} → confidence=${aiConfidence.toFixed(2)})`);
+            // Settled from here on: step 0b above answers this spelling with no AI call.
+            learnAlias(campaignId, 'npc', { id: candidate.npc.id, name: candidate.npc.name }, newName);
             return { canonicalName: candidate.npc.name, existingNpc: candidate.npc, confidence: aiConfidence };
         } else {
             console.log(`[Reconcile] ❌ Rifiutato: "${candidate.npc.name}"`);
@@ -526,27 +556,13 @@ export async function smartMergeBios(targetName: string, bio1: string, bio2: str
             label: 'reconcile',
             system: 'Merge the two biographies keeping only supported facts. Write the merged description in the SAME language as the input descriptions. Answer only with the final text.',
             prompt,
-            maxTokensNative: 1200,
-            reasoningEffort: 'low'
+            // No cap: 1200 could truncate the merged bio mid-sentence once 'medium' thinking takes
+            // its share of the same budget on Ollama.
+            reasoningEffort: 'medium'
         });
         return ai.content || bio1 + "\n" + bio2;
     } catch (e) {
         console.error("Error smart merging bios:", e);
         return bio1 + "\n" + bio2;
     }
-}
-
-/**
- * Compatibility wrapper for IdentityGuard.
- * Propagates the real confidence from reconcileNpcName:
- *  - 1.0:  exact match / ID match
- *  - 0.90–0.99: syntactic auto-merge (typo, prefix)
- *  - 0.65–0.94: AI-confirmed (min(0.94, similarity + 0.15))
- */
-export async function resolveIdentityCandidate(campaignId: number, name: string, description: string) {
-    const result = await reconcileNpcName(campaignId, name, description);
-    if (result) {
-        return { match: result.canonicalName, confidence: result.confidence ?? 1.0 };
-    }
-    return { match: null, confidence: 0 };
 }

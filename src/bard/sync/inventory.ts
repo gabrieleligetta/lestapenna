@@ -5,83 +5,93 @@
  * to their card (artifact.ts handles the bio). Single card builder.
  */
 
-import { getInventoryItemByName, clearInventoryDirtyFlag, getDirtyInventoryItems, getArtifactByName } from '../../db';
+import { clearInventoryDirtyFlag, getDirtyInventoryItems } from '../../db';
 import { inventoryRepository } from '../../db/repositories/InventoryRepository';
 import { ingestEntitySnapshot } from '../rag';
-import { RAG_PRIORITY_FOOTER } from './entitySync';
+import { manualBioOverride, RAG_PRIORITY_FOOTER } from './entitySync';
+import { officialArtifactHeader, officialItemHeader } from '../rag/cardHeaders';
+import { logger } from '../../utils/logger';
+
+const log = logger('Sync/Inventory');
+import { createEntityRef } from '../../db/utils';
 
 function buildInventoryRagContent(item: any, description: string | undefined, isArtifact: boolean): string {
-    let ragContent = `[[SCHEDA OGGETTO UFFICIALE: ${item.item_name}]]\n`;
-    ragContent += `QUANTITÀ: ${item.quantity}\n`;
+    let ragContent = `${officialItemHeader(item.item_name)}\n`;
+    ragContent += `QUANTITY: ${item.quantity}\n`;
 
     if (isArtifact) {
-        ragContent += `IDENTIFICAZIONE: Questo oggetto è un Artefatto conosciuto.\n`;
-        ragContent += `RIFERIMENTO: Vedi [[SCHEDA ARTEFATTO UFFICIALE: ${item.item_name}]] per la storia e i poteri completi.\n`;
+        ragContent += `IDENTIFICATION: This item is a known Artifact.\n`;
+        ragContent += `REFERENCE: See ${officialArtifactHeader(item.item_name)} for its full history and powers.\n`;
     } else {
-        ragContent += `DESCRIZIONE: ${description || item.description || "Oggetto standard dell'inventario."}\n`;
+        ragContent += `DESCRIPTION: ${description || item.description || 'Standard inventory item.'}\n`;
     }
 
-    if (item.notes) ragContent += `NOTE: ${item.notes}\n`;
+    if (item.notes) ragContent += `NOTES: ${item.notes}\n`;
     return ragContent + RAG_PRIORITY_FOOTER;
 }
 
-async function finalizeInventorySync(campaignId: number, item: any, newDesc: string | undefined, isArtifact: boolean): Promise<void> {
+/** Writes the card and lowers the flag, and lowers it only if the card was written. */
+async function finalizeInventorySync(campaignId: number, item: any, newDesc: string | undefined, isArtifact: boolean): Promise<boolean> {
     if (!isArtifact && newDesc) {
-        inventoryRepository.updateInventoryDescription(campaignId, item.item_name, newDesc);
+        inventoryRepository.updateInventoryDescription(item.id, newDesc);
     }
 
-    await ingestEntitySnapshot(
+    const written = await ingestEntitySnapshot(
         campaignId,
         'INVENTORY_UPDATE',
         buildInventoryRagContent(item, newDesc, isArtifact),
         [],
-        'INVENTORY'
+        undefined,
+        item?.id ? createEntityRef('item', item.id) : undefined,
     );
 
-    clearInventoryDirtyFlag(campaignId, item.item_name);
+    if (written) clearInventoryDirtyFlag(item.id);
     console.log(`[Sync] ✅ Inventario ${item.item_name} sincronizzato.`);
+    return written;
 }
 
 /**
- * Syncs a single inventory item into the RAG.
+ * The item's card, written from what is already stored.
+ *
+ * No model is asked anything, which is what makes it usable on a rename and on a hand-written
+ * edit: the name or the words change, and the words are already there. Same shape as
+ * `rebuildAtlasCard` and `rebuildNpcCard`, which the rename cascade already uses.
+ *
+ * An item that mirrors an artifact carries the artifact's record by reference rather than a
+ * description of its own, exactly as the sync does. The pair is `artifact_id`, kept by the
+ * triggers of migration 1008.
  */
-export async function syncInventoryEntryIfNeeded(
-    campaignId: number,
-    itemName: string,
-    force: boolean = false
-): Promise<void> {
-    const item = getInventoryItemByName(campaignId, itemName);
-    if (!item) return;
-
-    const needsSync = (item as any).rag_sync_needed === 1;
-    if (!force && !needsSync) return;
-
-    console.log(`[Sync] Avvio sync Inventario per ${itemName}...`);
-
-    const artifact = getArtifactByName(campaignId, itemName);
-    if (artifact) {
-        console.log(`[Sync] ${itemName} identificato come Artefatto. Link alla scheda.`);
-        await finalizeInventorySync(campaignId, item, undefined, true);
-    } else {
-        const description = (item as any).manual_description || item.description || "Oggetto standard dell'inventario.";
-        await finalizeInventorySync(campaignId, item, description, false);
-    }
+export async function rebuildInventoryCard(campaignId: number, itemId: number): Promise<boolean> {
+    const item = inventoryRepository.getInventoryItem(itemId);
+    if (!item) return false;
+    const isArtifact = Boolean(item.artifact_id);
+    return finalizeInventorySync(campaignId, item, item.description ?? undefined, isArtifact);
 }
 
 /**
  * Batch sync of every dirty item.
+ *
+ * No model is ever asked anything here — an item's card is its quantity and the words already
+ * stored — so the DM's text does not need protecting from a regeneration. It still goes
+ * through `manualBioOverride`, because the question «did a human write this» has one answer in
+ * this codebase and reading it two ways is how the empty-string disagreement started.
  */
 export async function syncAllDirtyInventory(campaignId: number): Promise<number> {
     const dirty = getDirtyInventoryItems(campaignId);
-    if (dirty.length === 0) return 0;
+    if (dirty.length === 0) {
+        log.info(`Campaign ${campaignId}: no inventory item is waiting.`);
+        return 0;
+    }
 
-    console.log(`[Sync] 📥 Inizio sync per ${dirty.length} oggetti inventario...`);
+    log.info(`Campaign ${campaignId}: ${dirty.length} inventory items to sync`, {
+        entities: dirty.map((item: any) => item.item_name).join(', '),
+    });
 
     for (const item of dirty) {
-        const isArtifact = Boolean(getArtifactByName(campaignId, item.item_name));
+        const isArtifact = Boolean(item.artifact_id);
         const finalDesc = isArtifact
             ? undefined
-            : (item as any).manual_description || item.description || "Oggetto standard dell'inventario.";
+            : manualBioOverride(item) ?? item.description ?? "Oggetto standard dell'inventario.";
 
         await finalizeInventorySync(campaignId, item, finalDesc, isArtifact);
     }

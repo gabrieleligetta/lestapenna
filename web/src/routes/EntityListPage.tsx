@@ -1,15 +1,23 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
-import { useCampaignEntityList, useCampaignPermissions } from '../api/hooks';
+import {
+    useCampaignEntityList,
+    useCampaignOverview,
+    useCampaignPermissions,
+    useCampaignSessions,
+    useEntityMutations,
+} from '../api/hooks';
 import { useLocale, useT } from '../i18n';
 import {
     isCrudEntityType,
     isMergeableEntityType,
     type EntityRow,
+    type CrudEntityType,
     type EntityType,
     type InventoryCategory,
+    type MergeableEntityType,
 } from '../api/types';
-import { columnsFor, ID_FIELD, STATUS_FILTERS } from './entityConfig';
+import { columnsFor, entityDisplayName, ID_FIELD, STATUS_FILTERS } from './entityConfig';
 import { DataTable } from '../components/DataTable';
 import { SearchInput } from '../components/SearchInput';
 import { Empty, ErrorState, Loading } from '../components/StateViews';
@@ -17,9 +25,12 @@ import { statusLabel } from '../components/statusPresentation';
 import { Icon } from '../components/icons';
 import { WorldTimeline } from '../components/WorldTimeline';
 import { MergeDuplicatesModal } from '../components/MergeDuplicatesModal';
+import { DuplicateFinderModal } from '../components/DuplicateFinderModal';
 import { CATEGORY_ICONS } from '../components/inventoryPresentation';
 import { EntityEditorModal } from '../components/EntityEditorModal';
 import { QuestSuggestionsPanel } from '../components/QuestSuggestionsPanel';
+import { ConfirmModal } from '../components/ConfirmModal';
+import { sessionOptionLabel } from './entityFormConfig';
 
 const PAGE_SIZE = 25;
 
@@ -40,9 +51,14 @@ export function EntityListPage() {
     const search = params.get('q') ?? '';
     const status = params.get('status') ?? '';
     const category = params.get('category') ?? '';
+    const session = params.get('session') ?? '';
+    const depleted = params.get('depleted') === 'true';
 
     const patch = useCallback(
-        (changes: Record<string, string | null>, { resetOffset = true } = {}) => {
+        (
+            changes: Record<string, string | null>,
+            { resetOffset = true, replace = false }: { resetOffset?: boolean; replace?: boolean } = {},
+        ) => {
             const next = new URLSearchParams(params);
             for (const [key, value] of Object.entries(changes)) {
                 if (value === null || value === '') next.delete(key);
@@ -51,7 +67,7 @@ export function EntityListPage() {
             // Any change to what is being listed invalidates the current page
             // number — otherwise a search lands you on page 4 of 1.
             if (resetOffset) next.delete('offset');
-            setParams(next, { replace: true });
+            setParams(next, { replace });
         },
         [params, setParams],
     );
@@ -65,6 +81,8 @@ export function EntityListPage() {
         q: search || undefined,
         status: status || undefined,
         category: category || undefined,
+        session: session || undefined,
+        depleted: depleted || undefined,
     });
 
     const title = type in t.entities ? t.entities[type] : entityType;
@@ -74,18 +92,33 @@ export function EntityListPage() {
     // table: the permission comes from the server, not from being an administrator
     // of the Discord guild.
     const { canWrite } = useCampaignPermissions(campaignId);
+    // A cache read: the shell already asks for it. It carries the year the party
+    // is in, which is what turns a list of years into a chronology.
+    const { data: overview } = useCampaignOverview(campaignId);
+    const { data: sessions } = useCampaignSessions(type === 'inventory' ? campaignId : '');
     const [mergeOpen, setMergeOpen] = useState(false);
+    const [finderOpen, setFinderOpen] = useState(false);
     const [editorOpen, setEditorOpen] = useState(false);
     // Characters and sessions are not created from here: they are born from a
     // Discord user and from a recording (see CRUD_ENTITY_TYPES on the API side).
     const canCreate = canWrite && isCrudEntityType(type);
     const [selected, setSelected] = useState<Set<string>>(new Set());
+    // Edit and delete used to mean opening the sheet first. They are row work,
+    // so they live on the row — with a single modal per page, pointed at
+    // whichever row asked for it.
+    const [editingRow, setEditingRow] = useState<EntityRow | null>(null);
+    const [deletingRow, setDeletingRow] = useState<EntityRow | null>(null);
+    const { deleteEntity, busy: deleting, error: deleteError, setError: setDeleteError } = useEntityMutations(
+        campaignId,
+        (isCrudEntityType(type) ? type : 'npcs') as CrudEntityType,
+    );
     const selectedShortIds = useMemo(() => Array.from(selected), [selected]);
     const mergeable = isMergeableEntityType(type);
 
     useEffect(() => {
         setSelected(new Set());
         setMergeOpen(false);
+        setFinderOpen(false);
     }, [campaignId, type]);
 
     const toggleSelect = useCallback((key: string) => {
@@ -133,7 +166,18 @@ export function EntityListPage() {
 
     const controls = type === 'timeline' ? null : (
         <div className="list-controls">
-            <SearchInput value={search} label={t.common.search} onChange={(next) => patch({ q: next || null })} />
+            <SearchInput
+                value={search}
+                label={t.common.search}
+                // Typing should not add one browser-history entry per letter.
+                onChange={(next) => patch({ q: next || null }, { replace: true })}
+            />
+            {canWrite && mergeable && (
+                <button type="button" className="merge-btn" onClick={() => setFinderOpen(true)}>
+                    <Icon name="search" />
+                    {t.merge.findDuplicates}
+                </button>
+            )}
             {statuses && (
                 <div className="filter-chips" role="group" aria-label={t.fields.status}>
                     <button
@@ -173,6 +217,38 @@ export function EntityListPage() {
                     </select>
                 </label>
             )}
+            {/* Where an item was picked up. `inventory.session_id` has always
+                recorded it; until now the only way to ask was to read the
+                session itself. Sessions are listed newest first, and one with
+                no number yet is named by its date rather than its uuid. */}
+            {type === 'inventory' && (
+                <label className="filter-select">
+                    <span>{t.fields.session}</span>
+                    <select
+                        value={session}
+                        onChange={(event) => patch({ session: event.currentTarget.value || null })}
+                    >
+                        <option value="">{t.inventory.allSessions}</option>
+                        {(sessions?.items ?? []).map((item) => (
+                            <option key={item.session_id} value={item.session_id}>
+                                {sessionOptionLabel(item, t.fields.session, locale)}
+                            </option>
+                        ))}
+                    </select>
+                </label>
+            )}
+            {/* What the party used up is kept, not deleted: the row stays at
+                quantity 0 with its USE events, out of the way until asked for. */}
+            {type === 'inventory' && (
+                <label className="filter-toggle">
+                    <input
+                        type="checkbox"
+                        checked={depleted}
+                        onChange={(event) => patch({ depleted: event.currentTarget.checked ? 'true' : null })}
+                    />
+                    <span>{t.inventory.showDepleted}</span>
+                </label>
+            )}
         </div>
     );
 
@@ -183,7 +259,39 @@ export function EntityListPage() {
 
     const rows = data?.items ?? [];
     const total = data?.total ?? 0;
-    const columns = columnsFor(type, t, rows[0], locale);
+    const hasActiveFilters = Boolean(search.trim() || status || category || session || depleted);
+    const rowActions = canCreate
+        ? {
+            key: '__actions',
+            label: t.crud.actions,
+            render: (row: EntityRow) => (
+                <div className="row-actions">
+                    <button
+                        type="button"
+                        className="icon-button"
+                        aria-label={t.crud.editTitle(entityDisplayName(row, type))}
+                        title={t.crud.edit}
+                        onClick={() => setEditingRow(row)}
+                    >
+                        <Icon name="edit" />
+                    </button>
+                    <button
+                        type="button"
+                        className="icon-button icon-button--danger"
+                        aria-label={t.crud.confirmDelete(entityDisplayName(row, type))}
+                        title={t.crud.delete}
+                        onClick={() => {
+                            setDeleteError(null);
+                            setDeletingRow(row);
+                        }}
+                    >
+                        <Icon name="trash" />
+                    </button>
+                </div>
+            ),
+        }
+        : null;
+    const columns = [...columnsFor(type, t, rows[0], locale), ...(rowActions ? [rowActions] : [])];
     const idField = ID_FIELD[type];
     const rowId = (row: EntityRow) => String(row[idField] ?? '');
     const pagination = (
@@ -247,10 +355,35 @@ export function EntityListPage() {
             )}
 
             {rows.length === 0 ? (
-                <Empty />
+                <Empty
+                    message={hasActiveFilters ? t.common.noResults : undefined}
+                    action={hasActiveFilters ? (
+                        <button
+                            type="button"
+                            onClick={() => patch({
+                                q: null,
+                                status: null,
+                                category: null,
+                                session: null,
+                                depleted: null,
+                            })}
+                        >
+                            {t.common.clearFilters}
+                        </button>
+                    ) : undefined}
+                />
             ) : type === 'timeline' ? (
                 <>
-                    <WorldTimeline items={rows} base={`/guilds/${guildId}/campaigns/${campaignId}`} />
+                    {/* The present is drawn once, on the first page.
+                        The chronicle is newest first, so every later page holds
+                        years the party has already lived through — and the
+                        marker, which falls above the first year at or below the
+                        current one, landed at the top of every one of them. */}
+                    <WorldTimeline
+                        items={rows}
+                        base={`/guilds/${guildId}/campaigns/${campaignId}`}
+                        currentYear={offset === 0 ? overview?.currentYear ?? null : null}
+                    />
                     {pagination}
                 </>
             ) : (
@@ -266,6 +399,9 @@ export function EntityListPage() {
                         sort={{
                             key: sortKey,
                             direction,
+                            label: t.common.sortBy,
+                            ascendingLabel: t.common.ascending,
+                            descendingLabel: t.common.descending,
                             // Clicking the active column flips it; a new column starts ascending.
                             onSort: (key) =>
                                 patch({
@@ -279,7 +415,7 @@ export function EntityListPage() {
                                 onToggleSelect: toggleSelect,
                                 onToggleSelectAll: toggleSelectAll,
                                 isRowSelectable: (row: EntityRow) => type !== 'factions' || row.is_party !== 1,
-                                selectLabel: (row: EntityRow) => t.merge.selectRecord(String(row.name ?? row.short_id ?? '')),
+                                selectLabel: (row: EntityRow) => t.merge.selectRecord(entityDisplayName(row, type)),
                                 selectAllLabel: t.merge.selectPage,
                             }
                             : {})}
@@ -298,18 +434,57 @@ export function EntityListPage() {
                     }}
                     campaignId={campaignId}
                     guildId={guildId}
-                    entityType={type as 'artifacts' | 'npcs' | 'factions'}
+                    entityType={type as MergeableEntityType}
                     selectedShortIds={selectedShortIds}
                 />
             )}
-            {canCreate && (
-                <EntityEditorModal
-                    open={editorOpen}
-                    onClose={() => setEditorOpen(false)}
+            {canWrite && mergeable && (
+                <DuplicateFinderModal
+                    open={finderOpen}
+                    onClose={() => setFinderOpen(false)}
                     campaignId={campaignId}
-                    entityType={type}
-                    entityLabel={title}
+                    entityType={type as MergeableEntityType}
+                    onPick={(shortIds) => {
+                        // The same wizard as a ticked selection: it picks the survivor again.
+                        setSelected(new Set(shortIds));
+                        setFinderOpen(false);
+                        setMergeOpen(true);
+                    }}
                 />
+            )}
+            {canCreate && (
+                <>
+                    <EntityEditorModal
+                        open={editorOpen}
+                        onClose={() => setEditorOpen(false)}
+                        campaignId={campaignId}
+                        entityType={type}
+                        entityLabel={title}
+                    />
+                    <EntityEditorModal
+                        open={editingRow !== null}
+                        onClose={() => setEditingRow(null)}
+                        campaignId={campaignId}
+                        entityType={type}
+                        entityLabel={title}
+                        row={editingRow}
+                    />
+                    <ConfirmModal
+                        open={deletingRow !== null}
+                        title={t.crud.delete}
+                        question={t.crud.confirmDelete(entityDisplayName(deletingRow, type))}
+                        consequences={t.crud.deleteCascade}
+                        busy={deleting}
+                        error={deleteError}
+                        confirmLabel={t.crud.delete}
+                        busyLabel={t.crud.deleting}
+                        onClose={() => setDeletingRow(null)}
+                        onConfirm={async () => {
+                            const id = deletingRow ? String(deletingRow[idField] ?? '') : '';
+                            if (id && await deleteEntity(id)) setDeletingRow(null);
+                        }}
+                    />
+                </>
             )}
         </div>
     );

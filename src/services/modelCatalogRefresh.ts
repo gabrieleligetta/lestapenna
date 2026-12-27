@@ -51,9 +51,9 @@ const STARTUP_DELAY_MS = 60_000;
 /**
  * How models.dev names the providers we offer.
  *
- * Gemini is under `google` there, and `AI_PROVIDERS` in the API only admits
- * `openai` and `gemini` anyway — Anthropic and Ollama Cloud do not cover the
- * whole pipeline, and Ollama is the table's own hardware, asked live.
+ * Gemini is under `google` there. This particular source refreshes the metered
+ * OpenAI/Gemini catalogue; Ollama Cloud uses the curated fallback because its
+ * models belong to a flat plan, and local Ollama is asked live on the table's PC.
  */
 const PROVIDER_KEYS: Record<string, AIProvider> = {
     openai: 'openai',
@@ -80,9 +80,14 @@ const MAX_INPUT_USD_PER_MILLION = 10;
 /**
  * The boundary between the two groups, in USD per 1M input tokens.
  *
- * It is not a matter of taste but of economics, the same one written in
- * `modelCatalog.ts`: `quality` runs a few times per session on long prompts,
- * `fast` runs hundreds of times. A model priced at the boundary belongs to both.
+ * It is not a matter of taste but of economics: `quality` runs a few times per
+ * session on long prompts, `fast` runs hundreds of times. A model priced at the
+ * boundary belongs to both.
+ *
+ * It classifies, it no longer restricts: `modelsFor` offers every model of a
+ * provider in both selects and uses the group only to decide what is
+ * recommended. Two lists of different lengths under the same provider read as
+ * one of them being stale.
  */
 const TIER_BOUNDARY_USD_PER_MILLION = 1;
 
@@ -501,10 +506,12 @@ export function mergeWithBuiltin(fetched: CatalogRecord[], now: number): Catalog
                     source: 'builtin',
                     refreshedAt: now,
                 }),
-                label: entry.label,
-                // Union rather than replacement: the price rule may have put a
-                // model in one group only, and a recommendation for a group the
-                // model is not in would never be shown.
+                // The curated note travels as its key: `optionFrom` turns it back
+                // into a `labelKey`, and the UI writes it in the viewer's language.
+                label: entry.labelKey,
+                // Union rather than replacement: the price rule classifies a
+                // model by what it costs, the curated list by what it is for,
+                // and the record keeps both.
                 tiers: unique([...(downloaded?.tiers ?? []), ...entry.tiers]),
                 recommendedFor: entry.recommendedFor,
             });
@@ -534,7 +541,7 @@ export function mergeWithBuiltin(fetched: CatalogRecord[], now: number): Catalog
                     source: 'builtin',
                     refreshedAt: now,
                 }),
-                label: entry.label,
+                label: entry.labelKey,
                 tiers: [],
                 // `recommended` on an image model is a single flag, not a group:
                 // there is one image select, so `recommendedFor` carries both.

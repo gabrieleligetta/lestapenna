@@ -1,23 +1,41 @@
 import { TextChannel } from 'discord.js';
 import { Command, CommandContext } from '../types';
-import { getPresignedUrl } from '../../services/backup';
+import { sessionMasterExists } from '../../services/backup';
+import { config } from '../../config';
+import { sessionRepository } from '../../db/repositories/SessionRepository';
 import { mixSessionAudio } from '../../services/sessionMixer';
 import { audioQueue } from '../../services/queue';
 import * as fs from 'fs';
-import * as path from 'path';
 import { hasActiveSession } from '../../state/sessionState';
 import { t } from '../../i18n';
 import { assertSessionInGuild } from '../utils/sessionScope';
+
+/**
+ * The session's page in the web app, or null when it has no campaign to sit under.
+ *
+ * A session without a campaign predates them; there is no page for it, and the
+ * caller says so rather than posting a link to a 404.
+ */
+function sessionPageUrl(guildId: string, sessionId: string): string | null {
+    const campaignId = sessionRepository.getSessionCampaignId(sessionId);
+    if (!campaignId) return null;
+    return `${config.links.appUrl}/guilds/${guildId}/campaigns/${campaignId}/sessions/${sessionId}`;
+}
 
 export const downloadCommand: Command = {
     name: 'download',
     category: 'sessione',
     descriptionKey: 'help.cmd.download',
     aliases: ['scarica'],
+    // Mixing a whole session with ffmpeg can outlast even the deferred
+    // fifteen minutes, which is why the file is delivered with channel.send
+    // rather than as the answer to this command.
+    deferReply: true,
     requiresCampaign: false,
-    // Rebuilds the whole session's master audio and publishes a signed link to
-    // it: this is the recorded voices of the entire table, not a lookup command.
-    adminOnly: true,
+    // Rebuilds the whole session's master audio and points at the page that
+    // plays it: this is the recorded voices of the entire table, not a lookup
+    // command. Open to the table anyway — those are the voices of the people
+    // who were in the room, and they are the ones who ask for the recording.
 
     async execute(ctx: CommandContext): Promise<void> {
         const { message, args } = ctx;
@@ -58,14 +76,25 @@ export const downloadCommand: Command = {
         if (!await assertSessionInGuild(ctx, targetSessionId)) return;
 
         // Check if already exists in cloud
-        const finalFileName = `session_${targetSessionId}_master.mp3`;
-        const cloudKey = `recordings/${targetSessionId}/${finalFileName}`;
+        // Where the recording is listened to and downloaded: the session's own page.
+        //
+        // This used to hand out a signed URL, valid for a day, straight at the
+        // bucket. Two things were wrong with it. The link opened for whoever it
+        // was forwarded to, table or not — and once a table's bucket was somewhere
+        // its players' browsers cannot reach (a self-hosted store on a private
+        // network), the link was perfectly valid and perfectly useless. The page
+        // is behind the same login as everything else and streams the audio
+        // through the API, so it works wherever the bucket is.
+        const pageUrl = sessionPageUrl(message.guild!.id, targetSessionId);
 
         // If not force, check if exists
         if (!force) {
-            const existingUrl = await getPresignedUrl(cloudKey, undefined, 3600 * 24);
-            if (existingUrl) {
-                await (message.channel as TextChannel).send(t(ctx.locale, 'session.dlAlready', { url: existingUrl, id: targetSessionId }));
+            if (await sessionMasterExists(targetSessionId, message.guild!.id)) {
+                if (!pageUrl) {
+                    await (message.channel as TextChannel).send(t(ctx.locale, 'session.dlNoLink', { size: '?' }));
+                    return;
+                }
+                await (message.channel as TextChannel).send(t(ctx.locale, 'session.dlAlready', { url: pageUrl, id: targetSessionId }));
                 return;
             }
         }
@@ -84,10 +113,8 @@ export const downloadCommand: Command = {
                     files: [filePath]
                 });
             } else {
-                const presignedUrl = await getPresignedUrl(cloudKey, undefined, 3600 * 24);
-
-                if (presignedUrl) {
-                    await (message.channel as TextChannel).send(t(ctx.locale, 'session.dlBig', { size: sizeMB.toFixed(2), url: presignedUrl }));
+                if (pageUrl) {
+                    await (message.channel as TextChannel).send(t(ctx.locale, 'session.dlBig', { size: sizeMB.toFixed(2), url: pageUrl }));
                 } else {
                     await (message.channel as TextChannel).send(t(ctx.locale, 'session.dlNoLink', { size: sizeMB.toFixed(2) }));
                 }

@@ -1,4 +1,4 @@
-import axios from 'axios';
+import { localNodeAxios as localNode } from '../bard/ai/localTransport';
 import { audioQueue, correctionQueue } from './queue';
 import { currentAiScope } from '../bard/ai/ambientScope';
 import { resolveTranscription } from '../bard/ai/transcription';
@@ -52,7 +52,7 @@ export async function requestRemoteWhisperShutdown(sessionId: string, scope?: Ai
         }
 
         console.log(`[RemotePower] Richiesta spegnimento PC del tavolo dopo sessione ${sessionId}...`);
-        await axios.post(
+        await localNode.post(
             `${remote.url}/shutdown`,
             { shutdown: true, delaySeconds: remote.shutdownDelaySeconds, reason: `session_done:${sessionId}` },
             {

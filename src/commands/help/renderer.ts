@@ -27,6 +27,8 @@ import { Command, CommandContext, CommandCategory, CATEGORY_ORDER } from '../typ
 import { baseEmbed, COLORS, formatUsage } from '../utils/embeds';
 import { Locale, t } from '../../i18n';
 import { config } from '../../config';
+import { aiSetupHint } from '../utils/aiConfigured';
+import { localizedName, canonicalCommandName } from '../localizedNames';
 
 /** How long the buttons stay live. */
 const COLLECTOR_MS = 5 * 60 * 1000;
@@ -53,12 +55,27 @@ function populatedCategories(all: Command[]): CommandCategory[] {
     return CATEGORY_ORDER.filter(cat => cat !== 'dev' && commandsIn(all, cat).length > 0);
 }
 
-/** «`$name` — description», plus an `admin` badge where the gate applies. */
+/**
+ * «`$name` — description», plus an `admin` badge where the gate applies.
+ *
+ * A command Discord publishes under more than one name is listed under all of them, because
+ * the second name is not a footnote: `/pausa` and `/riprendi` are one file behaving two ways,
+ * and the person who needs the second one is reading this list with a recording paused. The
+ * description says «sospende o riprende» and stops short of the word to type, which is
+ * exactly where somebody got stuck.
+ *
+ * Only `slashAliases`, as on the detail card: the rest of `aliases` still routes, but nobody
+ * can type it any more, and a help that lists untypeable commands is the drift this page was
+ * rebuilt to end.
+ */
 function commandLines(cmds: Command[], locale: Locale): string {
     return cmds.map(c => {
         const badge = c.adminOnly ? ` *(${t(locale, 'help.adminBadge')})*` : '';
         const desc = c.descriptionKey ? t(locale, c.descriptionKey) : '';
-        return `\`$${c.name}\`${badge} — ${desc}`;
+        const names = [c.name, ...(c.slashAliases ?? [])]
+            .map(name => `\`/${localizedName(name, locale)}\``)
+            .join(' · ');
+        return `${names}${badge} — ${desc}`;
     }).join('\n');
 }
 
@@ -66,7 +83,13 @@ function commandLines(cmds: Command[], locale: Locale): string {
 function ctaLine(): string {
     const parts: string[] = [];
     if (config.links.webAppUrl) parts.push(`🌐 <${config.links.webAppUrl}>`);
-    if (config.links.donationUrl) parts.push('💛 `$dona`');
+    // Whichever channel is actually taking money — Ko-fi first, since it is the
+    // one that clears onboarding early. Linking a page that cannot accept a
+    // donation yet is worse than linking none.
+    const donation = config.links.kofiActive && config.links.kofiUrl
+        ? config.links.kofiUrl
+        : config.links.donationActive ? config.links.donationUrl : '';
+    if (donation) parts.push(`💛 <${donation}>`);
     return parts.join('  ·  ');
 }
 
@@ -103,16 +126,20 @@ function devEmbed(locale: Locale, all: Command[]): EmbedBuilder {
 
 /** The detail card for a single command, built from its own metadata. */
 function commandEmbed(locale: Locale, cmd: Command): EmbedBuilder {
-    const embed = baseEmbed(`\`$${cmd.name}\``)
+    const embed = baseEmbed(`\`/${localizedName(cmd.name, locale)}\``)
         .setDescription(cmd.descriptionKey ? t(locale, cmd.descriptionKey) : '');
 
     const usage = formatUsage(cmd, locale);
     if (usage) embed.addFields({ name: t(locale, 'common.usageTitle'), value: usage.substring(0, 1024) });
 
-    if (cmd.aliases.length) {
+    // Only the names Discord actually publishes. The rest of `aliases` still
+    // routes — it is what the registry looks up — but nobody can type it any
+    // more, and a help that lists untypeable commands is the drift this page
+    // was rebuilt to end.
+    if (cmd.slashAliases?.length) {
         embed.addFields({
             name: t(locale, 'help.aliasesLabel'),
-            value: cmd.aliases.map(a => `\`$${a}\``).join(', '),
+            value: cmd.slashAliases.map(a => `\`/${localizedName(a, locale)}\``).join(', '),
         });
     }
 
@@ -178,7 +205,9 @@ export async function renderHelp(ctx: CommandContext, locale: Locale): Promise<v
     if (arg) {
         const byCategory = categories.indexOf(arg as CommandCategory);
         if (byCategory === -1) {
-            const cmd = all.find(c => c.name === arg || c.aliases.includes(arg));
+            // `/aiuto ascolta`: the name the table can type is the one it looks up with.
+            const wanted = canonicalCommandName(arg);
+            const cmd = all.find(c => c.name === wanted || c.aliases.includes(wanted));
             if (!cmd) {
                 await ctx.message.reply(t(locale, 'help.notFound', { arg }));
                 return;
@@ -206,6 +235,11 @@ async function sendBrowser(
 
     const intro = baseEmbed(t(locale, 'help.title'))
         .setDescription(`${t(locale, 'help.intro')}\n\n${t(locale, 'help.devHint')}`);
+
+    // The one banner every page shares, so whoever opens $help while the table
+    // is not ready yet sees it here rather than only after $ascolta refuses.
+    const hint = aiSetupHint(ctx.guildId, locale);
+    if (hint) intro.addFields({ name: t(locale, 'welcome.aiName'), value: hint });
 
     const reply = await ctx.message.reply({
         embeds: [intro, categoryEmbed(ctx, locale, visible, pageCategories, page)],

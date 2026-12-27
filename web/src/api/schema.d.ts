@@ -164,6 +164,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/guilds/{guildId}/deck": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["GuildsController_updateDeck"];
+        trace?: never;
+    };
     "/api/v1/guilds/{guildId}/campaigns": {
         parameters: {
             query?: never;
@@ -196,6 +212,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/guilds/{guildId}/resource-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["AiSettingsController_resourceStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/guilds/{guildId}/resource-incidents/{incidentId}/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AiSettingsController_acknowledgeIncident"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/guilds/{guildId}/resource-changes/{changeId}/{action}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AiSettingsController_controlResourceChange"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/guilds/{guildId}/ai-settings/credentials/{provider}": {
         parameters: {
             query?: never;
@@ -207,6 +271,38 @@ export interface paths {
         put: operations["AiSettingsController_putCredential"];
         post?: never;
         delete: operations["AiSettingsController_removeCredential"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/guilds/{guildId}/ai-settings/credentials/{provider}/verify-and-schedule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AiSettingsController_verifyAndScheduleCredential"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/guilds/{guildId}/ai-settings/credentials/{provider}/emergency-disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AiSettingsController_emergencyDisableCredential"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -356,6 +452,182 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/guilds/{guildId}/ai-settings/storage-providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["AiSettingsController_storageProviders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/guilds/{guildId}/ai-settings/storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["AiSettingsController_readStorage"];
+        put: operations["AiSettingsController_putStorage"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/guilds/{guildId}/ai-settings/storage/migrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AiSettingsController_startStorageMigration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/guilds/{guildId}/ai-settings/storage/secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["AiSettingsController_putStorageSecret"];
+        post?: never;
+        delete: operations["AiSettingsController_removeStorageSecret"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/guilds/{guildId}/ai-settings/storage/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AiSettingsController_testStorage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/guilds/{guildId}/ai-settings/storage/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["AiSettingsController_listStorageProfiles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/guilds/{guildId}/ai-settings/storage/profiles/{profileId}/inventory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["AiSettingsController_storageProfileInventory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/guilds/{guildId}/ai-settings/storage/profiles/{profileId}/inventory/rebuild": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AiSettingsController_rebuildStorageProfileInventory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/guilds/{guildId}/ai-settings/storage/profiles/{profileId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["AiSettingsController_putStorageProfileStatus"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/guilds/{guildId}/ai-settings/storage/profiles/{profileId}/exclusive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["AiSettingsController_storageProfileExclusive"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/guilds/{guildId}/ai-settings/storage/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["AiSettingsController_storageUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/guilds/{guildId}/ai-settings/wake-methods": {
         parameters: {
             query?: never;
@@ -430,6 +702,22 @@ export interface paths {
         get: operations["AiSettingsController_models"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/guilds/{guildId}/ai-settings/models/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AiSettingsController_modelsRefresh"];
         delete?: never;
         options?: never;
         head?: never;
@@ -596,7 +884,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/campaigns/{campaignId}/characters/{userId}": {
+    "/api/v1/campaigns/{campaignId}/characters/{shortId}": {
         parameters: {
             query?: never;
             header?: never;
@@ -612,7 +900,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/campaigns/{campaignId}/characters/{userId}/events": {
+    "/api/v1/campaigns/{campaignId}/characters/{shortId}/events": {
         parameters: {
             query?: never;
             header?: never;
@@ -796,7 +1084,7 @@ export interface paths {
             cookie?: never;
         };
         get: operations["CampaignsController_getFactionMembers"];
-        put?: never;
+        put: operations["CampaignsController_setFactionMember"];
         post?: never;
         delete?: never;
         options?: never;
@@ -815,6 +1103,22 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/factions/{shortId}/members/{entityType}/{entityShortId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["CampaignsController_removeFactionMember"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1252,6 +1556,134 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/campaigns/{campaignId}/sessions/{sessionId}/recordings/{filename}/audio": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["CampaignsController_getRecordingAudio"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/sessions/{sessionId}/recordings/{filename}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["CampaignsController_deleteRecording"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/sessions/{sessionId}/recordings/{filename}/transcription": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["CampaignsController_setManualTranscription"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/sessions/{sessionId}/recordings/{filename}/hallucination-mark": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["CampaignsController_clearHallucinationMark"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/sessions/{sessionId}/recordings/{filename}/verdict": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["CampaignsController_undoVerdict"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/sessions/{sessionId}/suspect-recordings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["CampaignsController_deleteSuspectRecordings"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/sessions/{sessionId}/processing-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["CampaignsController_getSessionProcessingStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/sessions/{sessionId}/retry-batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["CampaignsController_retrySessionBatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/campaigns/{campaignId}/sessions/{sessionId}": {
         parameters: {
             query?: never;
@@ -1262,6 +1694,86 @@ export interface paths {
         get: operations["CampaignsController_getSessionDetail"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/factions/{shortId}/rebuild-suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["FactionRebuildController_list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/factions/{shortId}/rebuild-estimate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["FactionRebuildController_estimate"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/factions/{shortId}/rebuild": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["FactionRebuildController_start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/factions/{shortId}/rebuild-suggestions/{id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["FactionRebuildController_apply"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/factions/{shortId}/rebuild-suggestions/{id}/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["FactionRebuildController_dismiss"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1524,6 +2036,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/campaigns/{campaignId}/mentions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["EntityMediaController_listMentions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/reference-presets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["EntityMediaController_listReferencePresets"];
+        put?: never;
+        post: operations["EntityMediaController_saveReferencePreset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/reference-presets/{presetId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["EntityMediaController_deleteReferencePreset"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/campaigns/{campaignId}/references": {
         parameters: {
             query?: never;
@@ -1564,6 +2124,38 @@ export interface paths {
             cookie?: never;
         };
         get: operations["EntityMediaController_readReference"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/cover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["EntityMediaController_uploadCover"];
+        post?: never;
+        delete: operations["EntityMediaController_deleteCover"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/cover/{variant}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["EntityMediaController_readCover"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1684,6 +2276,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/campaigns/{campaignId}/ai-jobs/{jobId}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AiJobsController_retry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/ai-jobs/{jobId}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["AiJobsController_cancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me/ai-jobs": {
         parameters: {
             query?: never;
@@ -1710,6 +2334,246 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["MyAiJobsController_markSeen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/scenes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ScenesController_list"];
+        put?: never;
+        post: operations["ScenesController_generate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/scenes/estimate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["ScenesController_estimate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/scenes/{jobId}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ScenesController_preview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/scenes/{jobId}/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["ScenesController_discard"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/scenes/{jobId}/redraw/estimate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["ScenesController_redrawEstimate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/scenes/{jobId}/redraw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["ScenesController_redraw"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/scenes/{jobId}/refine/estimate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["ScenesController_refineEstimate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/scenes/{jobId}/refine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["ScenesController_refine"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/scenes/{jobId}/keep": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["ScenesController_keep"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/scenes/{sceneId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["ScenesController_remove"];
+        options?: never;
+        head?: never;
+        patch: operations["ScenesController_rename"];
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/scenes/{sceneId}/display": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["ScenesController_display"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/members/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["CampaignTableController_getOwnMembership"];
+        put: operations["CampaignTableController_updateOwnMembership"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/dm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["CampaignTableController_nominateDm"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/voice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["CampaignTableController_listVoice"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/invite": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["CampaignTableController_invite"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1748,6 +2612,22 @@ export interface paths {
         patch: operations["CampaignTableController_setRole"];
         trace?: never;
     };
+    "/api/v1/campaigns/{campaignId}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["CampaignTableController_activate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/campaigns/{campaignId}/settings": {
         parameters: {
             query?: never;
@@ -1773,6 +2653,22 @@ export interface paths {
         };
         get?: never;
         put: operations["CharactersController_upsertOwn"];
+        post: operations["CharactersController_createOwn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/characters/me/all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["CharactersController_listOwn"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -1780,7 +2676,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/campaigns/{campaignId}/characters/{userId}/sheet": {
+    "/api/v1/campaigns/{campaignId}/characters/me/succeed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["CharactersController_succeedOwn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/characters/{shortId}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["CharactersController_activateOwn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/characters/{shortId}/sheet": {
         parameters: {
             query?: never;
             header?: never;
@@ -1796,7 +2724,23 @@ export interface paths {
         patch: operations["CharactersController_updateSheet"];
         trace?: never;
     };
-    "/api/v1/campaigns/{campaignId}/characters/{userId}/bio/estimate": {
+    "/api/v1/campaigns/{campaignId}/characters/{shortId}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["CharactersController_setStatus"];
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaignId}/characters/{shortId}/bio/estimate": {
         parameters: {
             query?: never;
             header?: never;
@@ -1812,7 +2756,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/campaigns/{campaignId}/characters/{userId}/bio": {
+    "/api/v1/campaigns/{campaignId}/characters/{shortId}/bio": {
         parameters: {
             query?: never;
             header?: never;
@@ -2052,27 +2996,46 @@ export interface components {
             current_year?: number;
             /** @description Name of the party faction. */
             party_name?: string;
+            /** @description Region or city the party starts in. */
+            current_macro_location?: string;
+            /** @description The precise place inside it. */
+            current_micro_location?: string;
+            /** @description The year the calendar counts from. Defaults to 0. */
+            origin_year?: number;
+            /** @description What happened in that year: the event the timeline is measured from. Without it the year is not recorded. */
+            origin_event?: string;
+            /** @description People at this table, the one running it included. It is what lets the setup say how many still have no character. */
+            expected_players?: number;
         };
         TierChoiceDto: {
             /** @enum {string} */
-            provider: "openai" | "gemini" | "ollama";
+            provider: "gemini" | "ollama";
             /** @description Model id as the provider names it. */
             model: string;
         };
         PhaseConfigDto: {
             phase: string;
             /** @enum {string} */
-            provider: "openai" | "gemini" | "ollama";
+            provider: "gemini" | "ollama";
             model: string;
             /**
              * @description Which of the two groups drives this phase, when one does.
              * @enum {string|null}
              */
             tier: "quality" | "fast" | null;
+            /**
+             * @description Thinking level in force for this phase, when the table chose one.
+             * @enum {string|null}
+             */
+            reasoning_effort: "low" | "medium" | "high" | "max" | null;
+            /** @description Ollama sampling temperature selected for this phase. */
+            temperature: number | null;
+            /** @description Maximum context requested from the remote text model. */
+            context_tokens: number | null;
         };
         CredentialStatusDto: {
             /** @enum {string} */
-            provider: "openai" | "gemini" | "ollama";
+            provider: "gemini";
             /** @description Vault key name, e.g. openai.apiKey. */
             secret_key: string;
             /** @description Whether this table has stored a key for this provider. */
@@ -2093,16 +3056,55 @@ export interface components {
             /** @description Fast group: metadata, map, chat, narrative filter, reconciliation — and RAG. */
             fast: components["schemas"]["TierChoiceDto"] | null;
             image: components["schemas"]["TierChoiceDto"] | null;
+            /** @description Default embedding for new campaigns. */
+            embedding: components["schemas"]["TierChoiceDto"] | null;
+            /** @description Embedding models this server can choose. */
+            embedding_options: components["schemas"]["TierChoiceDto"][];
+            /** @description Instance recommendation among the embedding options. */
+            embedding_recommended_model: string | null;
             /** @description What every phase resolves to right now, groups expanded. */
             effective: components["schemas"]["PhaseConfigDto"][];
             /** @description One entry per provider that needs a key. */
             credentials: components["schemas"]["CredentialStatusDto"][];
             /** @description False when a phase has no usable credential: nothing AI can start. */
             ready: boolean;
+            /** @description False when this table has no storage of its own: recording cannot start either. */
+            can_store: boolean;
+            /** @description Whether speech can become text at all. The other hard prerequisite, beside storage. */
+            can_transcribe: boolean;
             /** @description Providers still missing a key. */
-            missing_providers: ("openai" | "gemini" | "ollama")[];
+            missing_providers: ("gemini" | "ollama")[];
             /** @description Whether the caller may change keys and models. Everyone may look. */
             can_manage: boolean;
+        };
+        ResourceIncidentDto: {
+            id: string;
+            /** @description `object-storage` or `ai:<provider>`. */
+            resource: string;
+            reason: string;
+            detail: Record<string, never> | null;
+            opened_at: number;
+            acknowledged: boolean;
+            repair_url: string;
+        };
+        ResourceChangeDto: {
+            id: string;
+            /** @description `object-storage` or `ai:<provider>`. */
+            resource: string;
+            /** @enum {string} */
+            action: "replace" | "remove" | "disable" | "migrate";
+            state: string;
+            dependencies: number;
+            error_key: Record<string, never> | null;
+            error: Record<string, never> | null;
+            created_at: number;
+        };
+        ResourceStatusDto: {
+            /** @enum {string} */
+            state: "healthy" | "maintenance" | "degraded" | "recovering";
+            incidents: components["schemas"]["ResourceIncidentDto"][];
+            changes: components["schemas"]["ResourceChangeDto"][];
+            recent: components["schemas"]["ResourceChangeDto"][];
         };
         UpdateGuildAiSettingsDto: {
             /** @description Null clears the choice and falls back to the instance defaults. */
@@ -2110,18 +3112,26 @@ export interface components {
             fast?: components["schemas"]["TierChoiceDto"] | null;
             /** @description The model that draws portraits. Null clears the choice. */
             image?: components["schemas"]["TierChoiceDto"] | null;
+            /** @description Default embedding for new campaigns. */
+            embedding?: components["schemas"]["TierChoiceDto"] | null;
         };
         PutCredentialDto: {
             /** @description The API key. Write-only: no endpoint ever returns it. */
             api_key: string;
         };
+        VerifyAndScheduleCredentialDto: {
+            /** @description Candidate key. Write-only and never returned. */
+            api_key: string;
+        };
         CredentialTestResultDto: {
             /** @enum {string} */
-            provider: "openai" | "gemini" | "ollama";
+            provider: "gemini";
             /** @enum {string} */
-            status: "OK" | "AUTH_FAILED" | "QUOTA_EXHAUSTED" | "UNREACHABLE" | "UNDECRYPTABLE";
+            status: "OK" | "AUTH_FAILED" | "QUOTA_EXHAUSTED" | "UNREACHABLE" | "UNDECRYPTABLE" | "BUCKET_INVALID";
             /** @description Provider message, trimmed. Never contains the key. */
             detail: Record<string, never> | null;
+            /** @enum {string|null} */
+            detail_key: "remoteNotConfigured" | "remoteIncompatible" | "remoteBadToken" | "wakeNoMac" | "shutdownRefused" | "providerNoKey" | null;
             /** @description Model the probe used. */
             model: string;
         };
@@ -2150,17 +3160,26 @@ export interface components {
         };
         CloudTranscriptionDto: {
             /** @enum {string} */
-            provider: "openai" | "gemini" | "ollama";
+            provider: "gemini";
+            model: string;
+            /** @description How many files this table transcribes in parallel on the cloud engine. Bounded by the table's own BYOK key, not a shared budget. */
+            concurrency: number;
+        };
+        BatchTranscriptionDto: {
+            /** @description Gemini only — the only provider with a Batch API this project wires up. */
             model: string;
         };
         TranscriptionSettingsDto: {
             /**
-             * @description Own machine, or a cloud model billed to the table's key. Never both: no silent fallback from free to paid.
+             * @description Own machine, a synchronous cloud model, or one Gemini Batch API job for the whole session. The batch route may repair a bounded minority of missing responses with Gemini direct and, only when already online, the configured remote PC.
              * @enum {string|null}
              */
-            engine: "remote" | "cloud" | null;
+            engine: "remote" | "cloud" | "batch" | null;
+            /** @description The guild confirmed paid Gemini Batch access. Existing Batch configurations remain enabled. */
+            batch_paid_confirmed: boolean;
             remote: components["schemas"]["RemoteTranscriptionDto"];
             cloud: components["schemas"]["CloudTranscriptionDto"];
+            batch: components["schemas"]["BatchTranscriptionDto"];
             /** @description Whether the table can actually transcribe right now. */
             usable: boolean;
             /** @description Why not, when it cannot. */
@@ -2175,35 +3194,50 @@ export interface components {
         };
         UpdateTranscriptionDto: {
             /** @enum {string|null} */
-            engine?: "remote" | "cloud" | null;
+            engine?: "remote" | "cloud" | "batch" | null;
+            /** @description Guild admin confirms that the Gemini project has paid Batch access. */
+            batch_paid_confirmed?: boolean;
             remote_url?: Record<string, never> | null;
             /** @description One of the models installed on that PC. Null leaves the choice to the PC. */
             remote_model?: Record<string, never> | null;
             shutdown_enabled?: boolean;
             wake?: components["schemas"]["WakeSettingsPatchDto"];
             /** @enum {string} */
-            cloud_provider?: "openai" | "gemini" | "ollama";
+            cloud_provider?: "gemini";
             cloud_model?: string;
+            cloud_concurrency?: number;
+            /** @description Gemini model for the batch engine. No provider field — batch is always Gemini. */
+            batch_model?: string;
         };
         PutWakeSecretDto: {
             /** @description Value of a secret field declared by the wake method. Write-only. */
             value: string;
         };
+        RemoteWhisperModelDto: {
+            id: string;
+            /** @description What it occupies on that disk. Null for a model whose weights are not a local directory — Canary downloads into the Hugging Face cache on first use. */
+            size_on_disk_mb: Record<string, never> | null;
+        };
         RemoteWhisperModelsDto: {
-            /** @description Model ids installed on that PC. */
-            models: string[];
+            /** @description Models installed on that PC. */
+            models: components["schemas"]["RemoteWhisperModelDto"][];
             /** @description The one loaded right now. */
             current: Record<string, never> | null;
             /**
              * @description Why the list is empty, when it is. Null when the PC answered.
              * @enum {string|null}
              */
-            reason: "NOT_REMOTE" | "UNREACHABLE" | "UNAUTHORIZED" | null;
+            reason: "NOT_CONFIGURED" | "UNREACHABLE" | "UNAUTHORIZED" | null;
         };
         TranscriptionProbeDto: {
             /** @enum {string} */
-            status: "OK" | "UNREACHABLE" | "UNAUTHORIZED" | "NOT_CONFIGURED";
+            status: "OK" | "UNREACHABLE" | "UNAUTHORIZED" | "NOT_CONFIGURED" | "INCOMPATIBLE";
             detail: Record<string, never> | null;
+            /**
+             * @description Which of the server's explanations this is, for the UI to translate. See SecretVerifyResultDto.
+             * @enum {string|null}
+             */
+            detail_key: "remoteNotConfigured" | "remoteIncompatible" | "remoteBadToken" | "wakeNoMac" | "shutdownRefused" | "providerNoKey" | null;
         };
         RemotePcHealthDto: {
             gpu: Record<string, never> | null;
@@ -2215,22 +3249,55 @@ export interface components {
             total_memory: Record<string, never> | null;
             free_memory: Record<string, never> | null;
             uptime_seconds: Record<string, never> | null;
+            /** @description The card, verbatim from nvidia-smi. */
+            gpu_name: Record<string, never> | null;
+            vram_total_mb: Record<string, never> | null;
+            /** @description Free right now — a desktop session takes some. */
+            vram_free_mb: Record<string, never> | null;
+            ram_total_mb: Record<string, never> | null;
+            ram_free_mb: Record<string, never> | null;
+            disk_free_mb: Record<string, never> | null;
+            /** @description linux, win32, darwin… */
+            os: Record<string, never> | null;
+            arch: Record<string, never> | null;
+        };
+        RemotePcCapabilitiesDto: {
+            app: boolean;
+            /** @description Speech-to-text usable: at least one model installed. */
+            asr: boolean;
+            /** @description Ollama answered on that machine, through this same address. */
+            ollama: boolean;
+            /** @description Why Ollama did not answer, when it did not. */
+            ollama_detail: Record<string, never> | null;
+            /** @description An image runtime answered on that machine, through this same address. False on every companion app older than the image door, which is the right reading: it cannot draw. */
+            image: boolean;
         };
         RemotePcStatusDto: {
             /**
-             * @description UNREACHABLE is the normal state of a home computer, not a fault.
+             * @description UNREACHABLE is the normal state of a home computer, not a fault. INCOMPATIBLE is a machine answering an older contract than this one: it is not used in a degraded mode, because a silent half-working machine is what this whole contract exists to stop.
              * @enum {string}
              */
-            status: "OK" | "UNREACHABLE" | "UNAUTHORIZED" | "NOT_CONFIGURED";
+            status: "OK" | "UNREACHABLE" | "UNAUTHORIZED" | "NOT_CONFIGURED" | "INCOMPATIBLE";
             detail: Record<string, never> | null;
+            /**
+             * @description Which of the server's explanations this is, for the UI to translate. See SecretVerifyResultDto.
+             * @enum {string|null}
+             */
+            detail_key: "remoteNotConfigured" | "remoteIncompatible" | "remoteBadToken" | "wakeNoMac" | "shutdownRefused" | "providerNoKey" | null;
             /** @description When the server asked, in epoch milliseconds. */
             checked_at: number;
             health: components["schemas"]["RemotePcHealthDto"] | null;
+            capabilities: components["schemas"]["RemotePcCapabilitiesDto"];
         };
         WakeAcceptedDto: {
             /** @enum {string} */
             status: "WAKING" | "NOT_CONFIGURED" | "FAILED";
             detail: Record<string, never> | null;
+            /**
+             * @description Which of the server's explanations this is, for the UI to translate. See SecretVerifyResultDto.
+             * @enum {string|null}
+             */
+            detail_key: "remoteNotConfigured" | "remoteIncompatible" | "remoteBadToken" | "wakeNoMac" | "shutdownRefused" | "providerNoKey" | null;
             /** @description How long the machine is allowed to take, in milliseconds. */
             boot_timeout_ms: number;
         };
@@ -2238,8 +3305,226 @@ export interface components {
             /** @enum {string} */
             status: "SCHEDULED" | "DISABLED" | "NO_TOKEN" | "BUSY" | "NOT_CONFIGURED" | "UNREACHABLE" | "UNAUTHORIZED";
             detail: Record<string, never> | null;
+            /**
+             * @description Which of the server's explanations this is, for the UI to translate. See SecretVerifyResultDto.
+             * @enum {string|null}
+             */
+            detail_key: "remoteNotConfigured" | "remoteIncompatible" | "remoteBadToken" | "wakeNoMac" | "shutdownRefused" | "providerNoKey" | null;
             /** @description Seconds before it switches off. Null when it will not. */
             delay_seconds: Record<string, never> | null;
+        };
+        StorageProviderFieldDto: {
+            name: string;
+            /** @enum {string} */
+            kind: "text" | "select";
+            label: string;
+            hint: Record<string, never> | null;
+            placeholder: Record<string, never> | null;
+            /** @description Present for a select: the only accepted values. */
+            options: Record<string, never> | null;
+            /** @description An empty value falls back to the default rather than failing. */
+            optional: boolean;
+        };
+        StorageProviderDto: {
+            id: string;
+            label: string;
+            /** @description When it is worth choosing, in one line. */
+            description: string;
+            /** @description GB included free, used to prefill the janitor quota. Null when there is no free plan. */
+            free_tier_gb: Record<string, never> | null;
+            /** @description Whether a payment method is asked at signup. For most tables this decides. */
+            card_at_signup: boolean;
+            /** @description Where the table creates its bucket and its keys. */
+            console_url: string;
+            /** @description The non-secret values needed to reach it. */
+            fields: components["schemas"]["StorageProviderFieldDto"][];
+            /** @description What this provider calls the key pair, and where it keeps it. S3 names help nobody. */
+            credential_hint: Record<string, never>;
+        };
+        JanitorSettingsDto: {
+            /** @description Whether automatic deletion runs on this table's bucket at all. */
+            enabled: boolean;
+            /** @description GB the table says its plan includes. Declared, never measured. */
+            quota_gb: Record<string, never> | null;
+            /** @description Days the raw per-speaker audio survives. Null means the instance default. */
+            raw_audio_retention_days: Record<string, never> | null;
+            /** @description Who last decided this, and when. It is an assumption of responsibility. */
+            decided_by: Record<string, never> | null;
+            decided_at: Record<string, never> | null;
+        };
+        ArchiveBacklogDto: {
+            /** @description Objects recorded and not yet on the bucket. */
+            waiting: number;
+            /** @description Of those, the ones no retry will pick up until somebody acts. */
+            blocked: number;
+            /** @description Commonest failure kind, e.g. daily_cap. Null while simply queued. */
+            reason: Record<string, never> | null;
+            /** @description When the nearest retry is due. */
+            resumes_at: number | null;
+        };
+        StorageSettingsDto: {
+            /** @description Registry id of the chosen provider. Null when nothing is configured. */
+            provider: Record<string, never> | null;
+            /** @description The values that provider's fields asked for. Never a secret. */
+            endpoint_fields: Record<string, never> | null;
+            bucket: Record<string, never> | null;
+            /** @description An identifier, not a secret. */
+            access_key_id: Record<string, never> | null;
+            /** @description The endpoint these values resolve to, rebuilt and rechecked on read. */
+            endpoint: Record<string, never> | null;
+            /** @description Whether the secret access key is in the vault. Its value never leaves. */
+            secret_configured: boolean;
+            /** @description An established archive can only be changed through managed migration. */
+            managed_change_required: boolean;
+            /** @description Revision of the active archive profile, not its credential. */
+            active_profile_id: Record<string, never> | null;
+            /** @description Last 4 characters of the secret key. Never the key. */
+            secret_hint: Record<string, never> | null;
+            /** @description Outcome of the last connection test. */
+            verify_status: Record<string, never> | null;
+            verify_error: Record<string, never> | null;
+            last_verified_at: Record<string, never> | null;
+            janitor: components["schemas"]["JanitorSettingsDto"];
+            /** @description True when everything needed to store something is present. */
+            usable: boolean;
+            /** @description Recordings waiting to reach the bucket, and what they are waiting on. */
+            backlog: components["schemas"]["ArchiveBacklogDto"];
+        };
+        JanitorPatchDto: {
+            /** @description Whether automatic deletion runs on this table's bucket at all. */
+            enabled: boolean;
+            /** @description GB the table says its plan includes. Declared, never measured. */
+            quota_gb: Record<string, never> | null;
+            /** @description Days the raw per-speaker audio survives. Null means the instance default. */
+            raw_audio_retention_days: Record<string, never> | null;
+            /** @description Who last decided this, and when. It is an assumption of responsibility. */
+            decided_by: Record<string, never> | null;
+            decided_at: Record<string, never> | null;
+            /** @description True only from the cleanup step. It is what stamps decided_by/decided_at, so a draft saved on an earlier step does not decide on somebody's behalf. */
+            decided?: boolean;
+        };
+        PutStorageSettingsDto: {
+            /** @description Registry id of the provider. */
+            provider: string;
+            /** @description The values its fields ask for. */
+            endpoint_fields: Record<string, never>;
+            /** @description Empty while the wizard is still on an earlier step: a half-filled configuration is stored, and simply does not make the table able to record. */
+            bucket?: string;
+            /** @description The access key id. Not a secret: the other half is. Empty until the step that asks for it. */
+            access_key_id?: string;
+            /** @description The deletion policy. Required: choosing it is part of connecting a bucket. */
+            janitor: components["schemas"]["JanitorPatchDto"];
+        };
+        StartStorageMigrationDto: {
+            /** @description Registry id of the provider. */
+            provider: string;
+            /** @description The values its fields ask for. */
+            endpoint_fields: Record<string, never>;
+            /** @description Empty while the wizard is still on an earlier step: a half-filled configuration is stored, and simply does not make the table able to record. */
+            bucket?: string;
+            /** @description The access key id. Not a secret: the other half is. Empty until the step that asks for it. */
+            access_key_id?: string;
+            /** @description The deletion policy. Required: choosing it is part of connecting a bucket. */
+            janitor: components["schemas"]["JanitorPatchDto"];
+            /** @description Candidate secret access key. Write-only and never returned. */
+            secret_access_key: string;
+            /**
+             * @description Copy this guild's data, retain the source for reads, or detach it without copying.
+             * @enum {string}
+             */
+            mode: "copy" | "keep_readonly" | "detach";
+        };
+        PutStorageSecretDto: {
+            /** @description The secret access key. Write-only: no endpoint ever returns it. */
+            value: string;
+        };
+        StorageTestResultDto: {
+            /** @enum {string} */
+            status: "OK" | "AUTH_FAILED" | "UNREACHABLE" | "UNDECRYPTABLE" | "BUCKET_INVALID";
+            /** @description Provider message, trimmed. Never contains the key. */
+            detail: Record<string, never> | null;
+            /**
+             * @description Which of the server's explanations this is, for the UI to translate. See SecretVerifyResultDto.
+             * @enum {string|null}
+             */
+            detail_key: "remoteNotConfigured" | "remoteIncompatible" | "remoteBadToken" | "wakeNoMac" | "shutdownRefused" | "providerNoKey" | null;
+        };
+        StorageInventorySummaryDto: {
+            /** @enum {string} */
+            state: "missing" | "queued" | "running" | "completed" | "failed";
+            indexed_at: number | null;
+            objects: number;
+            bytes: number;
+            owned_objects: number;
+            owned_bytes: number;
+            exclusive_objects: number;
+            exclusive_bytes: number;
+            probable_duplicates: number;
+            confirmed_duplicates: number;
+            conflicts: number;
+            unassigned_objects: number;
+            categories: Record<string, never>;
+            error: string | null;
+        };
+        StorageProfileDto: {
+            id: string;
+            /** @description Registry id of the provider. */
+            provider: string;
+            /** @description Human name from the registry, when the id still resolves. */
+            provider_label: string | null;
+            bucket: string;
+            /** @description The endpoint the stored values resolve to. */
+            endpoint: string | null;
+            /**
+             * @description `active` is written to; `fallback` is only read from; `detached` is neither.
+             * @enum {string}
+             */
+            status: "active" | "fallback" | "detached";
+            verify_status: string | null;
+            created_at: number;
+            /** @description When it last changed role — for a fallback, when it was replaced. */
+            updated_at: number;
+            inventory: components["schemas"]["StorageInventorySummaryDto"];
+        };
+        StorageInventoryJobDto: {
+            id: string;
+            profile_id: string;
+            /** @enum {string} */
+            state: "queued" | "running" | "completed" | "failed";
+            /** @enum {string} */
+            reason: "bootstrap" | "profile_change" | "manual" | "read_miss" | "janitor";
+            objects: number;
+            bytes: number;
+            error: string | null;
+            created_at: number;
+            completed_at: number | null;
+        };
+        PutStorageProfileStatusDto: {
+            /**
+             * @description Only these two: the active profile is changed by migrating, not by relabelling it.
+             * @enum {string}
+             */
+            status: "fallback" | "detached";
+        };
+        StorageProfileExclusiveDto: {
+            /** @description Objects present here and on no store still being read. */
+            objects: number;
+            /** @description Their total size in bytes. */
+            bytes: number;
+            /** @description A handful of examples, for a human to recognise what they are. */
+            samples: string[];
+            /** @description Set when the count could not be taken; the numbers are then meaningless. */
+            error: Record<string, never> | null;
+        };
+        StorageUsageDto: {
+            /** @description Bytes this table is currently keeping in its bucket. */
+            bytes: number;
+            /** @description Objects counted. */
+            objects: number;
+            /** @description Percentage of the declared quota, or null when the table declared none. */
+            percent_used: Record<string, never> | null;
+            /** @description Why the count could not be made, when it could not. */
+            error: Record<string, never> | null;
         };
         WakeFieldDto: {
             name: string;
@@ -2300,6 +3585,8 @@ export interface components {
         };
         ModelOptionDto: {
             id: string;
+            /** @description Editorial note, keyed. The UI writes it. */
+            label_key: Record<string, never> | null;
             /** @description Shown next to the name to help choose. */
             label: Record<string, never> | null;
             /** @description True for the models we suggest for this group. */
@@ -2316,10 +3603,14 @@ export interface components {
             context_tokens: Record<string, never> | null;
             /** @description Runs on the table's own hardware: no money, but time and electricity. */
             runs_on_your_hardware: boolean;
+            /** @description What the weights occupy on the table's own machine. Only set for a list read live off that machine; null means unknown, never 0. */
+            size_on_disk_mb: Record<string, never> | null;
+            /** @description Usage is included in a flat provider plan rather than billed per token. */
+            included_in_subscription: boolean;
         };
         ProviderModelsDto: {
             /** @enum {string} */
-            provider: "openai" | "gemini" | "ollama";
+            provider: "gemini" | "ollama";
             quality: components["schemas"]["ModelOptionDto"][];
             fast: components["schemas"]["ModelOptionDto"][];
             /** @description Cloud models that turn audio into text. */
@@ -2328,13 +3619,22 @@ export interface components {
             image: components["schemas"]["ModelOptionDto"][];
             /** @description When the catalogue was last rebuilt. Null while it is still the curated list. */
             refreshed_at: Record<string, never> | null;
+            /** @enum {string} */
+            source: "live" | "cached" | "catalog" | "unreachable";
         };
         PhaseOverrideDto: {
             /** @description Phase to override, e.g. summary. */
             phase: string;
             /** @enum {string} */
-            provider: "openai" | "gemini" | "ollama";
+            provider: "gemini" | "ollama";
             model: string;
+            /**
+             * @description Thinking level, for providers that take one. Null: the pipeline decides.
+             * @enum {string|null}
+             */
+            reasoning_effort?: "low" | "medium" | "high" | "max" | null;
+            temperature?: number | null;
+            context_tokens?: number | null;
         };
         CampaignAiSettingsDto: {
             campaign_id: number;
@@ -2349,24 +3649,73 @@ export interface components {
             overrides: components["schemas"]["PhaseOverrideDto"][];
             /** @description Whether this campaign uses the semi-agentic summary pipeline instead of the linear one. */
             agentic_summary: boolean;
+            /**
+             * @description How the agentic flow calls its tools: turn-by-turn JSON, or one generated script.
+             * @enum {string}
+             */
+            tool_calling: "json" | "code";
+            /** @description Whether the agentic flow uploads the session transcript once as a Gemini explicit cache instead of resending it each turn. */
+            explicit_cache: boolean;
+            /** @description Whether this campaign can actually use the explicit cache: only Gemini models before 4 offer it, only on the chats transport, and only the agentic flow resends anything worth caching. */
+            explicit_cache_supported: boolean;
+            /** @description Whether the system writes this campaign's waiting RAG cards on its own. It never asks a model to write prose, so what it spends is one embedding per waiting entity, on this table's provider account. */
+            rag_sweep: boolean;
+            /**
+             * @description Which of Gemini's two APIs this campaign speaks.
+             * @enum {string}
+             */
+            gemini_transport: "chats" | "interactions";
+            /**
+             * @description Paid capacity tier, on the interactions transport. Flex is half the standard rate for best-effort latency; priority is 1.8x for the lowest.
+             * @enum {string}
+             */
+            service_tier: "flex" | "standard" | "priority";
+            /** @description Whether any phase of this campaign runs on Gemini at all. False makes both of the settings above inert, and the page says so rather than offering a dead switch. */
+            gemini_transport_supported: boolean;
         };
         EmbeddingModelOptionDto: {
             model: string;
             /** @enum {string} */
-            provider: "openai" | "gemini" | "ollama";
+            provider: "gemini" | "ollama";
             /** @description Vector length. Two different ones cannot be compared. */
             dimension: number;
             /** @description USD per million tokens. Zero on the table's own hardware. */
             usd_per_million_tokens: number;
+            /** @description Whether this is the server default for a new campaign. */
+            recommended: boolean;
+        };
+        ReindexJobDto: {
+            job_id: string;
+            /** @enum {string} */
+            status: "queued" | "running" | "awaiting_review" | "succeeded" | "discarded" | "cancelled" | "failed" | "expired";
+            model: string;
+            /** @description Fragments rewritten so far. */
+            done: number;
+            /** @description Fragments this pass set out to rewrite. */
+            total: number;
+            /** @description Fragments left on the old model: invisible to search, not lost. */
+            failed: number;
+            error_message: Record<string, never> | null;
+            /** @description How many times the provider could not be reached. */
+            attempts: number;
+            /** @description When it is due again, while it waits. */
+            next_attempt_at: number | null;
+            created_at: number;
+            finished_at: number | null;
         };
         CampaignEmbeddingDto: {
             /** @description Model this campaign indexed with. Null before the first ingestion. */
-            model: Record<string, never> | null;
-            dimension: Record<string, never> | null;
+            model: string | null;
+            /** @description Whether a person explicitly confirmed this campaign choice. */
+            confirmed: boolean;
+            dimension: number | null;
             /** @description How many fragments are indexed right now. */
             fragments: number;
+            /** @description Server default proposed to an unpinned campaign. */
+            recommended_model: string | null;
             /** @description What this table could switch to, given its keys and hardware. */
             options: components["schemas"]["EmbeddingModelOptionDto"][];
+            reindex_job?: components["schemas"]["ReindexJobDto"] | null;
         };
         ReindexEstimateDto: {
             fragments: number;
@@ -2379,20 +3728,33 @@ export interface components {
             /** @description Embedding model to switch to. */
             model: string;
         };
-        ReindexResultDto: {
-            reindexed: number;
-            /** @description Fragments left on the old model: invisible to search, not lost. */
-            failed: number;
-            model: string;
-        };
         UpdateCampaignFlowDto: {
             /** @description True for the semi-agentic pipeline, false for the linear one. */
             agentic_summary: boolean;
+            /**
+             * @description Tool interface for the agentic flow. Omitted leaves the current choice alone.
+             * @enum {string}
+             */
+            tool_calling?: "json" | "code";
+            /** @description Gemini explicit caching for the agentic flow. Omitted leaves the current choice alone. */
+            explicit_cache?: boolean;
+            /** @description Whether the system keeps the Bard's memory in step on its own. Omitted leaves the current choice alone. */
+            rag_sweep?: boolean;
+            /**
+             * @description Which Gemini API this table speaks. Omitted leaves the current choice alone.
+             * @enum {string}
+             */
+            gemini_transport?: "chats" | "interactions";
+            /**
+             * @description Paid capacity tier. Only meaningful on the interactions transport. Omitted leaves the current choice alone.
+             * @enum {string}
+             */
+            service_tier?: "flex" | "standard" | "priority";
         };
         PhaseModelCostDto: {
             phase: string;
             /** @enum {string} */
-            provider: "openai" | "gemini" | "ollama";
+            provider: "gemini" | "ollama";
             model: string;
             /** @description Minutes of audio the estimate assumes. */
             audio_minutes: number;
@@ -2413,18 +3775,20 @@ export interface components {
              * @description Decided by the guild.
              * @enum {string|null}
              */
-            engine: "remote" | "cloud" | null;
+            engine: "remote" | "cloud" | "batch" | null;
             /** @description Why the table cannot transcribe, when it cannot. */
             reason: Record<string, never> | null;
             /** @description The model this campaign will really use. */
             effective_model: Record<string, never> | null;
             /**
-             * @description Only on the cloud engine.
+             * @description Only on the cloud/batch engines.
              * @enum {string|null}
              */
-            effective_provider: "openai" | "gemini" | "ollama" | null;
+            effective_provider: "gemini" | null;
             /** @description Cloud model chosen by this campaign. Null means it follows the guild. */
             cloud_model: Record<string, never> | null;
+            /** @description Batch model chosen by this campaign. Null means it follows the guild. */
+            batch_model: Record<string, never> | null;
             /** @description PC model chosen by this campaign. Null means it follows the guild. */
             remote_model: Record<string, never> | null;
             /** @description USD per minute of audio. Null on own hardware, or unknown model. */
@@ -2433,6 +3797,8 @@ export interface components {
         UpdateCampaignTranscriptionDto: {
             /** @description Null clears the override and follows the guild. */
             cloud_model?: Record<string, never> | null;
+            /** @description Null clears the override and follows the guild. */
+            batch_model?: Record<string, never> | null;
             remote_model?: Record<string, never> | null;
         };
         UpdateCampaignPhasesDto: {
@@ -2461,15 +3827,21 @@ export interface components {
             generationRequest?: {
                 [key: string]: unknown;
             } | null;
-            referenceRoles: ("whole_image" | "subject_identity" | "face" | "body" | "hair" | "clothing" | "armor_equipment" | "pose_composition" | "background" | "style" | "palette")[];
+            referenceRoles: ("whole_image" | "subject_identity" | "face" | "body" | "hair" | "clothing" | "armor_equipment" | "architecture" | "landscape" | "materials" | "form" | "ornament" | "wear" | "pose_composition" | "background" | "style" | "palette")[];
             referenceInstruction?: string | null;
             referenceAutoSelect: boolean;
             /** @description Epoch milliseconds. */
             updatedAt: number;
         };
         CharacterListDto: {
-            /** @description Discord user id; the identifier used in URLs. */
+            /** @description 5-char campaign-scoped identifier used in URLs. */
+            short_id: string;
+            /** @description The row this character is; what its pictures are filed under. */
+            id: number;
+            /** @description Discord user id of the player who plays, or played, this character. */
             user_id: string;
+            /** @description ACTIVE | RETIRED | DEAD. Only ACTIVE characters are listed unless `status=all` is asked for. */
+            status: string;
             character_name: Record<string, never> | null;
             race: Record<string, never> | null;
             class: Record<string, never> | null;
@@ -2517,11 +3889,22 @@ export interface components {
             notes?: Record<string, never> | null;
         };
         CharacterDetailDto: {
+            /** @description The public id: what the URL carries and what `#xxxxx` names. */
+            short_id: Record<string, never>;
+            /** @description The row this character is; what its pictures are filed under. */
+            id: number;
+            /** @description The player who plays, or played, this character. */
             userId: string;
+            /** @description ACTIVE | INACTIVE | RETIRED | DEAD. */
+            status: string;
+            /** @description When they stopped being played. */
+            retired_at?: Record<string, never> | null;
             character_name?: Record<string, never> | null;
             race?: Record<string, never> | null;
             class?: Record<string, never> | null;
             description?: Record<string, never> | null;
+            /** @description Whether a person owns the biography text. */
+            description_is_manual: boolean;
             /** @description The player-written foundation the AI must not contradict. */
             foundation_description?: Record<string, never> | null;
             alignment: components["schemas"]["AlignmentDto"];
@@ -2530,17 +3913,26 @@ export interface components {
             email?: Record<string, never> | null;
             image: components["schemas"]["EntityImageDto"] | null;
         };
+        HistoryEventSourceDto: {
+            /** @enum {string} */
+            entityType: "npcs" | "characters";
+            shortId?: Record<string, never> | null;
+            name: string;
+        };
         HistoryEventDto: {
             id: number;
             description: string;
             event_type: string;
             session_id?: Record<string, never> | null;
+            session_number?: Record<string, never> | null;
             /** @description Epoch milliseconds. */
             timestamp?: Record<string, never> | null;
             /** @description 1 when a human wrote the event rather than the AI. */
             is_manual: number;
             moral_weight?: Record<string, never> | null;
             ethical_weight?: Record<string, never> | null;
+            reputation_change_value?: Record<string, never> | null;
+            source?: components["schemas"]["HistoryEventSourceDto"] | null;
         };
         PaginatedHistoryEventDto: {
             items: components["schemas"]["HistoryEventDto"][];
@@ -2556,6 +3948,8 @@ export interface components {
             role: Record<string, never> | null;
             status: Record<string, never> | null;
             description: Record<string, never> | null;
+            /** @description True when a person wrote this description by hand, so no regeneration replaces it. */
+            description_is_manual: boolean;
             aliases: Record<string, never> | null;
             /** @description Chosen moral alignment key, e.g. GOOD. */
             alignment_moral: Record<string, never> | null;
@@ -2595,6 +3989,8 @@ export interface components {
             macro_location: string;
             micro_location: string;
             description: Record<string, never> | null;
+            /** @description True when a person wrote this description by hand, so no regeneration replaces it. */
+            description_is_manual: boolean;
             last_updated: Record<string, never> | null;
             image: components["schemas"]["EntityImageDto"] | null;
         };
@@ -2619,6 +4015,8 @@ export interface components {
             short_id: string;
             name: string;
             description: Record<string, never> | null;
+            /** @description True when a person wrote this description by hand, so no regeneration replaces it. */
+            description_is_manual: boolean;
             /** @description PARTY | GUILD | KINGDOM | CULT | ORGANIZATION | GENERIC */
             type: string;
             /** @description ACTIVE | DISBANDED | DESTROYED */
@@ -2675,9 +4073,11 @@ export interface components {
             role: string;
             /** @description short_id of the NPC or location, so the client can link to it. Null for characters, which have none. */
             shortId?: Record<string, never> | null;
-            /** @description Discord user id, for members of entityType "pc". */
+            /** @description Discord user id of the player, for members of entityType "pc". Not the link: `shortId` is. */
             userId?: Record<string, never> | null;
             notes?: Record<string, never> | null;
+            /** @description Set by a person: a session neither changes its role nor ends it. */
+            isManual: boolean;
         };
         PaginatedFactionMemberDto: {
             items: components["schemas"]["FactionMemberDto"][];
@@ -2695,6 +4095,8 @@ export interface components {
             short_id: string;
             title: string;
             description: Record<string, never> | null;
+            /** @description True when a person wrote this description by hand, so no regeneration replaces it. */
+            description_is_manual: boolean;
             status: components["schemas"]["QuestStatus"];
             type: components["schemas"]["QuestType"];
             /** @description Session that introduced the quest. */
@@ -2780,6 +4182,8 @@ export interface components {
             short_id: string;
             item_name: string;
             description: Record<string, never> | null;
+            /** @description True when a person wrote this description by hand, so no regeneration replaces it. */
+            description_is_manual: boolean;
             quantity: number;
             category: components["schemas"]["InventoryCategory"];
             notes: Record<string, never> | null;
@@ -2790,6 +4194,8 @@ export interface components {
             artifact_short_id: Record<string, never> | null;
             artifact_status: Record<string, never> | null;
             is_cursed: Record<string, never> | null;
+            /** @description Session the item was picked up in. */
+            session_id: Record<string, never> | null;
             /** @description Image of the linked artifact, when present. */
             image: components["schemas"]["EntityImageDto"] | null;
         };
@@ -2805,6 +4211,8 @@ export interface components {
             short_id: string;
             item_name: string;
             description: Record<string, never> | null;
+            /** @description True when a person wrote this description by hand, so no regeneration replaces it. */
+            description_is_manual: boolean;
             quantity: number;
             category: components["schemas"]["InventoryCategory"];
             notes: Record<string, never> | null;
@@ -2815,12 +4223,12 @@ export interface components {
             artifact_short_id: Record<string, never> | null;
             artifact_status: Record<string, never> | null;
             is_cursed: Record<string, never> | null;
+            /** @description Session the item was picked up in. */
+            session_id: Record<string, never> | null;
             /** @description Image of the linked artifact, when present. */
             image: components["schemas"]["EntityImageDto"] | null;
             /** @description Epoch milliseconds when the item was acquired. */
             acquired_at: Record<string, never> | null;
-            /** @description Session that most recently introduced or changed the item. */
-            session_id: Record<string, never> | null;
         };
         UpdateInventoryCategoryDto: {
             category: components["schemas"]["InventoryCategory"];
@@ -2830,6 +4238,8 @@ export interface components {
             short_id: string;
             name: string;
             description: Record<string, never> | null;
+            /** @description True when a person wrote this description by hand, so no regeneration replaces it. */
+            description_is_manual: boolean;
             effects: Record<string, never> | null;
             /** @description FUNCTIONAL | DESTROYED | LOST | SEALED | DORMANT */
             status: string;
@@ -2837,7 +4247,6 @@ export interface components {
             curse_description: Record<string, never> | null;
             /** @description PC | NPC | FACTION | LOCATION | NONE */
             owner_type: Record<string, never> | null;
-            owner_id: Record<string, never> | null;
             owner_name: Record<string, never> | null;
             location_macro: Record<string, never> | null;
             location_micro: Record<string, never> | null;
@@ -2920,6 +4329,8 @@ export interface components {
             short_id_regenerated: boolean;
             /** @description True when is_manual/manual_description was carried over from the loser. */
             manual_propagated: boolean;
+            /** @description Pictures moved onto the survivor's gallery from the losers. */
+            media_moved: number;
             /** @description True when the bios were merged through the LLM. */
             bio_auto_merged?: boolean | null;
             /** @description Present when the survivor was renamed (final_name ≠ the current name). */
@@ -2998,6 +4409,8 @@ export interface components {
             short_id: string;
             name: string;
             description: Record<string, never> | null;
+            /** @description True when a person wrote this description by hand, so no regeneration replaces it. */
+            description_is_manual: boolean;
             status: string;
             /** @description Parsed from a JSON-encoded TEXT column. */
             abilities: string[];
@@ -3006,6 +4419,7 @@ export interface components {
             variants: string[];
             notes: Record<string, never> | null;
             last_seen: Record<string, never> | null;
+            image: components["schemas"]["EntityImageDto"] | null;
         };
         PaginatedBestiaryListDto: {
             items: components["schemas"]["BestiaryListDto"][];
@@ -3023,6 +4437,7 @@ export interface components {
             event_type: string;
             description: string;
             session_id: Record<string, never> | null;
+            session_number: Record<string, never> | null;
             timestamp: Record<string, never> | null;
         };
         PaginatedTimelineListDto: {
@@ -3032,6 +4447,18 @@ export interface components {
             limit: number;
             offset: number;
         };
+        SessionLostFragmentDto: {
+            filename: string;
+            userId: string | null;
+            characterName: string | null;
+            timestamp: number | null;
+            macroLocation: string | null;
+            microLocation: string | null;
+            reason: string | null;
+            skipped: boolean;
+            engineText: string | null;
+            hallucinationReason: string | null;
+        };
         SessionTranscriptEntryDto: {
             text: string;
             userId: string | null;
@@ -3039,9 +4466,47 @@ export interface components {
             timestamp: number;
             macroLocation: string | null;
             microLocation: string | null;
+            sceneTitle: string | null;
+            filename: string | null;
+            offsetStart: number | null;
+            offsetEnd: number | null;
+            hallucinationReason: string | null;
+            verified: boolean;
         };
         SessionTranscriptDto: {
+            lostFragments: components["schemas"]["SessionLostFragmentDto"][];
             items: components["schemas"]["SessionTranscriptEntryDto"][];
+            unarchivedFragments: number | null;
+            recoverableFragments: number;
+            blockedFragments: number;
+            masterStartsAt: number | null;
+        };
+        ManualTranscriptionDto: {
+            text: string;
+            offsetStart?: number | null;
+        };
+        DeletedRecordingsDto: {
+            deleted: number;
+        };
+        SessionBatchStatusDto: {
+            /** @description Gemini Batch API job state, e.g. JOB_STATE_RUNNING, JOB_STATE_SUCCEEDED. */
+            state: string;
+            jobName: string;
+            /** @description Epoch milliseconds. */
+            submittedAt: number;
+            model: string;
+            fileCount: number;
+        };
+        SessionProcessingStatusDto: {
+            /** @description SessionPhaseManager phase, e.g. TRANSCRIBING, CORRECTING, DONE. */
+            phase: Record<string, never> | null;
+            /** @description recordings.status → count, for this session. */
+            recordingCounts: Record<string, never>;
+            batch: components["schemas"]["SessionBatchStatusDto"] | null;
+            /** @enum {string|null} */
+            stoppedReason: "blocked_gave_up" | "failed" | null;
+            /** @description A known automatic retry after a provider rate limit. */
+            automaticResume: Record<string, never> | null;
         };
         SessionSummaryMetadataDto: {
             title: string;
@@ -3103,12 +4568,53 @@ export interface components {
         };
         SessionParticipantDto: {
             userId: string;
+            /** @description The character they played that evening — not necessarily the one they play now. */
+            characterShortId: string | null;
             characterName: string | null;
             image: components["schemas"]["EntityImageDto"] | null;
         };
         SessionMediaDto: {
             audioAvailable: boolean;
             transcriptAvailable: boolean;
+        };
+        SessionFactionUpdateDto: {
+            short_id: string | null;
+            name: string;
+            reputation_value: number | null;
+            reputation_reason: string | null;
+        };
+        SessionCharacterGrowthDto: {
+            short_id: string | null;
+            name: string;
+            event: string;
+            type: string;
+        };
+        SessionPartyAlignmentChangeDto: {
+            moral_impact: number | null;
+            ethical_impact: number | null;
+            reason: string;
+        };
+        SessionArtifactDto: {
+            short_id: string | null;
+            name: string;
+            status: string | null;
+            description: string | null;
+        };
+        SessionArtifactEventDto: {
+            short_id: string | null;
+            name: string;
+            event: string;
+            type: string;
+        };
+        SessionNpcEventDto: {
+            short_id: string | null;
+            name: string;
+            event: string;
+            type: string;
+        };
+        SessionWorldEventDto: {
+            event: string;
+            type: string;
         };
         SessionDetailDto: {
             session_id: string;
@@ -3130,13 +4636,63 @@ export interface components {
             navigation: components["schemas"]["SessionNavigationDto"];
             participants: components["schemas"]["SessionParticipantDto"][];
             media: components["schemas"]["SessionMediaDto"];
+            factionUpdates: components["schemas"]["SessionFactionUpdateDto"][];
+            characterGrowth: components["schemas"]["SessionCharacterGrowthDto"][];
+            partyAlignmentChange: components["schemas"]["SessionPartyAlignmentChangeDto"] | null;
+            artifacts: components["schemas"]["SessionArtifactDto"][];
+            artifactEvents: components["schemas"]["SessionArtifactEventDto"][];
+            npcEvents: components["schemas"]["SessionNpcEventDto"][];
+            worldEvents: components["schemas"]["SessionWorldEventDto"][];
+        };
+        FactionRebuildSuggestionDto: {
+            id: number;
+            /** @enum {string} */
+            kind: "MEMBER" | "REPUTATION";
+            entity_type: Record<string, never> | null;
+            entity_short_id: Record<string, never> | null;
+            entity_name: Record<string, never> | null;
+            role: Record<string, never> | null;
+            session_id: Record<string, never> | null;
+            reputation_change: Record<string, never> | null;
+            reason: Record<string, never> | null;
+            fragment_id: number;
+            quote: string;
+            /** @enum {string} */
+            status: "PENDING" | "APPLIED" | "DISMISSED";
+        };
+        FactionRebuildEstimateDto: {
+            /** @enum {string} */
+            status: "READY" | "RUNNING" | "NO_FRAGMENTS";
+            provider: string;
+            model: string;
+            fragment_count: number;
+            billable: boolean;
+            pricing_available: boolean;
+            estimated_tokens: components["schemas"]["AiTokenRangeDto"] | null;
+            estimated_cost_usd: components["schemas"]["AiMoneyRangeDto"] | null;
+            estimated_cost_eur: components["schemas"]["AiMoneyRangeDto"] | null;
+            exchange_rate: components["schemas"]["AiExchangeRateDto"];
+        };
+        FactionRebuildStartDto: {
+            job_id: string;
+        };
+        PartyDmDto: {
+            /** @description Discord user id. */
+            userId: string;
+            displayName?: Record<string, never> | null;
+            username?: Record<string, never> | null;
         };
         PartyMemberDto: {
+            /** @description The public id: what the URL carries. */
+            shortId: string | null;
+            /** @description The row this character is. */
+            id: number;
+            /** @description The player who plays this character. */
             userId: string;
             name?: Record<string, never> | null;
             race?: Record<string, never> | null;
             class?: Record<string, never> | null;
-            /** @description Role in the party faction. Null for members with no affiliation row — the DM, typically. */
+            /** @description Role in the party faction. Null when the character has no affiliation row. */
             role?: Record<string, never> | null;
             alignment: components["schemas"]["AlignmentDto"];
             /** @description Whether the character has a written bio, without shipping the whole text in a list. */
@@ -3144,6 +4700,7 @@ export interface components {
             image: components["schemas"]["EntityImageDto"] | null;
         };
         PartyDto: {
+            dm?: components["schemas"]["PartyDmDto"] | null;
             /** @description Name of the faction flagged is_party, falling back to the campaign name. */
             name?: Record<string, never> | null;
             /** @description short_id of the party faction, when one exists. */
@@ -3160,9 +4717,19 @@ export interface components {
             focalX?: number;
             focalY?: number;
             altText?: Record<string, never> | null;
-            referenceRoles?: ("whole_image" | "subject_identity" | "face" | "body" | "hair" | "clothing" | "armor_equipment" | "pose_composition" | "background" | "style" | "palette")[];
+            referenceRoles?: ("whole_image" | "subject_identity" | "face" | "body" | "hair" | "clothing" | "armor_equipment" | "architecture" | "landscape" | "materials" | "form" | "ornament" | "wear" | "pose_composition" | "background" | "style" | "palette")[];
             referenceInstruction?: string | null;
             referenceAutoSelect?: boolean;
+        };
+        CastContributionDto: {
+            /** @enum {string} */
+            kind: "character" | "npc" | "location" | "artifact" | "monster" | "faction" | "party" | "look";
+            name: string;
+            /**
+             * @description `image` got a reference slot; `text` only its recorded appearance; `name-only` has neither, and will be analysed first.
+             * @enum {string}
+             */
+            contribution: "image" | "text" | "name-only";
         };
         ImageGenerationEstimateDto: {
             /** @enum {string} */
@@ -3182,14 +4749,28 @@ export interface components {
             reference_count: number;
             /** @description False when selected reference-token rates cannot be estimated; the total is then unavailable. */
             reference_input_cost_included: boolean;
+            /** @description What each `@` mention will give the model. Shown before paying, because a name that reached the model as words rather than a picture is the difference somebody would otherwise only see in the result. */
+            cast: components["schemas"]["CastContributionDto"][];
+            /** @description How many mentioned subjects have no recorded appearance and will be analysed first, on the table's own account, before the picture is drawn. */
+            appearance_analyses: number;
             exchange_rate: components["schemas"]["AiExchangeRateDto"];
         };
         ReferenceDirectiveDto: {
             /** @description Candidate id, for example `media:<uuid>`. */
             id: string;
-            roles: ("whole_image" | "subject_identity" | "face" | "body" | "hair" | "clothing" | "armor_equipment" | "pose_composition" | "background" | "style" | "palette")[];
+            /** @deprecated */
+            roles?: ("whole_image" | "subject_identity" | "face" | "body" | "hair" | "clothing" | "armor_equipment" | "architecture" | "landscape" | "materials" | "form" | "ornament" | "wear" | "pose_composition" | "background" | "style" | "palette")[];
             instruction?: string | null;
-            priority: number;
+            /** @deprecated */
+            priority?: number;
+        };
+        PromptMentionDto: {
+            /** @enum {string} */
+            kind: "character" | "npc" | "location" | "artifact" | "monster" | "faction" | "party" | "look";
+            /** @description Public id. Empty for `party`, which is the table itself. */
+            key: string;
+            /** @description The word written after the `@`, exactly as typed. */
+            display: string;
         };
         GenerateEntityImageDto: {
             /** @enum {string} */
@@ -3202,11 +4783,13 @@ export interface components {
             reference_ids?: string[];
             /** @description Provider-neutral reference manifest. Takes precedence over legacy `reference_ids`. */
             references?: components["schemas"]["ReferenceDirectiveDto"][];
+            /** @description Entities named with `@` inside `prompt`. Ignored in `auto` mode. */
+            mentions?: components["schemas"]["PromptMentionDto"][];
         };
         AiJobAcceptedDto: {
             job_id: string;
             /** @enum {string} */
-            status: "queued" | "running" | "awaiting_review" | "succeeded" | "discarded" | "failed" | "expired";
+            status: "queued" | "running" | "awaiting_review" | "succeeded" | "discarded" | "cancelled" | "failed" | "expired";
         };
         AiJobDto: {
             id: string;
@@ -3214,16 +4797,16 @@ export interface components {
             /** @description Resolved from the campaign: the notification has to link somewhere. */
             guild_id: string;
             /** @enum {string} */
-            kind: "image" | "appearance" | "quest-audit" | "character-bio";
+            kind: "image" | "scene" | "appearance" | "quest-audit" | "faction-rebuild" | "character-bio" | "ask" | "embedding-reindex" | "rag-sweep";
             /** @enum {string} */
-            target_type: "npc" | "location" | "character" | "artifact" | "campaign";
+            target_type: "npc" | "location" | "character" | "artifact" | "monster" | "campaign";
             /** @description The public short id — what the URL carries. */
             target_key: string;
             /** @description The name as it read when the work was asked for. */
             target_label: Record<string, never> | null;
             requested_by: string;
             /** @enum {string} */
-            status: "queued" | "running" | "awaiting_review" | "succeeded" | "discarded" | "failed" | "expired";
+            status: "queued" | "running" | "awaiting_review" | "succeeded" | "discarded" | "cancelled" | "failed" | "expired";
             error_kind: Record<string, never> | null;
             error_message: Record<string, never> | null;
             provider: Record<string, never> | null;
@@ -3235,6 +4818,10 @@ export interface components {
             /** @description True once the provider answered: from here the money is gone. */
             charged: boolean;
             seen_at: Record<string, never> | null;
+            /** @description How many times the provider could not be reached for this job. */
+            attempts: number;
+            /** @description When it is due again, while it waits for a provider that was not there. */
+            next_attempt_at: Record<string, never> | null;
             created_at: number;
             finished_at: Record<string, never> | null;
             /** @description When an unaccepted result is thrown away. */
@@ -3254,7 +4841,7 @@ export interface components {
             scope: "campaign" | "faction" | "entity" | "scratch";
             imageUrl: string;
             label: Record<string, never> | null;
-            roles: ("whole_image" | "subject_identity" | "face" | "body" | "hair" | "clothing" | "armor_equipment" | "pose_composition" | "background" | "style" | "palette")[];
+            roles: ("whole_image" | "subject_identity" | "face" | "body" | "hair" | "clothing" | "armor_equipment" | "architecture" | "landscape" | "materials" | "form" | "ornament" | "wear" | "pose_composition" | "background" | "style" | "palette")[];
             instruction: string | null;
             /** @description Whether the UI should select this candidate before the paid confirmation. */
             auto_selected: boolean;
@@ -3317,6 +4904,51 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        MentionOptionDto: {
+            /** @enum {string} */
+            kind: "character" | "npc" | "location" | "artifact" | "monster" | "faction" | "party" | "look";
+            key: string;
+            name: string;
+            /** @description What is written after the `@`. Never contains a space. */
+            token: string;
+            /** @description There is a picture of it to hand the model. */
+            has_image: boolean;
+            /** @description Its appearance has been analysed, so there are words for it. */
+            has_dossier: boolean;
+        };
+        ReferenceSelectionDto: {
+            id: string;
+            /** @deprecated */
+            roles?: ("whole_image" | "subject_identity" | "face" | "body" | "hair" | "clothing" | "armor_equipment" | "architecture" | "landscape" | "materials" | "form" | "ornament" | "wear" | "pose_composition" | "background" | "style" | "palette")[];
+            instruction?: string | null;
+            /** @deprecated */
+            priority?: number;
+        };
+        ReferencePresetDto: {
+            id: string;
+            name: string;
+            /**
+             * @description Whose look this is. Null for a recipe that belongs to no one subject.
+             * @enum {string|null}
+             */
+            entity_type: "npc" | "location" | "character" | "artifact" | "monster" | null;
+            /** @description The subject's public id. */
+            entity_key: string | null;
+            /** @description The single image used by this variant. Missing pictures are left out. */
+            entries: components["schemas"]["ReferenceSelectionDto"][];
+            created_at: number;
+        };
+        SaveReferencePresetDto: {
+            /** @description Saving over a name replaces it. */
+            name: string;
+            /**
+             * @description Attach this look to a subject, so it can be mentioned as one of its looks.
+             * @enum {string|null}
+             */
+            entity_type?: "npc" | "location" | "character" | "artifact" | "monster" | null;
+            entity_key?: string | null;
+            entries: components["schemas"]["ReferenceSelectionDto"][];
+        };
         ReferenceImageDto: {
             id: string;
             /** @enum {string} */
@@ -3328,15 +4960,24 @@ export interface components {
             width: number;
             height: number;
             label: Record<string, never> | null;
-            roles: ("whole_image" | "subject_identity" | "face" | "body" | "hair" | "clothing" | "armor_equipment" | "pose_composition" | "background" | "style" | "palette")[];
+            roles: ("whole_image" | "subject_identity" | "face" | "body" | "hair" | "clothing" | "armor_equipment" | "architecture" | "landscape" | "materials" | "form" | "ornament" | "wear" | "pose_composition" | "background" | "style" | "palette")[];
             instruction: string | null;
             auto_select: boolean;
             created_at: number;
         };
         UpdateReferenceImageDto: {
-            roles: ("whole_image" | "subject_identity" | "face" | "body" | "hair" | "clothing" | "armor_equipment" | "pose_composition" | "background" | "style" | "palette")[];
+            /** @deprecated */
+            roles?: ("whole_image" | "subject_identity" | "face" | "body" | "hair" | "clothing" | "armor_equipment" | "architecture" | "landscape" | "materials" | "form" | "ornament" | "wear" | "pose_composition" | "background" | "style" | "palette")[];
+            /** @description Omit to keep the current note; null to clear it. */
+            label?: string | null;
             instruction?: string | null;
             auto_select?: boolean;
+        };
+        CampaignCoverDto: {
+            /** @description Where the card fetches the cover thumbnail. */
+            coverUrl: string;
+            /** @description Epoch milliseconds. */
+            updatedAt: number;
         };
         AskEstimateDto: {
             /** @description Provider that will answer, on the user's own account (BYOK). */
@@ -3391,13 +5032,6 @@ export interface components {
             /** @description The question for the Bard. */
             question: string;
         };
-        AskAnswerDto: {
-            conversation: components["schemas"]["AskConversationDto"];
-            /** @description The Bard answer that was just persisted. */
-            message: components["schemas"]["AskMessageDto"];
-            grounded: Record<string, never> | null;
-            missing: string[];
-        };
         AskConversationPatchDto: {
             /** @description New title. Empty or whitespace-only is rejected. */
             title?: string;
@@ -3410,6 +5044,82 @@ export interface components {
             unseen_count: number;
             /** @description Still queued or running. Zero means nothing is moving. */
             active_count: number;
+        };
+        SceneSubjectDto: {
+            /** @enum {string} */
+            entity_type: "npc" | "location" | "character" | "artifact" | "faction";
+            entity_key: string;
+            name: string;
+        };
+        SceneDto: {
+            id: string;
+            title: string | null;
+            /** @description The description in the person's own words. */
+            prompt: string | null;
+            width: number;
+            height: number;
+            imageUrl: string;
+            subjects: components["schemas"]["SceneSubjectDto"][];
+            record_sessions: string[];
+            created_at: number;
+        };
+        GenerateSceneDto: {
+            /** @description Required: a scene has no dossier to fall back on. */
+            prompt: string;
+            /**
+             * @default landscape
+             * @enum {string}
+             */
+            shape: "portrait" | "landscape" | "square";
+            shot?: {
+                [key: string]: unknown;
+            };
+            references?: components["schemas"]["ReferenceDirectiveDto"][];
+            mentions?: components["schemas"]["PromptMentionDto"][];
+            /** @default false */
+            from_records: boolean;
+        };
+        SceneEstimateDto: {
+            provider: string;
+            model: string;
+            billable: boolean;
+            /** @description False when we do not know the rate. That is not the same as free. */
+            pricing_available: boolean;
+            estimated_cost_usd: Record<string, never> | null;
+            estimated_cost_eur: Record<string, never> | null;
+            reference_count: number;
+            reference_input_cost_included: boolean;
+            cast: components["schemas"]["CastContributionDto"][];
+            appearance_analyses: number;
+            records_found: number;
+            /** @description Who would read the records, when there is anything to read. */
+            brief_provider: string | null;
+            brief_model: string | null;
+            exchange_rate: components["schemas"]["AiExchangeRateDto"];
+        };
+        RefineSceneDto: {
+            /** @description One or two sentences: what is wrong with the picture that was drawn. */
+            correction: string;
+        };
+        CommitSceneDto: {
+            title?: string | null;
+        };
+        RenameSceneDto: {
+            title: string | null;
+        };
+        CampaignMembershipDto: {
+            enrolled: boolean;
+            /** @enum {string|null} */
+            role: "MASTER" | "PLAYER" | null;
+            /** @description Private recap destination for this campaign seat. */
+            recap_email: Record<string, never> | null;
+        };
+        CampaignMembershipPatchDto: {
+            recap_email?: Record<string, never> | null;
+        };
+        CampaignDmNominationDto: {
+            /** @description Discord id of an already enrolled member. */
+            user_id: string;
         };
         CampaignMemberDto: {
             /** @description Discord user id. */
@@ -3425,6 +5135,29 @@ export interface components {
             /** @description Whether they hold a seat in the campaign. False for someone who has a character here but was never enrolled (or was removed): they show up in the list so a master can put them back. */
             enrolled: boolean;
             added_at: Record<string, never> | null;
+            /** @description Whether this person owns any character row in the campaign, active or not. */
+            has_characters: boolean;
+        };
+        VoicePresenceDto: {
+            /** @description Discord user id. */
+            user_id: string;
+            /** @description Nickname on this server, else the global name. */
+            display_name: Record<string, never> | null;
+            /** @description The voice channel they are sitting in. */
+            channel_name: string;
+            /** @description Whether they have a character in this campaign — what `$listen` needs to attribute their lines. */
+            has_character: boolean;
+        };
+        VoiceTableDto: {
+            /** @description Whether the bot is itself in a voice channel here, i.e. a session is under way. */
+            bot_in_voice: boolean;
+            present: components["schemas"]["VoicePresenceDto"][];
+        };
+        CampaignInviteDto: {
+            /** @description Where a new player fills in their character sheet, which also seats them. */
+            app_url: string;
+            /** @description A joinable link to the Discord server, or null when the bot cannot create one. */
+            discord_invite_url: string | null;
         };
         CampaignMemberRoleDto: {
             /** @enum {string} */
@@ -3433,6 +5166,8 @@ export interface components {
         CampaignSettingsDto: {
             id: number;
             name: string;
+            /** @description Whether this is the campaign the server is currently playing and recording into. */
+            is_active: boolean;
             /**
              * @description Spoken language: drives transcription and summaries.
              * @enum {string|null}
@@ -3445,6 +5180,25 @@ export interface components {
             allow_auto_character_update: boolean;
             /** @description How this table's generated pictures should look. Null keeps the built-in painterly style. */
             art_direction: Record<string, never> | null;
+            /**
+             * @description The major arcanum the campaign card is drawn as. Never null: a campaign that has never chosen one shows the card it was dealt.
+             * @enum {string}
+             */
+            tarot_arcana: "fool" | "magician" | "high_priestess" | "empress" | "emperor" | "hierophant" | "lovers" | "chariot" | "strength" | "hermit" | "wheel_of_fortune" | "justice" | "hanged_man" | "death" | "temperance" | "devil" | "tower" | "star" | "moon" | "sun" | "judgement" | "world";
+            /** @description One of the six grounds, or null for automatic. */
+            card_ground?: number | null;
+            /** @description Where to fetch the cover thumbnail; null when the card shows its sigil. */
+            cover_url: Record<string, never> | null;
+            /** @description The year the calendar counts from: the founding event sits there and every date is measured against it. */
+            origin_year: Record<string, never> | null;
+            /** @description What happened in that year. */
+            origin_event: Record<string, never> | null;
+            /** @description People expected at this table, the one running it included. Null on campaigns made before it was asked for. */
+            expected_players: Record<string, never> | null;
+            /** @description Region or city the party is in. */
+            current_macro_location: Record<string, never> | null;
+            /** @description Building or room, inside the macro location. */
+            current_micro_location: Record<string, never> | null;
         };
         CampaignSettingsPatchDto: {
             name?: string;
@@ -3454,23 +5208,51 @@ export interface components {
             party_name?: string;
             allow_auto_character_update?: boolean;
             art_direction?: Record<string, never> | null;
+            /** @enum {string} */
+            tarot_arcana?: "fool" | "magician" | "high_priestess" | "empress" | "emperor" | "hierophant" | "lovers" | "chariot" | "strength" | "hermit" | "wheel_of_fortune" | "justice" | "hanged_man" | "death" | "temperance" | "devil" | "tower" | "star" | "moon" | "sun" | "judgement" | "world";
+            card_ground?: number | null;
+            /** @description Region or city. Null clears it. */
+            current_macro_location?: Record<string, never> | null;
+            /** @description Building or room. Null clears it. */
+            current_micro_location?: Record<string, never> | null;
+            /** @description Describes the event the calendar counts from. Sets the current year to 0. */
+            year_zero?: string;
+            /** @description The event the calendar counts from. */
+            origin_event?: string;
+            /** @description The year that event sits at. Kept as it is when only the event changes. */
+            origin_year?: number;
+            /** @description People at this table, the one running it included. */
+            expected_players?: number;
         };
         CharacterSheetPatchDto: {
             character_name?: string;
             race?: string;
             class?: string;
-            /** @description Hand-written biography. Setting it marks the sheet manual and shields it from AI rewrites. */
+            /** @description The biography as it should read. Who keeps it up to date is `description_is_manual`. */
             description?: string;
+            /** @description True to keep this biography exactly as written; false, the default, leaves it to the AI. */
+            description_is_manual?: boolean;
         };
         CharacterSheetDto: {
+            /** @description The public id: what the URL carries. */
+            short_id: string | null;
+            /** @description The row this character is. */
+            id: number;
+            /** @description ACTIVE | INACTIVE | RETIRED | DEAD. */
+            status: string;
+            /** @description When they stopped being played. */
+            retired_at: Record<string, never> | null;
+            /** @description The player who plays, or played, this character. */
             user_id: string;
             character_name: Record<string, never> | null;
             race: Record<string, never> | null;
             class: Record<string, never> | null;
             /** @description Biography shown in the app: AI-generated unless written by hand. */
             description: Record<string, never> | null;
-            /** @description True when the sheet is hand-written and protected from AI rewrites. */
+            /** @description True when a person made this sheet. `$rebuild` skips such a character whole. */
             is_manual: boolean;
+            /** @description True when a person wrote the biography, so no regeneration replaces it. */
+            description_is_manual: boolean;
         };
         BioRegenEstimateDto: {
             /**
@@ -3518,6 +5300,8 @@ export interface components {
             moral_weight?: number;
             /** @description Ethical weight (-10..10). Only on NPC/PC/faction history. */
             ethical_weight?: number;
+            /** @description Faction reputation change (-50..50). Only on faction history. */
+            reputation_change_value?: number;
         };
         EntityFragmentDto: {
             id: number;
@@ -3779,6 +5563,33 @@ export interface operations {
             };
         };
     };
+    GuildsController_updateDeck: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guildId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The deck as it now stands. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unknown motif, ground or metal. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     GuildsController_getCampaigns: {
         parameters: {
             query?: never;
@@ -3889,6 +5700,70 @@ export interface operations {
             };
         };
     };
+    AiSettingsController_resourceStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guildId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourceStatusDto"];
+                };
+            };
+        };
+    };
+    AiSettingsController_acknowledgeIncident: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guildId: string;
+                incidentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    AiSettingsController_controlResourceChange: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guildId: string;
+                changeId: string;
+                action: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourceChangeDto"];
+                };
+            };
+        };
+    };
     AiSettingsController_putCredential: {
         parameters: {
             query?: never;
@@ -3934,6 +5809,52 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Key removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    AiSettingsController_verifyAndScheduleCredential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guildId: string;
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifyAndScheduleCredentialDto"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourceChangeDto"];
+                };
+            };
+        };
+    };
+    AiSettingsController_emergencyDisableCredential: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guildId: string;
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -4078,7 +5999,9 @@ export interface operations {
     };
     AiSettingsController_remotePcStatus: {
         parameters: {
-            query?: never;
+            query?: {
+                url?: string;
+            };
             header?: never;
             path: {
                 guildId: string;
@@ -4160,6 +6083,316 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    AiSettingsController_storageProviders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageProviderDto"][];
+                };
+            };
+        };
+    };
+    AiSettingsController_readStorage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guildId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageSettingsDto"];
+                };
+            };
+        };
+    };
+    AiSettingsController_putStorage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guildId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutStorageSettingsDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageSettingsDto"];
+                };
+            };
+            /** @description Managing this server is required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    AiSettingsController_startStorageMigration: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guildId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartStorageMigrationDto"];
+            };
+        };
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResourceChangeDto"];
+                };
+            };
+        };
+    };
+    AiSettingsController_putStorageSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guildId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutStorageSecretDto"];
+            };
+        };
+        responses: {
+            /** @description Stored, encrypted at rest. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The secret vault is not configured on this instance. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    AiSettingsController_removeStorageSecret: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guildId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    AiSettingsController_testStorage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guildId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageTestResultDto"];
+                };
+            };
+        };
+    };
+    AiSettingsController_listStorageProfiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guildId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageProfileDto"][];
+                };
+            };
+        };
+    };
+    AiSettingsController_storageProfileInventory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guildId: string;
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageInventorySummaryDto"];
+                };
+            };
+        };
+    };
+    AiSettingsController_rebuildStorageProfileInventory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guildId: string;
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageInventoryJobDto"];
+                };
+            };
+        };
+    };
+    AiSettingsController_putStorageProfileStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guildId: string;
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutStorageProfileStatusDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageProfileDto"][];
+                };
+            };
+            /** @description Managing this server is required. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    AiSettingsController_storageProfileExclusive: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guildId: string;
+                profileId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageProfileExclusiveDto"];
+                };
+            };
+        };
+    };
+    AiSettingsController_storageUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                guildId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageUsageDto"];
+                };
             };
         };
     };
@@ -4300,6 +6533,27 @@ export interface operations {
             };
         };
     };
+    AiSettingsController_modelsRefresh: {
+        parameters: {
+            query: {
+                provider: string;
+            };
+            header?: never;
+            path: {
+                guildId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     AiSettingsController_effective: {
         parameters: {
             query?: never;
@@ -4377,7 +6631,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ReindexResultDto"];
+                    "application/json": components["schemas"]["ReindexJobDto"];
                 };
             };
         };
@@ -4513,7 +6767,9 @@ export interface operations {
     };
     CampaignsController_getCharacters: {
         parameters: {
-            query?: never;
+            query?: {
+                status?: "active" | "all";
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -4535,7 +6791,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                userId: string;
+                shortId: string;
             };
             cookie?: never;
         };
@@ -4556,7 +6812,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                userId: string;
+                shortId: string;
             };
             cookie?: never;
         };
@@ -4791,6 +7047,40 @@ export interface operations {
             };
         };
     };
+    CampaignsController_setFactionMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                shortId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Unknown entity type, or a role that kind of member cannot hold. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description You must be part of this campaign to change it. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such faction or member in this campaign. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     CampaignsController_getFactionEvents: {
         parameters: {
             query?: never;
@@ -4809,6 +7099,35 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["PaginatedHistoryEventDto"];
                 };
+            };
+        };
+    };
+    CampaignsController_removeFactionMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                shortId: string;
+                entityType: string;
+                entityShortId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description You must be part of this campaign to change it. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such faction, member, or active membership. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -5008,6 +7327,10 @@ export interface operations {
     CampaignsController_getInventory: {
         parameters: {
             query?: {
+                /** @description Also list what the party has used up (quantity 0), hidden by default. */
+                depleted?: boolean;
+                /** @description Only items picked up in this session. */
+                session?: string;
                 category?: "WEAPON" | "ARMOR" | "CONSUMABLE" | "TOOL" | "MATERIAL" | "TREASURE" | "QUEST_ITEM" | "OTHER";
             };
             header?: never;
@@ -5497,14 +7820,257 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Redirects to a short-lived signed URL for the session master. */
-            302: {
+            /** @description Streams the session master, honouring the request's Range. */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
             };
             /** @description Session or master audio not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    CampaignsController_getRecordingAudio: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: string;
+                filename: string;
+                campaignId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Streams one raw recording fragment, honouring the request's Range. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Session/recording not found, or the raw fragment has already been pruned by retention. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    CampaignsController_deleteRecording: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: string;
+                filename: string;
+                campaignId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Fragment and its audio removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Session or recording not found in this campaign. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    CampaignsController_setManualTranscription: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: string;
+                filename: string;
+                campaignId: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManualTranscriptionDto"];
+            };
+        };
+        responses: {
+            /** @description Manual transcription stored. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Session or recording not found in this campaign. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    CampaignsController_clearHallucinationMark: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: string;
+                filename: string;
+                campaignId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The fragment is no longer marked as doubted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Session or recording not found in this campaign. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    CampaignsController_undoVerdict: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: string;
+                filename: string;
+                campaignId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The verdict is withdrawn. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Session, recording or verdict not found in this campaign. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    CampaignsController_deleteSuspectRecordings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: string;
+                campaignId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeletedRecordingsDto"];
+                };
+            };
+            /** @description Session not found in this campaign. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    CampaignsController_getSessionProcessingStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: string;
+                campaignId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionProcessingStatusDto"];
+                };
+            };
+            /** @description Session not found in this campaign. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    CampaignsController_retrySessionBatch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: string;
+                campaignId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionProcessingStatusDto"];
+                };
+            };
+            /** @description Nothing to retry: no recording is in ERROR for this session. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Session not found in this campaign. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -5539,6 +8105,113 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    FactionRebuildController_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                shortId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FactionRebuildSuggestionDto"][];
+                };
+            };
+        };
+    };
+    FactionRebuildController_estimate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                shortId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FactionRebuildEstimateDto"];
+                };
+            };
+        };
+    };
+    FactionRebuildController_start: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                shortId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FactionRebuildStartDto"];
+                };
+            };
+        };
+    };
+    FactionRebuildController_apply: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                shortId: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FactionRebuildSuggestionDto"];
+                };
+            };
+        };
+    };
+    FactionRebuildController_dismiss: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                shortId: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FactionRebuildSuggestionDto"];
+                };
             };
         };
     };
@@ -6032,6 +8705,89 @@ export interface operations {
             };
         };
     };
+    EntityMediaController_listMentions: {
+        parameters: {
+            query?: {
+                /** @description Narrows the list by name. */
+                q?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MentionOptionDto"][];
+                };
+            };
+        };
+    };
+    EntityMediaController_listReferencePresets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReferencePresetDto"][];
+                };
+            };
+        };
+    };
+    EntityMediaController_saveReferencePreset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveReferencePresetDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReferencePresetDto"];
+                };
+            };
+        };
+    };
+    EntityMediaController_deleteReferencePreset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                presetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     EntityMediaController_listReferences: {
         parameters: {
             query: {
@@ -6151,6 +8907,91 @@ export interface operations {
                 content: {
                     "image/webp": string;
                 };
+            };
+        };
+    };
+    EntityMediaController_uploadCover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignCoverDto"];
+                };
+            };
+        };
+    };
+    EntityMediaController_deleteCover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description This campaign has no cover. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    EntityMediaController_readCover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                variant: "thumbnail" | "display";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/webp": string;
+                };
+            };
+            /** @description Redirect to a short-lived signed private-object URL. */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description This campaign has no cover. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -6362,12 +9203,12 @@ export interface operations {
             };
         };
         responses: {
-            200: {
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AskAnswerDto"];
+                    "application/json": components["schemas"]["AiJobAcceptedDto"];
                 };
             };
             /** @description Empty or oversized question. */
@@ -6404,7 +9245,7 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
-                status?: ("queued" | "running" | "awaiting_review" | "succeeded" | "discarded" | "failed" | "expired")[];
+                status?: ("queued" | "running" | "awaiting_review" | "succeeded" | "discarded" | "cancelled" | "failed" | "expired")[];
             };
             header?: never;
             path?: never;
@@ -6443,6 +9284,44 @@ export interface operations {
             };
         };
     };
+    AiJobsController_retry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    AiJobsController_cancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     MyAiJobsController_mine: {
         parameters: {
             query?: {
@@ -6478,6 +9357,395 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    ScenesController_list: {
+        parameters: {
+            query?: {
+                subjectType?: string;
+                subjectKey?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SceneDto"][];
+                };
+            };
+        };
+    };
+    ScenesController_generate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GenerateSceneDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiJobAcceptedDto"];
+                };
+            };
+        };
+    };
+    ScenesController_estimate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GenerateSceneDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SceneEstimateDto"];
+                };
+            };
+        };
+    };
+    ScenesController_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/webp": string;
+                };
+            };
+        };
+    };
+    ScenesController_discard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    ScenesController_redrawEstimate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SceneEstimateDto"];
+                };
+            };
+        };
+    };
+    ScenesController_redraw: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiJobAcceptedDto"];
+                };
+            };
+        };
+    };
+    ScenesController_refineEstimate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SceneEstimateDto"];
+                };
+            };
+        };
+    };
+    ScenesController_refine: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RefineSceneDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AiJobAcceptedDto"];
+                };
+            };
+        };
+    };
+    ScenesController_keep: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CommitSceneDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SceneDto"];
+                };
+            };
+        };
+    };
+    ScenesController_remove: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sceneId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    ScenesController_rename: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sceneId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenameSceneDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SceneDto"];
+                };
+            };
+        };
+    };
+    ScenesController_display: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sceneId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/webp": string;
+                };
+            };
+        };
+    };
+    CampaignTableController_getOwnMembership: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignMembershipDto"];
+                };
+            };
+        };
+    };
+    CampaignTableController_updateOwnMembership: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CampaignMembershipPatchDto"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignMembershipDto"];
+                };
+            };
+        };
+    };
+    CampaignTableController_nominateDm: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CampaignDmNominationDto"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignMemberDto"];
+                };
+            };
+        };
+    };
+    CampaignTableController_listVoice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VoiceTableDto"];
+                };
+            };
+        };
+    };
+    CampaignTableController_invite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignInviteDto"];
+                };
             };
         };
     };
@@ -6565,6 +9833,32 @@ export interface operations {
             };
             /** @description The last master cannot be demoted. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    CampaignTableController_activate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignSettingsDto"];
+                };
+            };
+            /** @description No such campaign. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6663,6 +9957,116 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Another character at this table already has that name. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    CharactersController_createOwn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CharacterSheetPatchDto"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CharacterSheetDto"];
+                };
+            };
+            /** @description A DM cannot own characters in this campaign, or the name is taken. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    CharactersController_listOwn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CharacterSheetDto"][];
+                };
+            };
+        };
+    };
+    CharactersController_succeedOwn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CharacterSheetDto"];
+                };
+            };
+            /** @description previous_status must be DEAD or RETIRED. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    CharactersController_activateOwn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                shortId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CharacterSheetDto"];
+                };
+            };
+            /** @description The character is already the current one. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     CharactersController_getSheet: {
@@ -6670,7 +10074,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                userId: string;
+                shortId: string;
             };
             cookie?: never;
         };
@@ -6684,7 +10088,7 @@ export interface operations {
                     "application/json": components["schemas"]["CharacterSheetDto"];
                 };
             };
-            /** @description No character for that user in this campaign. */
+            /** @description No such character in this campaign. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -6698,7 +10102,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                userId: string;
+                shortId: string;
             };
             cookie?: never;
         };
@@ -6723,7 +10127,49 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description No character for that user in this campaign. */
+            /** @description No such character in this campaign. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Another character at this table already has that name. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    CharactersController_setStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                shortId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CharacterSheetDto"];
+                };
+            };
+            /** @description status must be ACTIVE, INACTIVE, RETIRED or DEAD. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such character in this campaign. */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -6737,7 +10183,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                userId: string;
+                shortId: string;
             };
             cookie?: never;
         };
@@ -6758,7 +10204,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                userId: string;
+                shortId: string;
             };
             cookie?: never;
         };
@@ -6779,7 +10225,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description No character for that user in this campaign. */
+            /** @description No such character in this campaign. */
             404: {
                 headers: {
                     [name: string]: unknown;

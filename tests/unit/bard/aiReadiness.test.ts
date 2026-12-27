@@ -13,6 +13,7 @@ import { tenantSecretsRepository } from '../../../src/db/repositories/TenantSecr
 import { tenantAiSettingsRepository } from '../../../src/db/repositories/TenantAiSettingsRepository';
 import { checkAiReadiness } from '../../../src/bard/ai/readiness';
 import { clearScopeCache } from '../../../src/bard/ai/scope';
+import { STORAGE_SECRET_KEY } from '../../../src/services/storageProviders';
 
 const GUILD = 'gilda-di-prova';
 const MASTER_KEY = Buffer.alloc(32, 3).toString('base64');
@@ -41,8 +42,25 @@ function withTranscription(settings: Record<string, unknown> = {}) {
     tenantAiSettingsRepository.put('guild', GUILD, {
         ...settings,
         transcription: { engine: 'remote', remote: { url: 'http://pc-del-tavolo:3001' } },
+        storage: STORAGE,
     });
+    putKey(STORAGE_SECRET_KEY, 'una-secret-access-key');
 }
+
+/**
+ * A bucket of the table's own, the other hard prerequisite.
+ *
+ * Under BYOB there is no operator bucket to fall back to, so a table without
+ * storage cannot record either — and the cases below that are about *keys* have
+ * to have it, or they would go red for the wrong reason.
+ */
+const STORAGE = {
+    provider: 'backblaze',
+    endpointFields: { region: 'eu-central-003' },
+    bucket: 'il-bucket-del-tavolo',
+    accessKeyId: 'un-identificatore',
+    janitor: { enabled: true, quotaGb: 10, decidedBy: 'dm', decidedAt: 0 },
+};
 
 describe('checkAiReadiness', () => {
     it('reports a table with no keys at all as not ready', () => {
@@ -93,6 +111,36 @@ describe('checkAiReadiness', () => {
         withTranscription({ tiers: { quality: { provider: 'ollama', model: 'un-modello-locale' } } });
 
         expect(checkAiReadiness({ guildId: GUILD }, ['analyst']).ready).toBe(true);
+    });
+
+    it('with no storage of its own it is not ready, however many keys it has', () => {
+        // BYOB: there is no operator bucket behind this. A recording started here
+        // would be audio with nowhere to go, which is the one failure that cannot
+        // be repaired afterwards by configuring the missing piece.
+        tenantAiSettingsRepository.put('guild', GUILD, {
+            tiers: { quality: { provider: 'openai', model: 'un-modello' } },
+            transcription: { engine: 'remote', remote: { url: 'http://pc-del-tavolo:3001' } },
+        });
+        putKey('openai.apiKey');
+
+        const readiness = checkAiReadiness({ guildId: GUILD }, ['analyst']);
+        expect(readiness.missing).toEqual([]);
+        expect(readiness.canTranscribe).toBe(true);
+        expect(readiness.canStore).toBe(false);
+        expect(readiness.ready).toBe(false);
+    });
+
+    it('does not call the bucket configured until its secret is there too', () => {
+        // Half a credential is not a credential: the settings row alone would let
+        // `$listen` through and fail at the first upload.
+        tenantAiSettingsRepository.put('guild', GUILD, {
+            tiers: { quality: { provider: 'openai', model: 'un-modello' } },
+            transcription: { engine: 'remote', remote: { url: 'http://pc-del-tavolo:3001' } },
+            storage: STORAGE,
+        });
+        putKey('openai.apiKey');
+
+        expect(checkAiReadiness({ guildId: GUILD }, ['analyst']).canStore).toBe(false);
     });
 
     it('with no transcription engine it is not ready, however many keys it has', () => {

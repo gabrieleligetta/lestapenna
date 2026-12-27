@@ -19,7 +19,7 @@ import type { AiProvider } from '../api/types';
  */
 const UNOFFERED_PROVIDER_NAMES: Record<string, string> = {
     anthropic: 'Anthropic',
-    'ollama-cloud': 'Ollama Cloud',
+    openai: 'OpenAI',
 };
 
 export function providerName(t: Messages, provider: AiProvider | string): string {
@@ -38,12 +38,26 @@ export function phaseName(t: Messages, phase: string): string {
     return names[phase] ?? phase;
 }
 
+/**
+ * What else spends on a phase, where the name alone does not say it.
+ *
+ * The table names phases, and someone about to change a model wants to know
+ * what they are about to change — that "Analisi del mondo" is billed by the
+ * scene button as much as by a session, that the portrait row wants an image
+ * model. It belongs behind a tooltip: printed under the names it would add four
+ * paragraphs to a nine-row table, which is a second table, not a clarification.
+ *
+ * Undefined for the phases that are the session pipeline and nothing else.
+ */
+export function phaseUse(t: Messages, phase: string): string | undefined {
+    return (t.aiSettings.phaseUses as Record<string, string | undefined>)[phase];
+}
+
 /** Where the table goes to get or top up its own key. */
 export const PROVIDER_CONSOLE: Record<string, string | null> = {
     openai: 'https://platform.openai.com/api-keys',
     gemini: 'https://aistudio.google.com/apikey',
     anthropic: 'https://console.anthropic.com/settings/keys',
-    'ollama-cloud': 'https://ollama.com/settings/keys',
     ollama: null,
 };
 
@@ -56,6 +70,18 @@ export const PROVIDER_CONSOLE: Record<string, string | null> = {
  */
 export function formatRate(value: number): string {
     return value.toFixed(2).replace(/\.?0+$/, '') || '0';
+}
+
+/**
+ * Megabytes as a person would say them: 820 MB, 1.6 GB, 12 GB.
+ *
+ * Not localised: `MB`/`GB` are the same six ways, and a number this coarse does
+ * not need a decimal separator argued over.
+ */
+export function formatSize(mb: number): string {
+    if (mb < 1024) return `${Math.round(mb)} MB`;
+    const gb = mb / 1024;
+    return `${gb >= 10 ? Math.round(gb) : Math.round(gb * 10) / 10} GB`;
 }
 
 /** A context window as people say it: 1M, 400k. */

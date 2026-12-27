@@ -1,13 +1,5 @@
 import { reconcileNpcName } from '../bard'; // Assuming bard exports this
-
-/**
- * Cleans a name by removing bracketed text and extra spaces.
- * Example: "Pari (guardiano)" -> "Pari"
- */
-function cleanName(name: string): string {
-    if (!name) return name;
-    return name.replace(/\(.*?\)/g, '').replace(/\s+/g, ' ').trim();
-}
+import { cleanName } from '../bard/helpers';
 
 export async function normalizeSummaryNames(campaignId: any, result: any): Promise<any> {
     console.log(`[Reconcile] 🔄 Avvio normalizzazione nomi pre-validazione...`);
@@ -42,8 +34,13 @@ export async function normalizeSummaryNames(campaignId: any, result: any): Promi
         const update = result.npc_dossier_updates?.find((u: any) => u.name === name);
         const desc = update?.description || "";
 
-        // Riconciliazione (Fuzzy + AI)
-        const match = await reconcileNpcName(campaignId, name, desc);
+        // And the short id, if the Analyst gave one back. It was already sitting in this very
+        // object and was not passed on, so reconciliation ran by name against an entity whose
+        // identity the model had already stated.
+        const declaredId = update?.id || result.npc_events?.find((e: any) => e.name === name)?.id || null;
+
+        // Riconciliazione (id → alias → fuzzy → AI)
+        const match = await reconcileNpcName(campaignId, name, desc, [], declaredId);
 
         if (match?.isPlayerCharacter) {
             playerCharacters.add(name);

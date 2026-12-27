@@ -14,14 +14,26 @@
 
 const mockGetSessionGuildId = jest.fn<string | undefined, [string]>();
 const mockBelongsToCampaign = jest.fn<boolean, [string, number]>();
+const mockGetSessionCampaignId = jest.fn<number | undefined, [string]>();
+const mockGetCampaignById = jest.fn();
+const mockCanWriteCampaign = jest.fn();
+const mockIsGuildOperator = jest.fn();
 jest.mock('../../../src/db', () => ({
     sessionRepository: {
         getSessionGuildId: (id: string) => mockGetSessionGuildId(id),
         belongsToCampaign: (id: string, campaignId: number) => mockBelongsToCampaign(id, campaignId),
+        getSessionCampaignId: (id: string) => mockGetSessionCampaignId(id),
     },
+    getCampaignById: (...args: unknown[]) => mockGetCampaignById(...args),
+}));
+jest.mock('../../../src/services/campaignAccess', () => ({
+    canWriteCampaign: (...args: unknown[]) => mockCanWriteCampaign(...args),
+}));
+jest.mock('../../../src/utils/permissions', () => ({
+    isGuildOperator: (...args: unknown[]) => mockIsGuildOperator(...args),
 }));
 
-import { assertSessionInActiveCampaign, assertSessionInGuild } from '../../../src/commands/utils/sessionScope';
+import { assertSessionInActiveCampaign, assertSessionInGuild, assertSessionWrite } from '../../../src/commands/utils/sessionScope';
 import { CommandContext } from '../../../src/commands/types';
 
 const OUR_GUILD = 'guild-of-this-table';
@@ -38,6 +50,7 @@ describe('assertSessionInGuild', () => {
         replyMock = jest.fn();
         ctx = {
             locale: 'en' as const,
+            commandName: 'reset',
             message: { reply: replyMock } as never,
             args: [],
             guildId: OUR_GUILD,
@@ -109,6 +122,7 @@ describe('assertSessionInActiveCampaign', () => {
             reply,
             ctx: {
                 locale: 'en' as const,
+                commandName: 'reset',
                 message: { reply } as never,
                 args: [],
                 guildId: OUR_GUILD,
@@ -140,5 +154,64 @@ describe('assertSessionInActiveCampaign', () => {
 
         await expect(assertSessionInActiveCampaign(ctx, VALID_ID)).resolves.toBe(false);
         expect(reply).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('assertSessionWrite', () => {
+    function context(): { ctx: CommandContext; reply: jest.Mock } {
+        const reply = jest.fn();
+        return {
+            reply,
+            ctx: {
+                locale: 'en' as const,
+                commandName: 'stop',
+                message: {
+                    author: { id: 'player-1' },
+                    member: {},
+                    reply,
+                } as never,
+                args: [],
+                guildId: OUR_GUILD,
+                // Deliberately another campaign: ownership must come from the
+                // session, not from whichever campaign is currently selected.
+                activeCampaign: { id: 99, name: 'Another table' } as never,
+                client: {} as never,
+            },
+        };
+    }
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        mockGetSessionGuildId.mockReturnValue(OUR_GUILD);
+        mockGetSessionCampaignId.mockReturnValue(42);
+        mockGetCampaignById.mockReturnValue({ id: 42, name: 'Session table' });
+        mockIsGuildOperator.mockReturnValue(false);
+    });
+
+    it('authorizes against the campaign that owns the session', async () => {
+        const { ctx, reply } = context();
+        mockCanWriteCampaign.mockReturnValue(true);
+
+        await expect(assertSessionWrite(ctx, VALID_ID)).resolves.toBe(true);
+
+        expect(mockCanWriteCampaign).toHaveBeenCalledWith(42, 'player-1', { guildCanManage: false });
+        expect(reply).not.toHaveBeenCalled();
+    });
+
+    it('refuses a non-member even when another campaign is active', async () => {
+        const { ctx, reply } = context();
+        mockCanWriteCampaign.mockReturnValue(false);
+
+        await expect(assertSessionWrite(ctx, VALID_ID)).resolves.toBe(false);
+
+        expect(reply).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the guild operator safety override', async () => {
+        const { ctx } = context();
+        mockIsGuildOperator.mockReturnValue(true);
+        mockCanWriteCampaign.mockReturnValue(false);
+
+        await expect(assertSessionWrite(ctx, VALID_ID)).resolves.toBe(true);
     });
 });

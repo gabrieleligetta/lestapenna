@@ -42,4 +42,44 @@ describe('session recovery state', () => {
 
         expect(sessionPhaseManager.getRecoveryStartPhase(SESSION_ID, 'DONE')).toBeNull();
     });
+
+    it('leaves a session given up after the owner deadline at rest at boot', () => {
+        addRecording('parked.flac', 'PENDING');
+        sessionPhaseManager.markFailed(SESSION_ID, 'BLOCKED_GAVE_UP after 7d: storage degraded');
+
+        expect(sessionPhaseManager.resumesAtBoot(SESSION_ID)).toBe(false);
+    });
+
+    it('leaves a transcription hole for platform intervention across restarts', () => {
+        addRecording('hole.flac', 'ERROR', 'TRANSCRIPT_RECOVERY_EXHAUSTED');
+        db.prepare(`UPDATE recordings SET transcript_recovery_state = 'exhausted'
+            WHERE filename = 'hole.flac'`).run();
+        sessionPhaseManager.markFailed(SESSION_ID, 'TRANSCRIPTION_HOLES: 1 fragments could not be transcribed');
+
+        expect(sessionPhaseManager.resumesAtBoot(SESSION_ID)).toBe(false);
+        const rows = recordingRepository.resetUnfinishedRecordings(SESSION_ID);
+        expect(rows[0]).toMatchObject({ status: 'ERROR', transcript_recovery_state: 'exhausted' });
+    });
+
+    it('restores a live corrupt-text recovery to TRANSCRIBED without resetting its budget', () => {
+        addRecording('recover.flac', 'PROCESSING');
+        db.prepare(`UPDATE recordings SET transcript_recovery_state = 'needed',
+            transcript_recovery_attempts = 1, transcription_text = '{broken' WHERE filename = 'recover.flac'`).run();
+
+        const rows = recordingRepository.resetUnfinishedRecordings(SESSION_ID);
+        expect(rows[0]).toMatchObject({ status: 'TRANSCRIBED', transcript_recovery_attempts: 1 });
+    });
+
+    it('still resumes an ordinary failed session at boot', () => {
+        addRecording('parked.flac', 'PENDING');
+        sessionPhaseManager.markFailed(SESSION_ID, 'Queue hand-off: redis down');
+
+        expect(sessionPhaseManager.resumesAtBoot(SESSION_ID)).toBe(true);
+    });
+
+    it('does not resume a genuinely completed DONE session at boot', () => {
+        addRecording('ok.flac', 'PROCESSED');
+
+        expect(sessionPhaseManager.resumesAtBoot(SESSION_ID)).toBe(false);
+    });
 });

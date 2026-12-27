@@ -31,10 +31,10 @@ describe('Model catalogue refresh — models.dev, text models', () => {
     const records = parseModelsDevText(modelsDev, NOW);
     const ids = records.map(r => r.modelId);
 
-    it('keeps only the providers the API actually offers', () => {
+    it('refreshes only the metered providers mapped from this source', () => {
         expect(new Set(records.map(r => r.provider))).toEqual(new Set(['openai', 'gemini']));
         // The sample carries an Anthropic block: it must be ignored, because
-        // AI_PROVIDERS does not admit it.
+        // this refresh source has no product mapping for it.
         expect(ids).not.toContain('claude-sonnet-5');
     });
 
@@ -194,7 +194,9 @@ describe('Model catalogue refresh — merge with the curated list', () => {
 
     it('keeps the curated label and recommendation over the downloaded name', () => {
         const terra = byId.get('gpt-5.6-terra')!;
-        expect(terra.label).toBe('Equilibrato');
+        // The curated note is stored as its key: the UI writes it in the viewer's
+        // language, so the column holds an identifier and not a sentence.
+        expect(terra.label).toBe('balanced');
         expect(terra.recommendedFor).toEqual(['quality']);
         expect(terra.inputPerMillion).toBe(2); // the figure still comes from the download
     });

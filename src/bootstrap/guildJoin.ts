@@ -1,14 +1,17 @@
 import {
-    Client, Guild, TextChannel, ChannelType, EmbedBuilder,
+    Client, Guild, TextChannel, EmbedBuilder,
     ActionRowBuilder, StringSelectMenuBuilder, StringSelectMenuOptionBuilder,
     PermissionFlagsBits,
 } from 'discord.js';
 import { config } from '../config';
+import { firstWritableChannel } from '../utils/discordHelper';
+import { guildAccess } from '../utils/guildAccess';
 import { tenantRepository } from '../db/repositories/TenantRepository';
 import {
     Locale, DEFAULT_LOCALE, SUPPORTED_LOCALES, LANGUAGE_NAMES,
     getGuildLocale, setGuildLocale, normalizeLocale, t,
 } from '../i18n';
+import { aiSetupHint, campaignSetupUrl, campaignsUrl, guildSetupUrl } from '../commands/utils/aiConfigured';
 
 // Track guilds that have already received welcome message (prevents duplicates)
 const welcomedGuilds = new Set<string>();
@@ -25,17 +28,41 @@ export function hasBeenWelcomed(guildId: string): boolean {
     return welcomedGuilds.has(guildId);
 }
 
-export function buildWelcomeEmbed(locale: Locale = DEFAULT_LOCALE): EmbedBuilder {
-    return new EmbedBuilder()
+export function buildWelcomeEmbed(locale: Locale = DEFAULT_LOCALE, guildId?: string): EmbedBuilder {
+    const embed = new EmbedBuilder()
         .setTitle(t(locale, 'welcome.title'))
         .setColor("#9B59B6")
-        .setDescription(t(locale, 'welcome.desc'))
+        .setDescription(t(locale, 'welcome.desc'));
+
+    // Right at the top, before the numbered steps: without this the first two
+    // steps still work (channels, campaign), but nobody would find out a key
+    // is missing until $ascolta refuses to start a session.
+    const hint = guildId ? aiSetupHint(guildId, locale) : null;
+    if (hint) embed.addFields({ name: t(locale, 'welcome.aiName'), value: hint, inline: false });
+
+    // The guided form when we know which server is being welcomed; the app's own
+    // door when we do not, because a `/guilds/undefined/setup` link is worse than
+    // one more click.
+    const setupUrl = guildId ? guildSetupUrl(guildId) : config.links.appUrl;
+    // Steps three and four are a campaign's, and they live on the campaign's own
+    // page: the first one is made at `.../campaigns/new/setup`, and afterwards
+    // every card on the deck leads to its own. Without a guild id there is
+    // nothing to point at but the front door.
+    const campaignUrl = guildId ? campaignSetupUrl(guildId) : config.links.appUrl;
+    const deckUrl = guildId ? campaignsUrl(guildId) : config.links.appUrl;
+
+    return embed
         .addFields(
-            { name: t(locale, 'welcome.step1Name'), value: t(locale, 'welcome.step1Value'), inline: false },
-            { name: t(locale, 'welcome.step2Name'), value: t(locale, 'welcome.step2Value'), inline: false },
-            { name: t(locale, 'welcome.step3Name'), value: t(locale, 'welcome.step3Value'), inline: false },
-            { name: t(locale, 'welcome.step4Name'), value: t(locale, 'welcome.step4Value'), inline: false },
-            { name: t(locale, 'welcome.step5Name'), value: t(locale, 'welcome.step5Value'), inline: false },
+            { name: t(locale, 'welcome.channelsName'), value: t(locale, 'welcome.channelsValue'), inline: false },
+            // Second, and a step of its own rather than the warning above it: the
+            // key and the bucket are not a detail of the campaign, they are what
+            // there is to record with. The banner only appears while the table is
+            // still missing something, and a table that reads this before
+            // installing anything would otherwise meet «create the campaign» first
+            // and find out at `$ascolta` that none of it can run.
+            { name: t(locale, 'welcome.keysName'), value: t(locale, 'welcome.keysValue', { url: setupUrl }), inline: false },
+            { name: t(locale, 'welcome.campaignName'), value: t(locale, 'welcome.campaignValue', { url: campaignUrl }), inline: false },
+            { name: t(locale, 'welcome.charactersName'), value: t(locale, 'welcome.charactersValue', { url: deckUrl }), inline: false },
             { name: t(locale, 'welcome.sessionName'), value: t(locale, 'welcome.sessionValue'), inline: false }
         )
         .setFooter({ text: t(locale, 'welcome.footer') });
@@ -93,22 +120,21 @@ export async function sendLanguageSelectThenWelcome(channel: TextChannel, guild:
     }
 
     try { await prompt.edit({ components: [] }); } catch { }
-    await channel.send({ embeds: [buildWelcomeEmbed(locale)] });
+    await channel.send({ embeds: [buildWelcomeEmbed(locale, guild.id)] });
 }
 
 export function registerGuildJoinHandler(client: Client) {
     client.on('guildCreate', async (guild) => {
         console.log(`[GuildJoin] Bot aggiunto al server: ${guild.name} (${guild.id})`);
 
-        // DEV_GUILD_ID: If set, only handle that specific guild
-        if (config.discord.devGuildId && guild.id !== config.discord.devGuildId) {
-            console.log(`[GuildJoin] DEV_GUILD_ID attivo, ignoro server ${guild.name}`);
-            return;
-        }
-
-        // IGNORE_GUILD_IDS: Skip these guilds
-        if (config.discord.ignoreGuildIds.includes(guild.id)) {
-            console.log(`[GuildJoin] Server ${guild.name} in ignore list, skip`);
+        const access = guildAccess(guild.id);
+        if (access !== 'served') {
+            console.log(`[GuildJoin] Server ${guild.name} non servito (${access})`);
+            if (access === 'unauthorised') {
+                await firstWritableChannel(guild, client)
+                    ?.send(t(getGuildLocale(guild.id, guild.preferredLocale), 'dispatcher.guildNotAllowed'))
+                    .catch(e => console.warn(`[GuildJoin] Avviso non recapitato a ${guild.name}:`, e));
+            }
             return;
         }
 
@@ -130,25 +156,7 @@ export function registerGuildJoinHandler(client: Client) {
             return;
         }
 
-        // Try to find a suitable channel to send the welcome message
-        // Priority: system channel > first text channel where we can send
-        let targetChannel: TextChannel | null = null;
-
-        if (guild.systemChannel) {
-            targetChannel = guild.systemChannel;
-        } else {
-            // Find first text channel we have permission to send to
-            const textChannels = guild.channels.cache
-                .filter(ch => ch.type === ChannelType.GuildText)
-                .filter(ch => {
-                    const perms = ch.permissionsFor(client.user!);
-                    return perms?.has('SendMessages') && perms?.has('ViewChannel');
-                });
-
-            if (textChannels.size > 0) {
-                targetChannel = textChannels.first() as TextChannel;
-            }
-        }
+        const targetChannel = firstWritableChannel(guild, client);
 
         if (targetChannel) {
             try {

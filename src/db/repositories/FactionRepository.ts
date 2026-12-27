@@ -1,20 +1,26 @@
 import { db } from '../client';
-import { getByShortId, recomputeAlignmentForHistory, resolveEntityId, getHistoryByEntity } from './shared';
+import {
+    EntityNameConflictError, clearDirty, findByName, generatedEventExists, getById, getByShortId, getFactionMemberContributions,
+    historyOf, markDirty, nameCopy, recomputeAlignmentForHistory, recomputeFactionAlignments,
+} from './shared';
 import {
     FactionEntry,
-    FactionReputation,
     FactionAffiliation,
     FactionHistoryEntry,
     ReputationLevel,
     FactionType,
-    FactionStatus,
     AffiliationRole,
     AffiliationEntityType,
     REPUTATION_SPECTRUM
 } from '../types';
-import { generateShortId } from '../utils/idGenerator';
-import { getMoralAlignment, getEthicalAlignment, ROLE_PRIORITY, getReputationLabel, getReputationScoreForLabel, computeAggregatedAlignmentScore } from '../../utils/alignmentUtils';
+import { generateShortId, withShortIdRetry } from '../utils/idGenerator';
+import { recordAliases } from '../utils/aliases';
+import { getMoralAlignment, getEthicalAlignment, ROLE_PRIORITY, getReputationLabel, getReputationScoreForLabel, alignmentWeightForLabel, getStoredAlignmentLabel } from '../../utils/alignmentUtils';
+import { getCampaignLocale, t } from '../../i18n';
 import { knowledgeRepository } from './KnowledgeRepository';
+import { officialFactionHeader } from '../../bard/rag/cardHeaders';
+
+export type AffiliationChange = 'created' | 'reactivated' | 'role_changed' | 'unchanged' | 'protected' | 'failed';
 
 export interface FactionMergeReport {
     historyRepointed: number;
@@ -26,10 +32,22 @@ export interface FactionMergeReport {
     manualPropagated: boolean;
 }
 
-function recomputeFactionAlignment(campaignId: number, factionName: string): void {
+function recomputeAlignmentOfFaction(factionId: number): void {
+    const row = db.prepare(`SELECT campaign_id FROM factions WHERE id = ?`).get(factionId) as { campaign_id: number } | undefined;
+    if (row) recomputeFactionAlignments(row.campaign_id, [factionId]);
+}
+
+function recomputeFactionAlignment(faction: FactionEntry): void {
     // Shared aggregation + write-back (repositories/shared.ts): identical to
     // NPCs/PCs, and reused by the single-event edit/delete via the API too.
-    recomputeAlignmentForHistory(campaignId, 'faction_history', factionName);
+    recomputeAlignmentForHistory(faction.campaign_id, 'faction_history', faction.id);
+}
+
+/** The faction with this id, or an error: every caller below holds an id it has resolved. */
+function requireFaction(id: number): FactionEntry {
+    const faction = getById<FactionEntry>('factions', id);
+    if (!faction) throw new Error(`Faction ${id} does not exist`);
+    return faction;
 }
 
 export const factionRepository = {
@@ -47,48 +65,55 @@ export const factionRepository = {
             sessionId?: string;
             isManual?: boolean;
         }
-    ): FactionEntry | null => {
-        const shortId = generateShortId('factions');
+    ): FactionEntry | null => db.transaction((): FactionEntry | null => {
         const type = options?.type || 'GENERIC';
         const isParty = options?.isParty ? 1 : 0;
         const isManual = options?.isManual ? 1 : 0;
 
-        try {
-            db.prepare(`
-                INSERT INTO factions (campaign_id, name, description, type, is_party, first_session_id, is_manual, short_id, manual_description)
-                VALUES ($campaignId, $name, $description, $type, $isParty, $sessionId, $isManual, $shortId, $manualDescription)
-            `).run({
-                campaignId,
-                name,
-                description: options?.description || null,
-                type,
-                isParty,
-                isPerson: isParty,
-                sessionId: options?.sessionId || null,
-                isManual,
-                shortId,
-                manualDescription: isManual ? (options?.description || null) : null
-            });
+        // `rag_sync_needed` is spelled out rather than left to the column default, which is
+        // 0: a faction that has just been created has no card at all, so it is waiting for
+        // one by definition. Left implicit, a creation whose card could not be written was
+        // invisible to the sweep for good. `alignment_seeded` likewise: on a database that
+        // got the column by ALTER its default is 0, which would re-seed a new faction at boot.
+        const insert = db.prepare(`
+            INSERT INTO factions (campaign_id, name, description, type, is_party, first_session_id, is_manual, short_id, manual_description, rag_sync_needed, alignment_seeded)
+            VALUES ($campaignId, $name, $description, $type, $isParty, $sessionId, $isManual, $shortId, $manualDescription, 1, 1)
+        `);
+        const baseParams = {
+            campaignId,
+            name,
+            description: options?.description || null,
+            type,
+            isParty,
+            isPerson: isParty,
+            sessionId: options?.sessionId || null,
+            isManual,
+            manualDescription: isManual ? (options?.description || null) : null
+        };
 
+        try {
+            // withShortIdRetry recovers a short_id race; a name collision
+            // exhausts the retries and rethrows, handled below as "already
+            // exists" (factions has a UNIQUE(campaign_id, name) too).
+            const shortId = withShortIdRetry('factions', sid => insert.run({ ...baseParams, shortId: sid }));
             console.log(`[Faction] ⚔️ Creata fazione: ${name} [#${shortId}]${isParty ? ' (PARTY)' : ''}`);
-            return factionRepository.getFaction(campaignId, name);
+            return factionRepository.findFactionByName(campaignId, name);
         } catch (e: any) {
             if (e.message?.includes('UNIQUE constraint')) {
                 console.log(`[Faction] ⚠️ Fazione "${name}" già esistente.`);
-                return factionRepository.getFaction(campaignId, name);
+                return factionRepository.findFactionByName(campaignId, name);
             }
             throw e;
         }
-    },
+    }).immediate(),
 
     updateFaction: (
-        campaignId: number,
-        name: string,
+        id: number,
         fields: Partial<Omit<FactionEntry, 'id' | 'campaign_id' | 'short_id'>>,
         isManual: boolean = true
     ): boolean => {
         const sets: string[] = [];
-        const params: any = { campaignId, name };
+        const params: any = { id };
 
         if (fields.description !== undefined) {
             sets.push('description = $description');
@@ -111,24 +136,17 @@ export const factionRepository = {
         if (isManual) sets.push('is_manual = 1');
 
         const res = db.prepare(`
-            UPDATE factions 
-            SET ${sets.join(', ')} 
-            WHERE campaign_id = $campaignId AND lower(name) = lower($name)
+            UPDATE factions SET ${sets.join(', ')} WHERE id = $id
         `).run(params);
 
         return res.changes > 0;
     },
 
-    getFaction: (campaignId: number, name: string): FactionEntry | null => {
-        return (db.prepare(`
-            SELECT * FROM factions 
-            WHERE campaign_id = ? AND lower(name) = lower(?)
-        `).get(campaignId, name) as FactionEntry | undefined) ?? null;
-    },
+    getFactionById: (id: number): FactionEntry | null => getById<FactionEntry>('factions', id),
 
-    getFactionById: (id: number): FactionEntry | null => {
-        return (db.prepare('SELECT * FROM factions WHERE id = ?').get(id) as FactionEntry | undefined) ?? null;
-    },
+    /** Exact, case-insensitive. For what a model wrote or a person typed — never as a key. */
+    findFactionByName: (campaignId: number, name: string): FactionEntry | null =>
+        findByName<FactionEntry>('factions', campaignId, [name]),
 
     getFactionByShortId: (campaignId: number, shortId: string): FactionEntry | null =>
         getByShortId<FactionEntry>('factions', campaignId, shortId),
@@ -148,48 +166,32 @@ export const factionRepository = {
         `).all(campaignId) as FactionEntry[];
     },
 
-    deleteFaction: (campaignId: number, name: string): boolean => {
-        // Prevent deletion of party faction
-        const faction = factionRepository.getFaction(campaignId, name);
-        if (faction?.is_party) {
+    deleteFaction: (id: number): boolean => {
+        const faction = getById<FactionEntry>('factions', id);
+        if (!faction) return false;
+        if (faction.is_party) {
             console.warn(`[Faction] ⚠️ Non è possibile eliminare la fazione Party.`);
             return false;
         }
-        const res = db.prepare('DELETE FROM factions WHERE campaign_id = ? AND lower(name) = lower(?)').run(campaignId, name);
-        return res.changes > 0;
+        return db.prepare('DELETE FROM factions WHERE id = ?').run(id).changes > 0;
     },
 
-    renameFaction: (campaignId: number, oldName: string, newName: string): boolean => {
-        // Same name = no-op, return success
-        if (oldName.toLowerCase() === newName.toLowerCase()) {
+    /**
+     * A new name for the faction, carried by its history through its key. A name another
+     * faction already has is refused, never merged: see `EntityNameConflictError`.
+     */
+    renameFaction: (id: number, newName: string): boolean => {
+        const name = newName.trim();
+        return db.transaction(() => {
+            const faction = getById<FactionEntry>('factions', id);
+            if (!faction || !name) return false;
+            if (faction.name === name) return true;
+            const other = findByName<FactionEntry>('factions', faction.campaign_id, [name]);
+            if (other && other.id !== id) throw new EntityNameConflictError('factions', name);
+            db.prepare('UPDATE factions SET name = ?, last_updated = CURRENT_TIMESTAMP, rag_sync_needed = 1 WHERE id = ?').run(name, id);
+            db.prepare('UPDATE faction_history SET faction_name = ? WHERE entity_id = ?').run(name, id);
             return true;
-        }
-
-        // Check for conflict with a different faction
-        const existing = factionRepository.getFaction(campaignId, newName);
-        if (existing) {
-            console.warn(`[Faction] ⚠️ Fazione "${newName}" già esistente.`);
-            return false;
-        }
-
-        const res = db.prepare(`
-            UPDATE factions 
-            SET name = ?, last_updated = CURRENT_TIMESTAMP, rag_sync_needed = 1
-            WHERE campaign_id = ? AND lower(name) = lower(?)
-        `).run(newName, campaignId, oldName);
-
-        // Update history references (nome + entity_id)
-        if (res.changes > 0) {
-            const factionId = resolveEntityId('factions', 'name', campaignId, newName);
-            db.prepare(`
-                UPDATE faction_history
-                SET faction_name = ?, entity_id = ?
-                WHERE campaign_id = ?
-                  AND (entity_id = ? OR (entity_id IS NULL AND lower(faction_name) = lower(?)))
-            `).run(newName, factionId, campaignId, factionId, oldName);
-        }
-
-        return res.changes > 0;
+        }).immediate();
     },
 
     // =============================================
@@ -203,7 +205,7 @@ export const factionRepository = {
         `).get(campaignId) as FactionEntry | null;
     },
 
-    createPartyFaction: (campaignId: number, name: string = 'Heros Party'): FactionEntry | null => {
+    createPartyFaction: (campaignId: number, name: string = 'Heros Party'): FactionEntry | null => db.transaction((): FactionEntry | null => {
         // Check if party faction already exists
         const existing = factionRepository.getPartyFaction(campaignId);
         if (existing) {
@@ -220,9 +222,12 @@ export const factionRepository = {
         // Auto-affiliate all existing PCs (excluding DM)
         if (party) {
             const characters = db.prepare(`
-                SELECT rowid, user_id, character_name, class 
-                FROM characters 
-                WHERE campaign_id = ? AND lower(class) != 'dungeon master'
+                SELECT c.rowid, c.user_id, c.character_name, c.class
+                FROM characters c
+                LEFT JOIN campaign_members cm
+                  ON cm.campaign_id = c.campaign_id AND cm.user_id = c.user_id
+                WHERE c.campaign_id = ? AND c.status = 'ACTIVE'
+                  AND COALESCE(cm.role, 'PLAYER') <> 'MASTER'
             `).all(campaignId) as Array<{ rowid: number; user_id: string; character_name: string; class: string }>;
 
             for (const char of characters) {
@@ -232,28 +237,31 @@ export const factionRepository = {
         }
 
         return party;
-    },
+    }).immediate(),
 
     renamePartyFaction: (campaignId: number, newName: string): boolean => {
         const party = factionRepository.getPartyFaction(campaignId);
         if (!party) return false;
 
-        return factionRepository.renameFaction(campaignId, party.name, newName);
+        return factionRepository.renameFaction(party.id, newName);
     },
 
     /**
      * Ensures all PCs (excluding DM) are affiliated to the party faction.
      * Called on each command to keep party membership in sync.
      */
-    ensurePartyMembership: (campaignId: number, partyId: number): void => {
+    ensurePartyMembership: (campaignId: number, partyId: number): void => db.transaction((): void => {
         // Get all PCs not yet in the party (excluding DM)
         const unaffiliatedPCs = db.prepare(`
             SELECT c.rowid, c.character_name 
             FROM characters c
             LEFT JOIN faction_affiliations fa 
                 ON fa.entity_type = 'pc' AND fa.entity_id = c.rowid AND fa.faction_id = ?
+            LEFT JOIN campaign_members cm
+                ON cm.campaign_id = c.campaign_id AND cm.user_id = c.user_id
             WHERE c.campaign_id = ? 
-              AND lower(c.class) != 'dungeon master'
+              AND c.status = 'ACTIVE'
+              AND COALESCE(cm.role, 'PLAYER') <> 'MASTER'
               AND fa.id IS NULL
         `).all(partyId, campaignId) as Array<{ rowid: number; character_name: string }>;
 
@@ -261,7 +269,7 @@ export const factionRepository = {
             factionRepository.addAffiliation(partyId, 'pc', pc.rowid, { role: 'MEMBER' });
             console.log(`[Faction] 🤝 Sync PC al party: ${pc.character_name}`);
         }
-    },
+    }).immediate(),
 
     // =============================================
     // REPUTATION
@@ -288,17 +296,7 @@ export const factionRepository = {
         return row?.reputation || 'NEUTRAL';
     },
 
-    getReputationWithAllFactions: (campaignId: number): Array<FactionEntry & { reputation: ReputationLevel }> => {
-        return db.prepare(`
-            SELECT f.*, COALESCE(fr.reputation, 'NEUTRAL') as reputation
-            FROM factions f
-            LEFT JOIN faction_reputation fr ON f.id = fr.faction_id AND fr.campaign_id = f.campaign_id
-            WHERE f.campaign_id = ? AND f.is_party = 0
-            ORDER BY f.name
-        `).all(campaignId) as Array<FactionEntry & { reputation: ReputationLevel }>;
-    },
-
-    adjustReputation: (campaignId: number, factionId: number, direction: 'UP' | 'DOWN'): ReputationLevel => {
+    adjustReputation: (campaignId: number, factionId: number, direction: 'UP' | 'DOWN'): ReputationLevel => db.transaction((): ReputationLevel => {
         const current = factionRepository.getFactionReputation(campaignId, factionId);
         const currentIndex = REPUTATION_SPECTRUM.indexOf(current);
 
@@ -313,12 +311,20 @@ export const factionRepository = {
         factionRepository.setFactionReputation(campaignId, factionId, newReputation);
 
         return newReputation;
-    },
+    }).immediate(),
 
     // =============================================
     // AFFILIATIONS
     // =============================================
 
+    /**
+     * Creates or updates a membership and says what changed, so the caller
+     * logs a MEMBER_JOIN only when there is something to log (ingestion used to
+     * log one per session for a member who had been there all along).
+     *
+     * A row a person set (`is_manual`) is left alone by anything that is not a
+     * person: `protected`.
+     */
     addAffiliation: (
         factionId: number,
         entityType: AffiliationEntityType,
@@ -326,42 +332,80 @@ export const factionRepository = {
         options?: {
             role?: AffiliationRole;
             sessionId?: string;
+            /** `undefined` keeps the current notes; an empty string clears them. */
             notes?: string;
+            isManual?: boolean;
         }
-    ): boolean => {
+    ): AffiliationChange => db.transaction((): AffiliationChange => {
+        const existing = db.prepare(`
+            SELECT role, is_active, is_manual FROM faction_affiliations
+            WHERE faction_id = ? AND entity_type = ? AND entity_id = ?
+        `).get(factionId, entityType, entityId) as { role: string | null; is_active: number; is_manual: number } | undefined;
+        if (existing?.is_manual && !options?.isManual) return 'protected';
+
+        const role = options?.role ?? existing?.role ?? 'MEMBER';
         try {
             db.prepare(`
-                INSERT INTO faction_affiliations (faction_id, entity_type, entity_id, role, joined_session_id, notes)
-                VALUES ($factionId, $entityType, $entityId, $role, $sessionId, $notes)
+                INSERT INTO faction_affiliations (faction_id, entity_type, entity_id, role, joined_session_id, notes, is_manual)
+                VALUES ($factionId, $entityType, $entityId, $role, $sessionId, $notes, $isManual)
                 ON CONFLICT(faction_id, entity_type, entity_id)
-                DO UPDATE SET role = COALESCE($role, role), is_active = 1, notes = COALESCE($notes, notes)
+                DO UPDATE SET role = $role, is_active = 1,
+                    notes = CASE WHEN $keepNotes THEN notes ELSE $notes END,
+                    is_manual = MAX(is_manual, $isManual)
             `).run({
                 factionId,
                 entityType,
                 entityId,
-                role: options?.role || 'MEMBER',
+                role,
                 sessionId: options?.sessionId || null,
-                notes: options?.notes || null
+                notes: options?.notes || null,
+                keepNotes: options?.notes === undefined ? 1 : 0,
+                isManual: options?.isManual ? 1 : 0,
             });
-
-            console.log(`[Faction] 🔗 Affiliazione aggiunta: ${entityType}:${entityId} -> Faction #${factionId}`);
-            return true;
         } catch (e) {
-            console.error('[Faction] ❌ Errore aggiunta affiliazione:', e);
-            return false;
+            console.error('[Faction] ❌ Failed to add affiliation:', e);
+            return 'failed';
         }
-    },
 
-    removeAffiliation: (factionId: number, entityType: AffiliationEntityType, entityId: number): boolean => {
-        // Soft delete: mark as inactive
+        const change: AffiliationChange = !existing ? 'created'
+            : !existing.is_active ? 'reactivated'
+            : existing.role !== role ? 'role_changed'
+            : 'unchanged';
+        // A new member brings their past actions with them, and a role decides
+        // whether they count (an ally's conduct is not the faction's).
+        if (change !== 'unchanged') recomputeAlignmentOfFaction(factionId);
+        return change;
+    }).immediate(),
+
+    /**
+     * Ends a membership (soft delete). Returns whether an active membership
+     * ended; a row a person set is not ended by anything but a person.
+     */
+    removeAffiliation: (
+        factionId: number,
+        entityType: AffiliationEntityType,
+        entityId: number,
+        options?: { isManual?: boolean },
+    ): boolean => {
         const res = db.prepare(`
-            UPDATE faction_affiliations 
-            SET is_active = 0 
-            WHERE faction_id = ? AND entity_type = ? AND entity_id = ?
-        `).run(factionId, entityType, entityId);
+            UPDATE faction_affiliations
+            SET is_active = 0, is_manual = MAX(is_manual, $isManual)
+            WHERE faction_id = $factionId AND entity_type = $entityType AND entity_id = $entityId
+              AND is_active = 1 AND ($isManual = 1 OR is_manual = 0)
+        `).run({ factionId, entityType, entityId, isManual: options?.isManual ? 1 : 0 });
 
+        // A member who leaves takes their actions with them.
+        if (res.changes > 0) recomputeAlignmentOfFaction(factionId);
         return res.changes > 0;
     },
+
+    /** Recomputes the given factions of a campaign, or all of them. */
+    recomputeAlignments: (campaignId: number, factionIds?: Iterable<number | null | undefined>): void =>
+        recomputeFactionAlignments(campaignId, factionIds),
+
+    /** A faction's members' weighted actions on its behalf, as its alignment reads them. */
+    getMemberContributions: (campaignId: number, factionId: number) =>
+        getFactionMemberContributions(campaignId, factionId),
 
     // `faction_short_id` is additive — existing callers read faction_name only —
     // and is what lets a client link an affiliation back to the faction's page.
@@ -411,10 +455,11 @@ export const factionRepository = {
      *
      * Kept apart from getFactionMembers, which is used by the bot's `$faction`
      * embed and renders a PC as the literal 'ID:7' — its CASE has no branch for
-     * 'pc'. The short_id columns are what let the web link a member to its own
-     * page; characters have none, so their user_id is carried instead.
+     * 'pc'. The short_id column is what lets the web link a member to its own
+     * page — for a player character too, since they gained one; `user_id` stays
+     * beside it because the page still wants to say whose character this is.
      *
-     * The 'pc' join goes through characters.rowid, which is how
+     * The 'pc' join goes through characters.id, which is how
      * faction_affiliations addresses characters (see the schema note in
      * un rowid implicito non è una foreign key dichiarata).
      */
@@ -426,6 +471,7 @@ export const factionRepository = {
         entity_id: number;
         role: AffiliationRole;
         is_active: number;
+        is_manual: number;
         notes: string | null;
         joined_session_id: string | null;
         name: string | null;
@@ -433,7 +479,7 @@ export const factionRepository = {
         user_id: string | null;
     }> => {
         const query = `
-            SELECT fa.entity_type, fa.entity_id, fa.role, fa.is_active, fa.notes, fa.joined_session_id,
+            SELECT fa.entity_type, fa.entity_id, fa.role, fa.is_active, fa.is_manual, fa.notes, fa.joined_session_id,
                    CASE
                      WHEN fa.entity_type = 'npc' THEN n.name
                      WHEN fa.entity_type = 'location' THEN a.macro_location || ' | ' || a.micro_location
@@ -442,12 +488,13 @@ export const factionRepository = {
                    CASE
                      WHEN fa.entity_type = 'npc' THEN n.short_id
                      WHEN fa.entity_type = 'location' THEN a.short_id
+                     WHEN fa.entity_type = 'pc' THEN c.short_id
                    END as short_id,
                    c.user_id as user_id
             FROM faction_affiliations fa
             LEFT JOIN npc_dossier n ON fa.entity_type = 'npc' AND fa.entity_id = n.id
             LEFT JOIN location_atlas a ON fa.entity_type = 'location' AND fa.entity_id = a.id
-            LEFT JOIN characters c ON fa.entity_type = 'pc' AND fa.entity_id = c.rowid
+            LEFT JOIN characters c ON fa.entity_type = 'pc' AND fa.entity_id = c.id
             WHERE fa.faction_id = ?${activeOnly ? ' AND fa.is_active = 1' : ''}
             ORDER BY fa.entity_type, name
         `;
@@ -457,10 +504,8 @@ export const factionRepository = {
     /**
      * Every faction with the party's standing toward it.
      *
-     * Not getReputationWithAllFactions: that one forces is_party = 0 and is used
-     * by manifesto.ts and hydration.ts, so widening it would change what the AI
-     * sees. The party faction itself is excluded here too — you have no standing
-     * with yourself — but as a decision this endpoint owns.
+     * The party faction itself is excluded — you have no standing with
+     * yourself — as a decision this endpoint owns.
      */
     listFactionsWithReputation: (campaignId: number): Array<FactionEntry & { reputation: ReputationLevel }> => {
         return db.prepare(`
@@ -494,8 +539,7 @@ export const factionRepository = {
     // =============================================
 
     addFactionEvent: (
-        campaignId: number,
-        factionName: string,
+        factionId: number,
         sessionId: string | null,
         description: string,
         eventType: FactionHistoryEntry['event_type'],
@@ -506,150 +550,125 @@ export const factionRepository = {
         timestamp?: number
     ): void => {
         db.transaction(() => {
-            // 1. Insert Event (entity_id: a stable link to the faction, it survives renames)
-            const entityId = resolveEntityId('factions', 'name', campaignId, factionName);
+            const faction = requireFaction(factionId);
+            const campaignId = faction.campaign_id;
+            // Reputation below is *accumulated*, not recomputed, so replaying a
+            // session (crash resume, $reprocess) must not reach it twice. The
+            // insert and the accumulation share this transaction, so returning
+            // here is enough — there is no half-applied state to repair.
+            if (!isManual && generatedEventExists('factions', factionId, sessionId, description)) return;
+
             db.prepare(`
-                INSERT INTO faction_history (campaign_id, faction_name, session_id, event_type, description, timestamp, is_manual, reputation_change_value, moral_weight, ethical_weight, entity_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            `).run(
-                campaignId,
-                factionName,
-                sessionId,
-                eventType,
-                description,
-                timestamp || Date.now(),
-                isManual ? 1 : 0,
-                reputationChange,
-                moralWeight,
-                ethicalWeight,
-                entityId
-            );
+                INSERT INTO faction_history (campaign_id, entity_id, faction_name, session_id, event_type, description, timestamp,
+                    is_manual, reputation_change_value, moral_weight, ethical_weight)
+                VALUES (?, ?, ${nameCopy('factions')}, ?, ?, ?, ?, ?, ?, ?, ?)
+            `).run(campaignId, factionId, factionId, sessionId || null, eventType, description, timestamp || Date.now(),
+                isManual ? 1 : 0, reputationChange, moralWeight, ethicalWeight);
 
-            // 2. Update Reputation Score if needed
-            if (reputationChange !== 0) {
-                const faction = factionRepository.getFaction(campaignId, factionName);
-                if (faction && !faction.is_party) {
-                    // Accumulate reputation_score and derive label
-                    db.prepare(`
-                        INSERT INTO faction_reputation (campaign_id, faction_id, reputation, reputation_score)
-                        VALUES ($campaignId, $factionId, 'NEUTRAL', MIN(50, MAX(-50, $change)))
-                        ON CONFLICT(campaign_id, faction_id)
-                        DO UPDATE SET
-                            reputation_score = MIN(50, MAX(-50, COALESCE(reputation_score, 0) + $change)),
-                            last_updated = CURRENT_TIMESTAMP
-                    `).run({ campaignId, factionId: faction.id, change: reputationChange });
-
-                    // Read back accumulated score and derive label
-                    const row = db.prepare(`
-                        SELECT reputation_score FROM faction_reputation
-                        WHERE campaign_id = ? AND faction_id = ?
-                    `).get(campaignId, faction.id) as { reputation_score: number } | undefined;
-
-                    const newScore = row?.reputation_score ?? 0;
-                    const newLabel = getReputationLabel(newScore);
-
-                    db.prepare(`
-                        UPDATE faction_reputation
-                        SET reputation = ?
-                        WHERE campaign_id = ? AND faction_id = ?
-                    `).run(newLabel, campaignId, faction.id);
-
-                    console.log(`[Faction] 📊 Reputation Score: ${factionName} = ${newScore} → ${newLabel}`);
-                }
+            // Reputation accumulates, and its label follows the score.
+            if (reputationChange !== 0 && !faction.is_party) {
+                db.prepare(`
+                    INSERT INTO faction_reputation (campaign_id, faction_id, reputation, reputation_score)
+                    VALUES ($campaignId, $factionId, 'NEUTRAL', MIN(50, MAX(-50, $change)))
+                    ON CONFLICT(campaign_id, faction_id)
+                    DO UPDATE SET
+                        reputation_score = MIN(50, MAX(-50, COALESCE(reputation_score, 0) + $change)),
+                        last_updated = CURRENT_TIMESTAMP
+                `).run({ campaignId, factionId, change: reputationChange });
+                const row = db.prepare(`
+                    SELECT reputation_score FROM faction_reputation WHERE campaign_id = ? AND faction_id = ?
+                `).get(campaignId, factionId) as { reputation_score: number } | undefined;
+                const newScore = row?.reputation_score ?? 0;
+                const newLabel = getReputationLabel(newScore);
+                db.prepare('UPDATE faction_reputation SET reputation = ? WHERE campaign_id = ? AND faction_id = ?')
+                    .run(newLabel, campaignId, factionId);
+                console.log(`[Faction] 📊 Reputation Score: ${faction.name} = ${newScore} → ${newLabel}`);
             }
 
-            // 3. Update Alignment Scores: average of the non-zero weights only * 10.
-            // Neutral events do NOT enter the denominator: they are the bulk of
-            // the history, and counting them would make every faction converge
-            // on NEUTRAL as it gets mentioned (see
+            // Alignment: average of the non-zero weights only * 10. Neutral events do NOT
+            // enter the denominator: they are the bulk of the history, and counting them
+            // would make every faction converge on NEUTRAL as it gets mentioned (see
             // computeAggregatedAlignmentScore and alignment_average.test.ts).
-            recomputeFactionAlignment(campaignId, factionName);
+            recomputeFactionAlignment(faction);
         })();
     },
 
     /**
-     * Updates faction alignment by recording a member contribution and recomputing the average.
+     * Records the alignment a faction was first described with as its first
+     * weighted event (`INITIAL_ALIGNMENT`). The label becomes a starting point
+     * that later events dilute — visible and editable in the timeline — instead
+     * of a column the next recompute silently overwrote. Neutral on both axes
+     * weighs nothing, so nothing is written.
      */
-    updateFactionAlignmentScore: (campaignId: number, factionId: number, moralDelta: number, ethicalDelta: number): void => {
-        const faction = factionRepository.getFactionById(factionId);
-        if (!faction) return;
-
-        // Record the member contribution in faction_history so avg is consistent
-        // (entity_id included: it used to stay NULL and id-based reads lost it)
-        db.prepare(`
-            INSERT INTO faction_history (campaign_id, faction_name, session_id, event_type, description, timestamp, is_manual, reputation_change_value, moral_weight, ethical_weight, entity_id)
-            VALUES (?, ?, NULL, 'GENERIC', 'Contributo membro', ?, 0, 0, ?, ?, ?)
-        `).run(campaignId, faction.name, Date.now(), moralDelta, ethicalDelta, factionId);
-
-        recomputeFactionAlignment(campaignId, faction.name);
+    seedInitialAlignment: (
+        factionId: number,
+        moralLabel: string | null | undefined,
+        ethicalLabel: string | null | undefined,
+        sessionId: string | null,
+    ): boolean => {
+        const moral = alignmentWeightForLabel(moralLabel);
+        const ethical = alignmentWeightForLabel(ethicalLabel);
+        if (moral === 0 && ethical === 0) return false;
+        const locale = getCampaignLocale(requireFaction(factionId).campaign_id);
+        const alignment = getStoredAlignmentLabel(locale, getMoralAlignment(moral * 10), getEthicalAlignment(ethical * 10));
+        factionRepository.addFactionEvent(
+            factionId, sessionId,
+            t(locale, 'ingest.factionInitialAlignment', { alignment }),
+            'INITIAL_ALIGNMENT', false, 0, moral, ethical,
+        );
+        return true;
     },
 
     /**
-     * Clears REPUTATION_CHANGE events for a given (campaign, faction, session)
+     * Clears generated REPUTATION_CHANGE events for a given (campaign, faction, session)
      * and reverses their effects on the reputation score. Provides idempotency
      * so re-processing a session doesn't double-count reputation changes.
      */
-    clearSessionFactionEvents: (campaignId: number, factionName: string, sessionId: string): void => {
+    clearSessionFactionEvents: (factionId: number, sessionId: string): void => {
         db.transaction(() => {
-            // 1. Sum up existing reputation changes for this session+faction
+            const faction = requireFaction(factionId);
+            const campaignId = faction.campaign_id;
             const row = db.prepare(`
-                SELECT COALESCE(SUM(reputation_change_value), 0) as total_rep,
-                       COALESCE(SUM(moral_weight), 0) as total_moral,
-                       COALESCE(SUM(ethical_weight), 0) as total_ethical,
-                       COUNT(*) as cnt
+                SELECT COALESCE(SUM(reputation_change_value), 0) as total_rep, COUNT(*) as cnt
                 FROM faction_history
-                WHERE campaign_id = ? AND lower(faction_name) = lower(?) AND session_id = ?
-                  AND event_type = 'REPUTATION_CHANGE'
-            `).get(campaignId, factionName, sessionId) as { total_rep: number; total_moral: number; total_ethical: number; cnt: number } | undefined;
+                WHERE entity_id = ? AND session_id = ? AND event_type = 'REPUTATION_CHANGE' AND COALESCE(is_manual, 0) = 0
+            `).get(factionId, sessionId) as { total_rep: number; cnt: number } | undefined;
+            if (!row || row.cnt === 0) return;
 
-            if (!row || row.cnt === 0) {
-                return;
+            // Reverse the reputation score, and re-derive its label.
+            if (row.total_rep !== 0 && !faction.is_party) {
+                db.prepare(`
+                    UPDATE faction_reputation
+                    SET reputation_score = MIN(50, MAX(-50, COALESCE(reputation_score, 0) - $reversal)),
+                        last_updated = CURRENT_TIMESTAMP
+                    WHERE campaign_id = $campaignId AND faction_id = $factionId
+                `).run({ campaignId, factionId, reversal: row.total_rep });
+                const updated = db.prepare(`
+                    SELECT reputation_score FROM faction_reputation WHERE campaign_id = ? AND faction_id = ?
+                `).get(campaignId, factionId) as { reputation_score: number } | undefined;
+                db.prepare('UPDATE faction_reputation SET reputation = ? WHERE campaign_id = ? AND faction_id = ?')
+                    .run(getReputationLabel(updated?.reputation_score ?? 0), campaignId, factionId);
             }
 
-            // 2. Reverse reputation score
-            if (row.total_rep !== 0) {
-                const faction = factionRepository.getFaction(campaignId, factionName);
-                if (faction && !faction.is_party) {
-                    db.prepare(`
-                        UPDATE faction_reputation
-                        SET reputation_score = MIN(50, MAX(-50, COALESCE(reputation_score, 0) - $reversal)),
-                            last_updated = CURRENT_TIMESTAMP
-                        WHERE campaign_id = $campaignId AND faction_id = $factionId
-                    `).run({ campaignId, factionId: faction.id, reversal: row.total_rep });
-
-                    // Re-derive label
-                    const updated = db.prepare(`
-                        SELECT reputation_score FROM faction_reputation
-                        WHERE campaign_id = ? AND faction_id = ?
-                    `).get(campaignId, faction.id) as { reputation_score: number } | undefined;
-
-                    const newScore = updated?.reputation_score ?? 0;
-                    const newLabel = getReputationLabel(newScore);
-                    db.prepare(`
-                        UPDATE faction_reputation SET reputation = ? WHERE campaign_id = ? AND faction_id = ?
-                    `).run(newLabel, campaignId, faction.id);
-                }
-            }
-
-            // 3. Delete the history rows
             db.prepare(`
                 DELETE FROM faction_history
-                WHERE campaign_id = ? AND lower(faction_name) = lower(?) AND session_id = ?
-                  AND event_type = 'REPUTATION_CHANGE'
-            `).run(campaignId, factionName, sessionId);
+                WHERE entity_id = ? AND session_id = ? AND event_type = 'REPUTATION_CHANGE' AND COALESCE(is_manual, 0) = 0
+            `).run(factionId, sessionId);
 
-            // 4. Recompute alignment avg from remaining events. With avg-based scores,
-            // deleting rows can change the denominator even when deleted weights sum to zero.
-            recomputeFactionAlignment(campaignId, factionName);
-
-            console.log(`[Faction] 🔄 Cleared session ${sessionId} REPUTATION_CHANGE events for ${factionName} (reversed rep: ${row.total_rep})`);
+            // With avg-based scores, deleting rows can change the denominator even when the
+            // deleted weights sum to zero.
+            recomputeFactionAlignment(faction);
+            console.log(`[Faction] 🔄 Cleared session ${sessionId} REPUTATION_CHANGE events for ${faction.name} (reversed rep: ${row.total_rep})`);
         })();
     },
 
-    getFactionHistory: (campaignId: number, factionName: string): FactionHistoryEntry[] => {
-        return getHistoryByEntity<FactionHistoryEntry>(
-            'faction_history', 'faction_name', 'factions', 'name', campaignId, factionName);
-    },
+    /** A reviewed historical correction owns this session's reputation entry. */
+    hasManualSessionReputationChange: (factionId: number, sessionId: string): boolean =>
+        Boolean(db.prepare(`SELECT 1 FROM faction_history
+            WHERE entity_id = ? AND session_id = ? AND event_type = 'REPUTATION_CHANGE' AND is_manual = 1 LIMIT 1`)
+            .get(factionId, sessionId)),
+
+    getFactionHistory: (factionId: number): FactionHistoryEntry[] => historyOf<FactionHistoryEntry>('factions', factionId),
 
     // =============================================
     // MERGE
@@ -711,13 +730,9 @@ export const factionRepository = {
                     .run(generateShortId('factions'), target.id);
             }
 
-            // 2. Move History (nome + entity_id → target)
-            const history = db.prepare(`
-                UPDATE faction_history
-                SET faction_name = ?, entity_id = ?
-                WHERE campaign_id = ?
-                  AND (entity_id = ? OR (entity_id IS NULL AND lower(faction_name) = lower(?)))
-            `).run(target.name, target.id, campaignId, source.id, source.name);
+            // 2. Move History (name copy + key → target)
+            const history = db.prepare('UPDATE faction_history SET faction_name = ?, entity_id = ? WHERE entity_id = ?')
+                .run(target.name, target.id, source.id);
             report.historyRepointed = history.changes;
 
             // 3. Move Affiliations (uses faction_id)
@@ -779,8 +794,8 @@ export const factionRepository = {
             report.ragFragmentsDeleted = knowledgeRepository.mergeEntityRagSnapshots(
                 campaignId,
                 'FACTION_UPDATE',
-                `[[SCHEDA FAZIONE UFFICIALE: ${source.name}]]`,
-                `[[SCHEDA FAZIONE UFFICIALE: ${target.name}]]`,
+                officialFactionHeader(source.name),
+                officialFactionHeader(target.name),
             );
             report.ragRefsRewritten += knowledgeRepository.rewriteFactionRagAssociatedRefs(
                 campaignId,
@@ -794,11 +809,20 @@ export const factionRepository = {
                 target.id,
             );
 
-            // 7. Delete source faction (reputation residua in CASCADE).
+            // 7. The survivor keeps the absorbed name as an alias — the one thing
+            //    this merge used to throw away — and then the source goes.
+            recordAliases(
+                campaignId,
+                'factions',
+                { id: target.id, name: target.name },
+                { id: source.id, name: source.name, aliases: (source as any).aliases },
+            );
+
+            // 8. Delete source faction (reputation residua in CASCADE).
             db.prepare('DELETE FROM factions WHERE id = ?').run(source.id);
 
             // A unified history = the alignment recomputed on the survivor.
-            recomputeFactionAlignment(campaignId, target.name);
+            recomputeFactionAlignment(target);
         })();
 
         try {
@@ -812,95 +836,28 @@ export const factionRepository = {
         return report;
     },
 
-    /** Compatibility for the existing bot commands; the web path uses stable IDs. */
-    mergeFactions: (
-        campaignId: number,
-        sourceName: string,
-        targetName: string,
-        mergedDescription?: string
-    ): boolean => {
-        const source = factionRepository.getFaction(campaignId, sourceName);
-        const target = factionRepository.getFaction(campaignId, targetName);
-        if (!source || !target) return false;
-        return Boolean(factionRepository.mergeFactionsById(
-            campaignId,
-            source.id,
-            target.id,
-            mergedDescription,
-        ));
-    },
-
     // =============================================
     // RAG SYNC
     // =============================================
 
-    markFactionDirty: (campaignId: number, name: string): void => {
-        db.prepare('UPDATE factions SET rag_sync_needed = 1 WHERE campaign_id = ? AND lower(name) = lower(?)').run(campaignId, name);
-    },
+    markFactionDirty: (id: number): void => markDirty('factions', id),
 
     getDirtyFactions: (campaignId: number): FactionEntry[] => {
         return db.prepare('SELECT * FROM factions WHERE campaign_id = ? AND rag_sync_needed = 1').all(campaignId) as FactionEntry[];
     },
 
-    clearFactionDirtyFlag: (campaignId: number, name: string): void => {
-        db.prepare('UPDATE factions SET rag_sync_needed = 0 WHERE campaign_id = ? AND lower(name) = lower(?)').run(campaignId, name);
-    },
+    clearFactionDirtyFlag: (id: number): void => clearDirty('factions', id),
 
     // =============================================
     // COMPUTED ALIGNMENT (On-Demand)
     // =============================================
 
-    /**
-     * Returns the canonical persisted faction alignment.
-     * Alignment is avg-based over faction_history and maintained by addFactionEvent/rebuildAlignment.
-     */
-    getComputedFactionAlignment: (campaignId: number, factionId: number): {
-        moralScore: number;
-        ethicalScore: number;
-        moralLabel: string;
-        ethicalLabel: string;
-        breakdown: {
-            factionMoral: number;
-            factionEthical: number;
-            membersMoral: number;
-            membersEthical: number;
-            memberCount: number;
-        };
-    } => {
-        const faction = factionRepository.getFactionById(factionId);
-        if (!faction) {
-            return {
-                moralScore: 0,
-                ethicalScore: 0,
-                moralLabel: 'NEUTRAL',
-                ethicalLabel: 'NEUTRAL',
-                breakdown: { factionMoral: 0, factionEthical: 0, membersMoral: 0, membersEthical: 0, memberCount: 0 }
-            };
-        }
-
-        const totalMoral = faction.moral_score || 0;
-        const totalEthical = faction.ethical_score || 0;
-
-        return {
-            moralScore: totalMoral,
-            ethicalScore: totalEthical,
-            moralLabel: getMoralAlignment(totalMoral),
-            ethicalLabel: getEthicalAlignment(totalEthical),
-            breakdown: {
-                factionMoral: totalMoral,
-                factionEthical: totalEthical,
-                membersMoral: 0,
-                membersEthical: 0,
-                memberCount: 0
-            }
-        };
-    },
-
     // =============================================
     // SEARCH
     // =============================================
 
-    findFactionByName: (campaignId: number, query: string): FactionEntry[] => {
+    /** Factions whose name contains the query, or is contained in it: a search, not an identity. */
+    searchFactions: (campaignId: number, query: string): FactionEntry[] => {
         // Normalize the query by stripping leading common articles (optional, but it helps)
         // For now we use a bidirectional SQL approach
         return db.prepare(`

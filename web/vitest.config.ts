@@ -13,6 +13,10 @@ export default defineConfig({
     // the post-login return path) throws on mount. A real origin turns them on.
     environmentOptions: { jsdom: { url: 'http://localhost:5173/' } },
     setupFiles: ['./src/test/setup.ts'],
+    // Component tests only. `e2e/` holds Playwright specs, which import from
+    // '@playwright/test' and fail to load here — vitest's default glob picks
+    // up any *.spec.ts in the project, this one included.
+    include: ['src/**/*.{test,spec}.{ts,tsx}'],
     // Globals stay off: test files live under src/ and so are already in the
     // `tsc -b` graph, where tsconfig.app.json's noUnusedLocals applies. Explicit
     // imports from 'vitest' keep that honest.

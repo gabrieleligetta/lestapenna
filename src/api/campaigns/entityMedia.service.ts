@@ -9,6 +9,7 @@ import { randomUUID } from 'crypto';
 import type { AuthenticatedRequest } from '../auth/types';
 import {
     artifactRepository,
+    bestiaryRepository,
     characterRepository,
     entityMediaRepository,
     locationRepository,
@@ -30,19 +31,28 @@ import { canWriteCampaign } from '../../services/campaignAccess';
 import { logger } from '../../utils/logger';
 import { transformImageVariants } from '../../utils/imageTransform';
 import { toEntityImageDto, type EntityImageDto, type UpdateEntityImageDto } from './dto/media.dto';
+import { SUBJECT_KIND } from '../../bard/entityFacts';
 import {
+    canonicalEntityReferenceRoles,
     defaultReferenceRoles,
     ReferenceContractError,
     normalizeReferenceInstruction,
     normalizeReferenceRoles,
     parseStoredReferenceRoles,
+    type ReferenceRole,
 } from '../../bard/imageReferences';
 
 const log = logger('EntityMedia');
 
 export interface ResolvedMediaEntity {
     entityType: EntityMediaType;
-    /** Internal row id for regular entities; Discord user id for characters. */
+    /**
+     * The internal row id — for every species, characters included since they
+     * gained a short id. This is what `entity_media.entity_key` holds, and it is
+     * deliberately *not* the public id in the URL: `entity_profile` is keyed by
+     * that one instead (see `entityProfile.service.ts`, which takes the raw route
+     * parameter rather than this).
+     */
     entityKey: string;
 }
 
@@ -74,9 +84,21 @@ export interface ImageProvenance {
     userPrompt?: string | null;
     /** The complete provider-neutral request, including its reference manifest. */
     request?: Record<string, unknown> | null;
+    /** A multi-view reference sheet: the picture a scene draws this subject from. */
+    isReferenceSheet?: boolean;
 }
 
 const UPLOADED_BY_HAND: ImageProvenance = { source: 'upload' };
+
+/**
+ * The first portrait is the subject's visual record, not merely one more image.
+ * Start it with the complete person contract the editor would otherwise make
+ * somebody reconstruct tag by tag. Places and objects keep their narrower
+ * identity default because face, hair and clothing have no meaning for them.
+ */
+function initialReferenceRoles(entityType: EntityMediaType): ReferenceRole[] {
+    return canonicalEntityReferenceRoles(SUBJECT_KIND[entityType]);
+}
 
 interface TransformedImage {
     display: Buffer;
@@ -127,11 +149,15 @@ export class EntityMediaService {
             if (!entity) throw new NotFoundException('Artifact not found');
             return { entityType, entityKey: String(entity.id) };
         }
-
-        if (characterRepository.getCharacterRowId(entityId, campaignId) === null) {
-            throw new NotFoundException('Character not found');
+        if (entityType === 'monster') {
+            const entity = bestiaryRepository.getMonsterByShortId(campaignId, entityId);
+            if (!entity) throw new NotFoundException('Bestiary entry not found');
+            return { entityType, entityKey: String(entity.id) };
         }
-        return { entityType, entityKey: entityId };
+
+        const character = characterRepository.getCharacterByShortId(campaignId, entityId);
+        if (!character) throw new NotFoundException('Character not found');
+        return { entityType, entityKey: String(character.id) };
     }
 
     /**
@@ -151,8 +177,14 @@ export class EntityMediaService {
             guildCanManage: request.guildAccess?.canManage ?? false,
         });
         if (canWrite) return;
-        // Your own portrait stays editable even if you are not at the table.
-        if (entity.entityType === 'character' && request.webSession.discordUserId === entity.entityKey) return;
+        // Your own portrait stays editable even if you are not at the table —
+        // any of your characters, the ones you no longer play included.
+        if (entity.entityType === 'character') {
+            // `entityKey` is the row id here, which is what `getCharacterById` takes.
+            const owner = characterRepository
+                .getCharacterById(Number(entity.entityKey), request.campaignId!)?.user_id;
+            if (owner && owner === request.webSession.discordUserId) return;
+        }
         throw new ForbiddenException('You must be part of this campaign to change this image');
     }
 
@@ -164,8 +196,8 @@ export class EntityMediaService {
         };
     }
 
-    private async transform(input: Buffer): Promise<TransformedImage> {
-        const variants = await transformImageVariants(input);
+    private async transform(input: Buffer, aiGenerated: boolean): Promise<TransformedImage> {
+        const variants = await transformImageVariants(input, { aiGenerated });
         return {
             display: variants.display,
             thumbnail: variants.thumbnail,
@@ -189,7 +221,7 @@ export class EntityMediaService {
             throw new ServiceUnavailableException('Entity media storage is not configured');
         }
         const validated = this.validatePresentation(presentation);
-        const transformed = await this.transform(input);
+        const transformed = await this.transform(input, provenance.source === 'ai');
 
         const id = randomUUID();
         const prefix = `media/${request.guildAccess!.guildId}/${campaignId}/${entity.entityType}/${id}`;
@@ -222,9 +254,10 @@ export class EntityMediaService {
                 generation_prompt: provenance.prompt ?? null,
                 generation_user_prompt: provenance.userPrompt ?? null,
                 generation_request_json: provenance.request ? JSON.stringify(provenance.request) : null,
-                reference_roles_json: JSON.stringify(defaultReferenceRoles('entity')),
+                reference_roles_json: JSON.stringify(initialReferenceRoles(entity.entityType)),
                 reference_instruction: null,
                 reference_auto_select: 0,
+                is_reference_sheet: provenance.isReferenceSheet ? 1 : 0,
                 uploaded_by: request.webSession.discordUserId,
             });
 
@@ -263,9 +296,10 @@ export class EntityMediaService {
             let roles;
             let instruction;
             try {
-                roles = input.referenceRoles === undefined
+                const stored = input.referenceRoles === undefined
                     ? parseStoredReferenceRoles(row.reference_roles_json, defaultReferenceRoles('entity'))
                     : normalizeReferenceRoles(input.referenceRoles);
+                roles = canonicalEntityReferenceRoles(SUBJECT_KIND[row.entity_type], stored);
                 instruction = input.referenceInstruction === undefined
                     ? row.reference_instruction
                     : normalizeReferenceInstruction(input.referenceInstruction);

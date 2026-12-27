@@ -1,29 +1,35 @@
 import { Client, VoiceBasedChannel, TextChannel } from 'discord.js';
 import {
     getActiveSession,
-    deleteActiveSession,
-    decrementRecordingCount,
     autoLeaveTimers,
 } from '../state/sessionState';
-import { disconnect, resubscribeMemberOnRejoin } from '../services/recorder';
+import { activeRecordingSession, disconnect, resubscribeMemberOnRejoin } from '../services/recorder';
+import { reportActivity } from '../services/sessionActivity';
 import { getGuildConfig } from '../db';
 import { clearSessionHardCap } from '../services/sessionHardCap';
 import { config } from '../config';
-import { launchSessionProcessing } from '../services/sessionProcessing';
+import { isGuildServed } from '../utils/guildAccess';
+import { terminateRecordingSession } from '../services/sessionTermination';
+import { getGuildLocale, t } from '../i18n';
 
 export function registerVoiceStateHandler(client: Client) {
     client.on('voiceStateUpdate', (oldState, newState) => {
         const guild = newState.guild || oldState.guild;
         if (!guild) return;
 
-        // DEV_GUILD_ID: If set, only handle that specific guild
-        if (config.discord.devGuildId && guild.id !== config.discord.devGuildId) {
-            return;
-        }
+        if (!isGuildServed(guild.id)) return;
 
-        // IGNORE_GUILD_IDS: Skip these guilds
-        if (config.discord.ignoreGuildIds.includes(guild.id)) {
-            return;
+        // 🆕 Deafened: Discord lets a server switch off what a bot hears, and the
+        // recording then produces a perfectly healthy file with nothing in it. There
+        // is no signal anywhere else in the pipeline — the encoders keep running, the
+        // silence injector keeps the timeline honest, and the table finds out from a
+        // recap that says nothing happened. Checked before the channel guard below,
+        // because a deafened bot is exactly the case worth catching.
+        if (newState.member?.id === client.user!.id) {
+            const sessionId = activeRecordingSession(guild.id);
+            if (sessionId && newState.serverDeaf !== oldState.serverDeaf) {
+                reportActivity(guild.id, sessionId, newState.serverDeaf ? 'deafened' : 'undeafened');
+            }
         }
 
         const botMember = guild.members.cache.get(client.user!.id);
@@ -59,38 +65,40 @@ export async function checkAutoLeave(channel: VoiceBasedChannel, client: Client)
         }
 
         {
-            console.log(`👻 Canale vuoto in ${guildId}. Timer 60s...`);
+            console.log(`👻 Empty channel in ${guildId}. Timer ${config.sessionLifecycle.autoLeaveMs / 1000}s...`);
             const timer = setTimeout(async () => {
-                const sessionId = await getActiveSession(guildId);
-                if (sessionId) {
-                    // Drop the session from Redis IMMEDIATELY — prevents the race with $termina
-                    await deleteActiveSession(guildId);
-                    clearSessionHardCap(guildId);
-                    try {
-                        await disconnect(guildId, { processSession: false });
-                    } finally {
-                        await decrementRecordingCount(guildId);
-                    }
+                try {
+                    const sessionId = await getActiveSession(guildId);
+                    if (sessionId) {
+                        clearSessionHardCap(guildId);
+                        const commandChannelId = getGuildConfig(guildId, 'cmd_channel_id');
+                        await terminateRecordingSession({
+                            guildId, sessionId, channelId: commandChannelId || undefined, source: 'auto_leave',
+                        });
 
-                    // Try to get command channel for notifications (optional)
-                    const commandChannelId = getGuildConfig(guildId, 'cmd_channel_id');
-                    let ch: TextChannel | undefined;
-                    if (commandChannelId) {
-                        try {
-                            ch = await client.channels.fetch(commandChannelId) as TextChannel;
-                            if (ch) {
-                                await ch.send(`👻 Auto-Leave per inattività in <#${channel.id}>. Elaborazione avviata...`);
+                        // Try to get command channel for notifications (optional)
+                        let ch: TextChannel | undefined;
+                        if (commandChannelId) {
+                            try {
+                                ch = await client.channels.fetch(commandChannelId) as TextChannel;
+                                if (ch) {
+                                    await ch.send(t(getGuildLocale(guildId), 'session.autoLeft', {
+                                        channel: `<#${channel.id}>`,
+                                    }));
+                                }
+                            } catch (e) {
+                                console.warn(`⚠️ Command channel ${commandChannelId} is not reachable`);
                             }
-                        } catch (e) {
-                            console.warn(`⚠️ Impossibile accedere al canale comandi ${commandChannelId}`);
                         }
+                    } else {
+                        await disconnect(guildId);
                     }
-                    launchSessionProcessing(sessionId, guildId, ch?.id);
-                } else {
-                    await disconnect(guildId);
+                } catch (error) {
+                    console.error(`❌ Auto-leave failed for ${guildId}:`, error);
+                } finally {
+                    autoLeaveTimers.delete(guildId);
                 }
-                autoLeaveTimers.delete(guildId);
-            }, 60000);
+            }, config.sessionLifecycle.autoLeaveMs);
             autoLeaveTimers.set(guildId, timer);
         }
     } else {

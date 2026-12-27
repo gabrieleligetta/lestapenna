@@ -5,6 +5,9 @@
 
 import { getReconcileClient } from '../config';
 import { generateJson } from '../llm/generate';
+import { MERGE_NOT_IDENTITY } from '../prompts';
+import { isStrongNameEvidence } from './evidence';
+import { learnAlias } from './aliasMemory';
 import {
     EntityType,
     EntityIndex,
@@ -12,7 +15,6 @@ import {
     MatchCandidate,
     localMatch,
     isPlayerCharacter,
-    normalizeForIndex,
     getAllEntitiesOfType
 } from './entityIndex';
 
@@ -111,7 +113,10 @@ export async function batchReconcile(
             // No string match at all. If entity has a description and type supports aliases,
             // queue a full-scan (AI checks entire dossier). Otherwise mark as new.
             if (ALIAS_TYPES.includes(entity.type) && entity.description && entity.description.length > 20) {
-                const pool = getAllEntitiesOfType(index, entity.type).slice(0, 40);
+                // The whole dossier. Forty entries was a budget for a small window: past that the
+                // alias check simply could not see the entity it was meant to find, and reported
+                // "new" for something the campaign already knew.
+                const pool = getAllEntitiesOfType(index, entity.type);
                 if (pool.length > 0) {
                     fullScanCases.push({ entity, pool, index: i });
                     results.push({ originalName: entity.name, type: entity.type, matched: false, isNew: true, isPlayerCharacter: false, confidence: 0, reason: 'pending_full_scan' });
@@ -124,14 +129,10 @@ export async function batchReconcile(
 
         const topCandidate = candidates[0];
 
-        // Reasons that are SAFE to auto-merge (syntactic matches only)
-        const SAFE_AUTO_MERGE_REASONS = [
-            'exact_match',
-            'context_match',
-            'first_char_typo'
-        ];
-
-        const isSafeReason = SAFE_AUTO_MERGE_REASONS.some(r => topCandidate.reason.includes(r));
+        // Safe to auto-merge without asking a model: name evidence that stands on its own. Over the
+        // vocabulary `localMatch` mints, this is the same set the three reasons listed here used to
+        // name — exact_match, context_match, first_char_typo — and nothing else it can produce.
+        const isSafeReason = isStrongNameEvidence(topCandidate.reason);
 
         // High confidence match - accept without AI ONLY if it's a safe reason
         if (topCandidate.score >= 0.92 && isSafeReason) {
@@ -179,6 +180,9 @@ export async function batchReconcile(
 
             if (aiResult.matched && aiResult.matchedEntity) {
                 console.log(`[BatchReconcile] ✅ AI: "${aiResult.originalName}" → "${aiResult.matchedEntity.name}"`);
+                // The model was paid to answer this; keep the answer so the next
+                // session resolves the same spelling at step 0b, for free.
+                learnAlias(index.campaignId, aiResult.type, aiResult.matchedEntity, aiResult.originalName);
             } else {
                 console.log(`[BatchReconcile] 🆕 AI: "${aiResult.originalName}" is NEW`);
             }
@@ -201,6 +205,9 @@ export async function batchReconcile(
 
             if (aiResult.matched && aiResult.matchedEntity) {
                 console.log(`[BatchReconcile] ✅ Full-scan: "${aiResult.originalName}" → "${aiResult.matchedEntity.name}"`);
+                // This phase IS an alias detector — it reads the whole dossier looking
+                // for nicknames and titles. Its verdict belongs in the alias column.
+                learnAlias(index.campaignId, aiResult.type, aiResult.matchedEntity, aiResult.originalName);
             } else {
                 console.log(`[BatchReconcile] 🆕 Full-scan: "${aiResult.originalName}" is NEW`);
             }
@@ -232,8 +239,9 @@ async function batchAIConfirm(
             label: 'reconcile',
             system: "You are a D&D expert. Answer ONLY with valid JSON.",
             prompt,
-            maxTokensNative: 6000,
-            reasoningEffort: 'low'
+            // No cap: 6000 could compete with 'medium' thinking for the same budget on Ollama;
+            // the JSON schema bounds the shape.
+            reasoningEffort: 'medium'
         });
         const parsed: any = ai.parsed || { matches: [] };
 
@@ -274,6 +282,7 @@ For each new entity, determine whether it matches one of the existing entities l
 5. If the names are not phonetic variants of the SAME name, mark as NEW
 6. When in DOUBT, mark as NEW - duplicates are better than merging different entities!
 7. "Imperial Palace" is NOT "Central Palace" - they are DIFFERENT places even though both are palaces!
+${MERGE_NOT_IDENTITY}
 
 **ENTITIES TO RECONCILE:**
 `;
@@ -281,11 +290,11 @@ For each new entity, determine whether it matches one of the existing entities l
     cases.forEach((c, i) => {
         const typeLabel = c.entity.type.toUpperCase();
         prompt += `\n${i + 1}. [${typeLabel}] "${c.entity.name}"`;
-        if (c.entity.description) prompt += ` - ${c.entity.description.substring(0, 100)}`;
+        if (c.entity.description) prompt += ` - ${c.entity.description}`;
         prompt += `\n   CANDIDATES:`;
         c.candidates.forEach((cand, j) => {
             prompt += `\n   ${String.fromCharCode(65 + j)}. "${cand.entity.name}" (score: ${cand.score.toFixed(2)})`;
-            if (cand.entity.description) prompt += ` - ${cand.entity.description.substring(0, 80)}`;
+            if (cand.entity.description) prompt += ` - ${cand.entity.description}`;
         });
     });
 
@@ -370,6 +379,7 @@ RULES:
 1. Look only for CERTAIN aliases (same character, same place). When in doubt: null.
 2. A nickname like "The Witch" can be the healer "Ivonne" if the descriptions agree.
 3. Do NOT merge entities just because they are co-present in a scene.
+${MERGE_NOT_IDENTITY}
 
 `;
 
@@ -391,7 +401,7 @@ RULES:
         prompt += `DOSSIER ${type.toUpperCase()}:\n`;
         pool.forEach((e, i) => {
             prompt += `  ${i + 1}. ${e.name}${e.shortId ? ` [#${e.shortId}]` : ''}`;
-            if (e.description) prompt += `: ${e.description.substring(0, 80)}`;
+            if (e.description) prompt += `: ${e.description}`;
             prompt += '\n';
         });
 
@@ -400,7 +410,7 @@ RULES:
             const letter = String.fromCharCode(letterCode++);
             entityLetterMap.set(letter, { caseIdx: cases.indexOf(c), entity: c.entity, pool });
             prompt += `  ${letter}. "${c.entity.name}"`;
-            if (c.entity.description) prompt += ` — ${c.entity.description.substring(0, 100)}`;
+            if (c.entity.description) prompt += ` — ${c.entity.description}`;
             prompt += '\n';
         }
         prompt += '\n';
@@ -421,8 +431,9 @@ Use the number from the dossier (1-based) or null. Answer ONLY with valid JSON.`
             label: 'reconcile',
             system: 'You are a D&D expert. Answer ONLY with valid JSON.',
             prompt,
-            maxTokensNative: 10000,
-            reasoningEffort: 'low'
+            // No cap: 10000 could compete with 'medium' thinking for the same budget on Ollama;
+            // the JSON schema bounds the shape.
+            reasoningEffort: 'medium'
         });
         const parsed: any = ai.parsed || { matches: [] };
 
@@ -532,77 +543,6 @@ export async function reconcileArtifacts(
     const entities: EntityToReconcile[] = names.map(name => ({
         name,
         type: 'artifact' as const
-    }));
-
-    const results = await batchReconcile(index, entities, context);
-
-    const resultMap = new Map<string, ReconciliationResult>();
-    for (let i = 0; i < names.length; i++) {
-        resultMap.set(names[i], results[i]);
-    }
-
-    return resultMap;
-}
-
-/**
- * Reconcile a list of inventory items
- */
-export async function reconcileItems(
-    index: EntityIndex,
-    items: Array<{ name: string; description?: string }>,
-    context: ReconciliationContext = {}
-): Promise<Map<string, ReconciliationResult>> {
-    const entities: EntityToReconcile[] = items.map(item => ({
-        name: item.name,
-        type: 'item' as const,
-        description: item.description
-    }));
-
-    const results = await batchReconcile(index, entities, context);
-
-    const resultMap = new Map<string, ReconciliationResult>();
-    for (let i = 0; i < items.length; i++) {
-        resultMap.set(items[i].name, results[i]);
-    }
-
-    return resultMap;
-}
-
-/**
- * Reconcile a list of quest titles
- */
-export async function reconcileQuests(
-    index: EntityIndex,
-    quests: Array<{ title: string; description?: string }>,
-    context: ReconciliationContext = {}
-): Promise<Map<string, ReconciliationResult>> {
-    const entities: EntityToReconcile[] = quests.map(q => ({
-        name: q.title,
-        type: 'quest' as const,
-        description: q.description
-    }));
-
-    const results = await batchReconcile(index, entities, context);
-
-    const resultMap = new Map<string, ReconciliationResult>();
-    for (let i = 0; i < quests.length; i++) {
-        resultMap.set(quests[i].title, results[i]);
-    }
-
-    return resultMap;
-}
-
-/**
- * Reconcile a list of monster names
- */
-export async function reconcileMonsters(
-    index: EntityIndex,
-    names: string[],
-    context: ReconciliationContext = {}
-): Promise<Map<string, ReconciliationResult>> {
-    const entities: EntityToReconcile[] = names.map(name => ({
-        name,
-        type: 'monster' as const
     }));
 
     const results = await batchReconcile(index, entities, context);

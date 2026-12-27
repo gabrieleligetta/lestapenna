@@ -38,6 +38,7 @@ export function registerGuildLeaveHandler(client: Client) {
             return;
         }
 
+        // Not `guildAccess`: a server that lost its authorisation is still ours to erase.
         if (config.discord.devGuildId && guild.id !== config.discord.devGuildId) {
             log.info(`DEV_GUILD_ID active, ignoring guild ${guild.id}`);
             return;
@@ -68,13 +69,14 @@ export function registerGuildLeaveHandler(client: Client) {
             const result = await eraseGuildData(guild.id);
             if (result.failedPrefixes.length > 0) {
                 log.error(
-                    `Erasure of guild ${guild.id} is INCOMPLETE — data survives under: ` +
+                    `Erasure of guild ${guild.id} is INCOMPLETE, the janitor will retry — data survives under: ` +
                     result.failedPrefixes.join(', '),
                 );
             }
         } catch (error) {
             // Loud, because the alternative is believing data was deleted when it
-            // was not. A failure here needs a human, not a retry.
+            // was not. A failure here needs a human: what storage alone refused is already
+            // queued and retried, so this is the database transaction itself.
             log.error(`Erasure of guild ${guild.id} FAILED: data has NOT been deleted`, error as Error);
         }
     });

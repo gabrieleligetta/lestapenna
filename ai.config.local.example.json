@@ -12,9 +12,8 @@
   },
   "features": {
     "enableAiCorrection": false,
-    "enableAgenticSummary": false
-  },
-  "saas": {
-    "legacyGuildIds": ["YOUR_GUILD_ID_HERE"]
+    "enableAgenticSummary": false,
+    "_toolCalling": "json | code — 'code' makes the agent write one script instead of emitting tool calls (bard/agent/codeMode.ts)",
+    "toolCalling": "json"
   }
 }

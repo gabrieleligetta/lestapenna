@@ -7,7 +7,10 @@
  * so it reuses the same `ProviderRoute` (credentials mandatory), the same
  * credential-flagging wrapper, and the same cost log towards the monitor.
  *
- * Two transports, for the two providers that hold a BYOK key:
+ * Three transports. Two for the providers that hold a BYOK key, and one for the
+ * table's own computer — where `ollama` names the machine rather than the
+ * engine: text goes to Ollama there, pictures to a ComfyUI the owner installed,
+ * both through the one door the companion app opens.
  *  - **openai** — `images.generate`, billed in tokens like everything else there,
  *    and it reports them back in `usage`. With reference pictures it becomes
  *    `images.edit`: as far as that API is concerned, drawing *from* a picture is
@@ -27,15 +30,22 @@
  *   });
  */
 
+import { localNodeAxios as localNode } from '../ai/localTransport';
 import { toFile } from 'openai';
 import { monitor } from '../../monitor';
 import { getGeminiAi } from '../geminiNativeGenerate';
+import { createInteraction, generateContentOutputTokens, imageTokensOf, outputImageOf, usageFrom } from '../ai/geminiInteractions';
+import { geminiTransport, serviceTierFor } from '../ai/resolver';
 import { classifyProviderError, redactKeyLike } from '../ai/providerErrors';
 import { flagCredential } from '../ai/credentials';
 import type { ProviderRoute } from './generate';
+import { resolveRemoteMachine } from '../ai/transcription';
+import { gpuLeaseHeaders } from '../ai/gpuLease';
+import { buildComfyGraph, firstImageOf } from './comfyWorkflow';
 import {
-    MAX_REFERENCE_IMAGES,
+    MAX_REFERENCE_IMAGES_CEILING,
     buildVisualReferenceContract,
+    referenceLeadIn,
     needsHighInputFidelity,
     validateReferenceCapabilities,
     type ReferenceManifestEntry,
@@ -99,6 +109,16 @@ export interface GeneratedImageResult {
      */
     usage: { input: number; output: number; cached: number };
     imageCount: number;
+    /**
+     * The share of `usage.output` that was the picture, when the provider said so.
+     *
+     * Only the Interactions transport breaks output down by modality. Everywhere else
+     * this is absent, and absent is not zero: zero would claim the picture cost
+     * nothing, which is the answer this codebase keeps having to unlearn. Nothing
+     * prices from it yet — it is recorded so a per-token image rate can one day be
+     * compared against the per-image one on real runs.
+     */
+    imageTokens?: number | null;
     latencyMs: number;
 }
 
@@ -126,9 +146,19 @@ const OPENAI_SIZE: Record<ImageShape, '1024x1024' | '1024x1536' | '1536x1024'> =
     square: '1024x1024',
 };
 
-/** Gemini takes a ratio rather than a size, and picks the pixels itself. */
+/**
+ * Gemini takes a ratio rather than a size, and picks the pixels itself.
+ *
+ * `portrait` is 4:5 because that is the slot the card renders it in
+ * (`.entity-media`, `.entity-thumbnail--portrait`), and the slot crops with
+ * `object-fit: cover`. At 3:4 every generated portrait quietly lost about six
+ * per cent of its height — top and bottom — after it had already been paid for.
+ * OpenAI has no 4:5 in `OPENAI_SIZE` above and keeps 2:3, so a portrait drawn
+ * there still loses to the slot; that is a property of the provider, written
+ * down in `docs/AI-IMAGE-GENERATION.md` rather than hidden.
+ */
 const GEMINI_ASPECT_RATIO: Record<ImageShape, string> = {
-    portrait: '3:4',
+    portrait: '4:5',
     landscape: '16:9',
     square: '1:1',
 };
@@ -215,13 +245,15 @@ async function dispatchImage(params: GenerateImageParams): Promise<GeneratedImag
 
     const result = provider === 'gemini'
         ? await generateWithGemini(prepared, quality)
-        : await generateWithOpenAi(prepared, quality);
+        : provider === 'ollama'
+            ? await generateWithComfy(prepared, quality)
+            : await generateWithOpenAi(prepared, quality);
 
     const latencyMs = Date.now() - started;
 
     // Logged like every other call. On a per-image provider the token counts are
     // genuinely zero, and the euro figure is added later from the image count —
-    // see `calculateImageCost` in monitor/costs.ts.
+    // see `resolveImagePricing` in monitor/costs.ts.
     monitor.logAIRequestWithCost(
         params.label ?? 'image',
         provider,
@@ -238,11 +270,124 @@ async function dispatchImage(params: GenerateImageParams): Promise<GeneratedImag
 
 type TransportResult = Omit<GeneratedImageResult, 'provider' | 'model' | 'latencyMs'>;
 
+/**
+ * The table's own computer, drawing with the ComfyUI its owner installed.
+ *
+ * No `route.client`: there is no OpenAI-compatible endpoint behind a diffusion
+ * runtime, and pretending otherwise would mean inventing one. The address comes
+ * from where every other fact about that machine already comes from —
+ * `resolveRemoteMachine`, which also serves its status, its wake-up and its
+ * shutdown — so a table configures its PC once.
+ *
+ * Four calls, because that is what ComfyUI is: submit a graph, watch the queue,
+ * fetch the bytes. They cost nothing worth avoiding here — a picture is an
+ * `ai_job` that already runs for minutes, and the machine is on the tailnet.
+ */
+async function generateWithComfy(
+    params: GenerateImageParams,
+    quality: ImageQuality,
+): Promise<TransportResult> {
+    const { model, scope } = params.route;
+    const machine = resolveRemoteMachine(scope);
+    if (!machine) {
+        throw new Error('No computer is configured for this table: set its address in the AI settings');
+    }
+
+    // Which file that machine calls this model. Only it knows: the id is what
+    // the person picked in the select, the filename is what its disk holds.
+    const listed = await localNode.get(`${machine.url}/models`, {
+        timeout: machine.connectTimeoutMs,
+        headers: machine.authHeaders,
+    });
+    const entry = (listed.data?.models ?? []).find(
+        (candidate: any) => candidate?.kind === 'image' && candidate?.id === model,
+    );
+    if (!entry?.file) {
+        throw new Error(`${model} is not among the image models that computer offers`);
+    }
+
+    const graph = buildComfyGraph({
+        checkpoint: entry.file,
+        prompt: params.prompt,
+        shape: params.shape,
+        quality,
+    });
+
+    const queued = await localNode.post(`${machine.url}/image/prompt`, { prompt: graph }, {
+        timeout: machine.connectTimeoutMs,
+        // The lease taken before drawing: it proves the card is ours and renews
+        // it, so a long generation does not expire out from under itself.
+        headers: { ...machine.authHeaders, ...gpuLeaseHeaders() },
+    });
+    const promptId = queued.data?.prompt_id;
+    if (typeof promptId !== 'string') {
+        // ComfyUI answers `node_errors` when the graph names something this
+        // installation does not have — a missing custom node, a checkpoint that
+        // moved. That is a refusal of this request, not a broken machine.
+        throw new ImageRefusedError(
+            JSON.stringify(queued.data?.node_errors ?? queued.data?.error ?? 'the graph was not accepted').slice(0, 400),
+        );
+    }
+
+    const image = await waitForComfyImage(machine, promptId);
+    const bytes = await localNode.get(`${machine.url}/image/view`, {
+        params: { filename: image.filename, subfolder: image.subfolder, type: image.type },
+        timeout: machine.timeoutMs,
+        headers: machine.authHeaders,
+        responseType: 'arraybuffer',
+    });
+
+    return {
+        bytes: Buffer.from(bytes.data),
+        mimeType: 'image/png',
+        // Nobody is billed for this one: it ran on hardware the table owns. Zero
+        // here is a measured zero, not an unknown — which is why the catalogue
+        // marks these models `runsOnYourHardware` and leaves the price `null`.
+        usage: { input: 0, output: 0, cached: 0 },
+        imageCount: 1,
+    };
+}
+
+/** How long to keep asking before calling it stuck. A local diffusion run is minutes, not seconds. */
+const COMFY_POLL_INTERVAL_MS = 2000;
+
+async function waitForComfyImage(
+    machine: NonNullable<ReturnType<typeof resolveRemoteMachine>>,
+    promptId: string,
+): Promise<{ filename: string; subfolder: string; type: string }> {
+    const deadline = Date.now() + machine.timeoutMs;
+    while (Date.now() < deadline) {
+        const history = await localNode.get(`${machine.url}/image/history/${promptId}`, {
+            timeout: machine.connectTimeoutMs,
+            // Polling renews the lease too, which is what keeps a generation of
+            // several minutes from timing out its own hold on the card.
+            headers: { ...machine.authHeaders, ...gpuLeaseHeaders() },
+        });
+        const image = firstImageOf(history.data, promptId);
+        if (image) return image;
+
+        const status = (history.data as any)?.[promptId]?.status;
+        // A graph that failed mid-run leaves a completed entry with no images:
+        // waiting for the full timeout on something already finished would turn
+        // a bad prompt into a fifteen-minute hang.
+        if (status?.completed === true) {
+            throw new ImageRefusedError(
+                String(status?.status_str ?? 'the run finished without producing an image').slice(0, 400),
+            );
+        }
+        await new Promise(resolve => setTimeout(resolve, COMFY_POLL_INTERVAL_MS));
+    }
+    throw new Error(`The picture was not ready within ${Math.round(machine.timeoutMs / 1000)}s`);
+}
+
 /** The references that will actually be sent, in order and within the cap. */
 function takeReferences(params: GenerateImageParams): ResolvedReferenceImage[] {
     const references = params.referenceImages ?? [];
-    if (references.length > MAX_REFERENCE_IMAGES) {
-        throw new Error(`At most ${MAX_REFERENCE_IMAGES} reference images may be sent`);
+    // The per-model refusal is `validateReferenceCapabilities`, called by
+    // `dispatchImage` before this and by the estimate and the enqueue before
+    // that. What is left to catch here is a list no model could take.
+    if (references.length > MAX_REFERENCE_IMAGES_CEILING) {
+        throw new Error(`At most ${MAX_REFERENCE_IMAGES_CEILING} reference images may be sent`);
     }
     if (references.some(reference => reference.bytes.length === 0)) {
         throw new Error('A selected reference image is empty');
@@ -339,9 +484,75 @@ async function generateWithGemini(
     // Which call this model answers is not a preference: `models.list` reports
     // `predict` for the Imagen family and `generateContent` for the rest, and
     // asking the wrong one returns a 404 that looks like a withdrawn model.
-    return model.startsWith('imagen-')
-        ? generateWithImagen(ai, params)
+    if (model.startsWith('imagen-')) return generateWithImagen(ai, params);
+
+    // Imagen is deliberately not offered the Interactions transport: `models.list`
+    // does not report that family at all on a current key, so the path answers 404
+    // and porting it would be porting something nobody can call.
+    return geminiTransport(creds.scope) === 'interactions'
+        ? generateWithGeminiInteractions(params, quality)
         : generateWithGeminiContent(ai, params, quality);
+}
+
+/**
+ * The `gemini-*-image` family, through `interactions.create`.
+ *
+ * The same request, said in the other vocabulary — references first and the prompt
+ * last, for the reason written below — with one thing the other transport cannot
+ * give: `output_tokens_by_modality`, which separates the picture's tokens from the
+ * prose the model wrote around it. Until now an image cost was the per-image rate
+ * or nothing, because one output figure covering both could not be split.
+ */
+async function generateWithGeminiInteractions(
+    params: GenerateImageParams,
+    quality: ImageQuality,
+): Promise<TransportResult> {
+    const references = takeReferences(params);
+    const { creds, model } = params.route;
+    // Once: the resolver walks the guild and campaign settings rows to answer it.
+    const serviceTier = serviceTierFor(creds.scope);
+
+    const reply = await createInteraction(creds, {
+        model,
+        input: [
+            ...references.flatMap((reference, index) => ([
+                { type: 'text', text: referenceLeadIn(reference, index) },
+                {
+                    type: 'image',
+                    mime_type: reference.mimeType,
+                    data: reference.bytes.toString('base64'),
+                },
+            ])),
+            { type: 'text', text: params.prompt },
+        ],
+        // The transport asks for text as well as image, for the reason given in the
+        // `generateContent` twin: some models in this family answer an image-only
+        // request with a written description of the picture instead of the picture.
+        image: {
+            aspect_ratio: GEMINI_ASPECT_RATIO[params.shape],
+            image_size: GEMINI_IMAGE_SIZE[quality],
+        },
+        ...(serviceTier ? { serviceTier } : {}),
+        store: false,
+    });
+
+    const image = outputImageOf(reply);
+    if (!image) {
+        // A refusal arrives as a reply with no picture in it; the status is the
+        // closest thing to an explanation this API gives.
+        throw new ImageRefusedError(reply.status ?? 'the provider returned no image');
+    }
+
+    const spent = usageFrom(reply.usage);
+    return {
+        bytes: Buffer.from(image.data, 'base64'),
+        mimeType: image.mimeType,
+        usage: spent,
+        imageCount: 1,
+        // Null when the provider did not break the output down, which is a different
+        // answer from zero and has to stay one.
+        imageTokens: imageTokensOf(reply.usage),
+    };
 }
 
 /**
@@ -368,11 +579,7 @@ async function generateWithGeminiContent(
                 role: 'user',
                 parts: [
                     ...references.flatMap((reference, index) => ([
-                        {
-                            text: `Input image ${index + 1} follows. Allowed roles: ${reference.roles.join(', ')}.${
-                                reference.instruction ? ` Specific instruction: ${reference.instruction}` : ''
-                            }`,
-                        },
+                        { text: referenceLeadIn(reference, index) },
                         {
                             inlineData: {
                                 mimeType: reference.mimeType,
@@ -412,7 +619,7 @@ async function generateWithGeminiContent(
         mimeType: image.inlineData.mimeType ?? 'image/png',
         usage: {
             input: usage?.promptTokenCount ?? 0,
-            output: usage?.candidatesTokenCount ?? 0,
+            output: generateContentOutputTokens(usage),
             cached: usage?.cachedContentTokenCount ?? 0,
         },
         imageCount: 1,

@@ -2,7 +2,7 @@
  * Discord Helper Utilities
  */
 
-import { TextChannel, Message } from 'discord.js';
+import { TextChannel, Message, ChannelType, type Client, type Guild } from 'discord.js';
 
 /**
  * Splits a long text into chunks that fit within Discord's 2000 character limit.
@@ -72,31 +72,25 @@ export async function safeSend(channel: TextChannel, content: string): Promise<M
 }
 
 /**
- * Safely replies to a message, splitting if necessary.
- * First chunk is a reply, subsequent chunks are regular messages in the same channel.
+ * Where a message addressed to a whole guild should go.
+ *
+ * The system channel if the server has one, otherwise the first text channel
+ * the bot may actually both see and write in — checking both permissions,
+ * because a channel it can see and not post in is the one that silently
+ * swallows an onboarding message. `null` when there is no such channel, which
+ * the caller must say out loud rather than treat as sent.
+ *
+ * Written out twice, in `bootstrap/guildJoin.ts` and `bootstrap/ready.ts`, for
+ * the two halves of the same decision: the bot joining a server and the bot
+ * finding an unconfigured one at boot.
  */
-export async function safeReply(message: Message, content: string): Promise<Message[]> {
-    if (!content || content.trim().length === 0) return [];
-
-    const chunks = splitMessage(content, 1950);
-    const sentMessages: Message[] = [];
-
-    // First chunk is a reply
-    if (chunks.length > 0) {
-        sentMessages.push(await message.reply(chunks[0]));
-    }
-
-    // Subsequent chunks are normal messages
-    for (let i = 1; i < chunks.length; i++) {
-        if (chunks[i].trim().length > 0) {
-            // Check if channel is TextBased
-            if (message.channel && 'send' in message.channel) {
-                // @ts-ignore - We know it has send if it's a TextChannel-like
-                const msg = await message.channel.send(chunks[i]);
-                sentMessages.push(msg);
-            }
-        }
-    }
-
-    return sentMessages;
+export function firstWritableChannel(guild: Guild, client: Client): TextChannel | null {
+    if (guild.systemChannel) return guild.systemChannel;
+    const writable = guild.channels.cache
+        .filter(ch => ch.type === ChannelType.GuildText)
+        .filter(ch => {
+            const perms = ch.permissionsFor(client.user!);
+            return perms?.has('SendMessages') && perms?.has('ViewChannel');
+        });
+    return writable.size > 0 ? writable.first() as TextChannel : null;
 }

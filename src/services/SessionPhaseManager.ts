@@ -3,10 +3,14 @@
  */
 
 import { db } from '../db/client';
+// A failure reason is often a provider's own words, and providers echo the key
+// back inside them. Same guard `openIncident` puts on an incident detail.
+import { redactKeyLike } from '../bard/ai/providerErrors';
 
 export type SessionPhase =
     | 'IDLE'
     | 'RECORDING'
+    | 'MIXING'
     | 'PENDING_PAYMENT'
     | 'TRANSCRIBING'
     | 'CORRECTING'
@@ -25,7 +29,7 @@ const POST_TRANSCRIPT_PHASES: SessionPhase[] = [
 
 // Phases that can be recovered
 const RECOVERABLE_PHASES: SessionPhase[] = [
-    'RECORDING', 'TRANSCRIBING', 'CORRECTING', 'SUMMARIZING', 'VALIDATING',
+    'RECORDING', 'MIXING', 'TRANSCRIBING', 'CORRECTING', 'SUMMARIZING', 'VALIDATING',
     'INGESTING', 'SYNCING', 'PUBLISHING'
 ];
 
@@ -34,11 +38,13 @@ export interface SessionPhaseInfo {
     phase: SessionPhase;
     startedAt: number;
     guildId: string | null;
+    /** Why it stopped, for a phase that stopped. Null once it moves again. */
+    lastError?: string | null;
 }
 
 // All phases in order for progress display (matches actual execution order)
 const ALL_PHASES: SessionPhase[] = [
-    'RECORDING', 'PENDING_PAYMENT', 'TRANSCRIBING', 'CORRECTING', 'SUMMARIZING',
+    'RECORDING', 'MIXING', 'PENDING_PAYMENT', 'TRANSCRIBING', 'CORRECTING', 'SUMMARIZING',
     'INGESTING', 'VALIDATING', 'SYNCING', 'PUBLISHING', 'DONE', 'ERROR'
 ];
 
@@ -48,7 +54,7 @@ class SessionPhaseManagerImpl {
             SELECT COUNT(*) AS count
             FROM recordings
             WHERE session_id = ?
-            AND status IN ('PENDING', 'SECURED', 'QUEUED', 'PROCESSING', 'TRANSCRIBED', 'FAILED', 'ERROR')
+            AND status IN ('CAPTURING', 'PENDING', 'SECURED', 'QUEUED', 'PROCESSING', 'TRANSCRIBED', 'FAILED', 'ERROR')
         `).get(sessionId) as { count: number };
 
         return row.count > 0;
@@ -58,9 +64,12 @@ class SessionPhaseManagerImpl {
      * Updates the current processing phase for a session
      */
     setPhase(sessionId: string, phase: SessionPhase): void {
+        // Advancing clears the last failure: a session that moved on is no
+        // longer described by why it once stopped, and this is also what makes
+        // recovery drop the old reason without a second call.
         db.prepare(`
-            UPDATE sessions 
-            SET processing_phase = ?, phase_started_at = ?
+            UPDATE sessions
+            SET processing_phase = ?, phase_started_at = ?, last_error = NULL
             WHERE session_id = ?
         `).run(phase, Date.now(), sessionId);
 
@@ -89,22 +98,49 @@ class SessionPhaseManagerImpl {
     /**
      * Gets the current phase info for a session
      */
+    /**
+     * The mix, entered only from a phase before it. It used to have no phase of
+     * its own: a session sat at RECORDING for the whole mix, indistinguishable
+     * from a stuck one, and paged `sessions_stuck` as soon as it stopped, since
+     * RECORDING's clock started when the recording did (2026-09-30).
+     */
+    enterMixing(sessionId: string): void {
+        const current = this.getPhase(sessionId)?.phase;
+        if (!current || current === 'IDLE' || current === 'RECORDING') {
+            this.setPhase(sessionId, 'MIXING');
+        }
+    }
+
+    /**
+     * Transcription, entered only from a phase before it and never moved back
+     * from a later one. Called by every engine — the batch path used to leave
+     * the session at RECORDING until the correction worker moved it on.
+     */
+    enterTranscribing(sessionId: string): void {
+        const current = this.getPhase(sessionId)?.phase;
+        if (!current || current === 'IDLE' || current === 'RECORDING' || current === 'MIXING') {
+            this.setPhase(sessionId, 'TRANSCRIBING');
+        }
+    }
+
     getPhase(sessionId: string): SessionPhaseInfo | null {
         const row = db.prepare(`
-            SELECT session_id, processing_phase, phase_started_at, guild_id
+            SELECT session_id, processing_phase, phase_started_at, guild_id, last_error
             FROM sessions WHERE session_id = ?
         `).get(sessionId) as {
             session_id: string;
             processing_phase: string;
             phase_started_at: number;
             guild_id: string | null;
+            last_error: string | null;
         } | undefined;
 
         return row ? {
             sessionId: row.session_id,
             phase: row.processing_phase as SessionPhase,
             startedAt: row.phase_started_at || 0,
-            guildId: row.guild_id
+            guildId: row.guild_id,
+            lastError: row.last_error,
         } : null;
     }
 
@@ -160,8 +196,9 @@ class SessionPhaseManagerImpl {
             return null;
         }
 
-        // If we crashed during recording (disconnect hang), treat as transcription start
-        if (currentPhase === 'RECORDING') {
+        // If we crashed during recording (disconnect hang) or the mix, treat as
+        // transcription start — that path mixes first, unless the master exists.
+        if (currentPhase === 'RECORDING' || currentPhase === 'MIXING') {
             return 'TRANSCRIBING';
         }
 
@@ -180,6 +217,27 @@ class SessionPhaseManagerImpl {
         }
 
         return null;
+    }
+
+    /**
+     * Whether the boot scan may put this session back in line.
+     *
+     * The scan reads the recordings directory and the non-terminal rows, so it
+     * finds sessions that are deliberately at rest. A DONE one resumes only when
+     * a transcript is genuinely missing, since re-running it re-posts the recap
+     * and re-syncs its entities. One given up after the owner deadline keeps its
+     * recordings non-terminal on purpose, and re-queuing it restarted the whole
+     * wait on every deploy: it comes back when the repair lands
+     * (`parkedWorkResume`) or when somebody resumes it.
+     */
+    resumesAtBoot(sessionId: string): boolean {
+        const info = this.getPhase(sessionId);
+        if (info?.phase === 'ERROR' && (
+            info.lastError?.startsWith('BLOCKED_GAVE_UP')
+            || info.lastError?.startsWith('TRANSCRIPTION_HOLES')
+        )) return false;
+        if (info?.phase !== 'DONE') return true;
+        return this.getRecoveryStartPhase(sessionId, 'DONE') !== null;
     }
 
     /**
@@ -202,10 +260,10 @@ class SessionPhaseManagerImpl {
     markFailed(sessionId: string, reason: string): void {
         console.error(`[Phase] ❌ ${sessionId} FAILED: ${reason}`);
         db.prepare(`
-            UPDATE sessions 
-            SET processing_phase = 'ERROR', phase_started_at = ?
+            UPDATE sessions
+            SET processing_phase = 'ERROR', phase_started_at = ?, last_error = ?
             WHERE session_id = ?
-        `).run(Date.now(), sessionId);
+        `).run(Date.now(), redactKeyLike(reason).slice(0, 500), sessionId);
     }
 
     /**
@@ -218,20 +276,6 @@ class SessionPhaseManagerImpl {
             WHERE session_id = ?
         `).run(sessionId);
         console.log(`[Phase] 🔄 ${sessionId}: Reset to IDLE`);
-    }
-
-    /**
-     * Checks if a session is stuck (been in same phase for too long)
-     * Default timeout: 2 hours
-     */
-    isStuck(sessionId: string, timeoutMs: number = 2 * 60 * 60 * 1000): boolean {
-        const info = this.getPhase(sessionId);
-        if (!info || info.phase === 'IDLE' || info.phase === 'DONE') {
-            return false;
-        }
-
-        const elapsed = Date.now() - info.startedAt;
-        return elapsed > timeoutMs;
     }
 }
 

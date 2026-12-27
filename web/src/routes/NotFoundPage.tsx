@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useT } from '../i18n';
 import { Icon } from '../components/icons';
 
@@ -12,11 +12,24 @@ import { Icon } from '../components/icons';
  */
 export function NotFoundPage() {
     const t = useT();
+    const { pathname } = useLocation();
+    const navigate = useNavigate();
+    const campaign = pathname.match(/^\/guilds\/([^/]+)\/campaigns\/([^/]+)/);
+    const campaignPath = campaign
+        ? `/guilds/${campaign[1]}/campaigns/${campaign[2]}`
+        : null;
+    const canGoBack = typeof window.history.state?.idx === 'number'
+        && window.history.state.idx > 0;
     return (
-        <div className="status status-error state-view" role="alert">
+        <div className="status status-error state-view">
             <Icon name="error" className="state-view__icon" />
             <h1>{t.errors.notFound}</h1>
-            <Link to="/guilds">{t.nav.servers}</Link>
+            <p className="status-hint">{t.errors.notFoundHint}</p>
+            <div className="not-found-actions">
+                {canGoBack && <button type="button" onClick={() => navigate(-1)}>{t.common.back}</button>}
+                {campaignPath && <Link to={campaignPath}>{t.nav.overview}</Link>}
+                <Link to="/guilds">{t.nav.servers}</Link>
+            </div>
         </div>
     );
 }

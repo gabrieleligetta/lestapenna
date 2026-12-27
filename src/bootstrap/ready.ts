@@ -1,4 +1,5 @@
-import { Client, TextChannel, ChannelType } from 'discord.js';
+import { Client, ActivityType } from 'discord.js';
+import { firstWritableChannel } from '../utils/discordHelper';
 import { execFile } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -6,21 +7,20 @@ import { randomUUID as uuidv4 } from 'crypto';
 import { monitor, startMemoryMonitor } from '../monitor';
 import { startJanitor } from '../services/janitor';
 import { startModelCatalogRefresh } from '../services/modelCatalogRefresh';
+import { startRagSweepScheduler } from '../services/ragSweepScheduler';
 import { startWorker } from '../workers';
 import { startFinalizationWorker } from '../services/sessionFinalization';
 import { processRunsWorkers } from '../services/processRole';
 import {
-    checkStorageUsage,
-} from '../services/backup';
-import { uploadToOracle } from '../services/backup';
-import { initIdentityGuard } from '../utils/identity';
-import {
     createSession,
     addRecording,
-    updateRecordingStatus,
     getRecording,
     findSessionByTimestamp,
     getCampaigns,
+    isTombstoned,
+    getCampaignById,
+    getCampaignLocationById,
+    getSessionCampaignId,
     createCampaign,
     getUnprocessedRecordings,
     resetUnfinishedRecordings,
@@ -35,12 +35,23 @@ import { deleteActiveSession, resetRecordingState } from '../state/sessionState'
 import { sendLanguageSelectThenWelcome, markGuildAsWelcomed, hasBeenWelcomed } from './guildJoin';
 import { enqueueSessionFinalization, enqueueSessionProcessing } from '../services/sessionProcessing';
 import { startOperationalAlerts } from '../services/operationalHealth';
+import { startResourceIncidentNotifier } from '../services/resourceIncidentNotifier';
+import { startParkedWorkResume } from '../services/parkedWorkResume';
+import { startResourceChangeWorker } from '../services/resourceChangeWorker';
+import { isRawSegmentKey } from '../services/segmentSink';
+import { guildAccess, isGuildServed } from '../utils/guildAccess';
 
 // Note: recoverOrphanedFiles and processOrphanedSessionsSequentially were local. Moving here.
 
 export function registerReadyHandler(client: Client) {
     client.once('ready', async () => {
         console.log(`✅ Bot online: ${client.user?.tag}`);
+
+        // Same purpose as every other bot's "Listening to Spotify" line: point
+        // at the site from a spot people actually look. Custom activity text is
+        // never clickable for a bot account — that hover-link is a platform
+        // integration, not something a bot token can opt into.
+        client.user?.setActivity('lestapenna.quest', { type: ActivityType.Watching });
 
         // Log DEV_GUILD_ID / IGNORE_GUILD_IDS status
         if (config.discord.devGuildId) {
@@ -50,15 +61,24 @@ export function registerReadyHandler(client: Client) {
         } else {
             console.log(`🌐 [PROD MODE] Rispondo a tutti i server`);
         }
+        const unauthorised = client.guilds.cache.filter(guild => guildAccess(guild.id) === 'unauthorised');
+        if (unauthorised.size > 0) {
+            console.log(`🔒 [Accesso] Non autorizzati (ALLOWED_GUILD_IDS): ${[...unauthorised.keys()].join(', ')}`);
+        }
 
-        await checkStorageUsage();
+        // No storage check at boot any more. It used to sum every bucket in the
+        // operator's tenancy against Oracle's free tier, which after BYOB is
+        // neither our storage nor our number: each table's usage is counted on
+        // its own bucket, shown on its own settings page, and acted on by its
+        // own janitor.
 
         // 📊 Print last 5 sessions table
         printRecentSessions();
 
-        initIdentityGuard();
-
-        if (processRunsWorkers()) startWorker();
+        if (processRunsWorkers()) {
+            startWorker();
+            startResourceChangeWorker();
+        }
         startFinalizationWorker(client);
 
         // execFile rather than exec: the argument is fixed here, but `exec`
@@ -76,8 +96,15 @@ export function registerReadyHandler(client: Client) {
         monitor.startIdleMonitoring();
         startMemoryMonitor();
         startOperationalAlerts(client);
+        startResourceIncidentNotifier(client);
+        startParkedWorkResume(client);
         startJanitor(client);
         startModelCatalogRefresh();
+        // Entities go dirty from the web, from Discord and from the AI between sessions, and
+        // until now only the end of an ingestion ever cleared them: «somebody will run the
+        // sync» had stopped being true years ago. This only queues the work — it runs as a
+        // job like every other paid one, so its cost is visible where the others are.
+        startRagSweepScheduler();
 
         // Any slot belonged to the process that just died. Clear admission
         // state before accepting commands; incomplete sessions are recovered
@@ -96,9 +123,21 @@ export function registerReadyHandler(client: Client) {
         // Merge recovered sessions and database orphans
         const allPendingSessions = [...new Set([...recoveredSessionIds, ...orphanSessionIds])];
 
-        if (allPendingSessions.length > 0) {
-            console.log(`📦 Trovati ${allPendingSessions.length} sessioni pendenti (Recovered + DB Orphans).`);
-            await enqueueOrphanedSessions(allPendingSessions);
+        // A restart must not wake a session that is at rest on purpose — one
+        // already DONE, or one given up waiting for a repair. The rule lives in
+        // the phase manager, beside the other recovery rules.
+        const pendingSessions = allPendingSessions.filter(sessionId => {
+            if (sessionPhaseManager.resumesAtBoot(sessionId)) return true;
+            console.warn(
+                `[Recovery] ${sessionId} is not re-queued at boot (DONE, or given up waiting for a repair). `
+                + 'Recovered fragments are registered and archived; $rebuild or a resume folds them in.',
+            );
+            return false;
+        });
+
+        if (pendingSessions.length > 0) {
+            console.log(`📦 Trovati ${pendingSessions.length} sessioni pendenti (Recovered + DB Orphans).`);
+            await enqueueOrphanedSessions(pendingSessions);
         } else {
             console.log('✅ Nessun lavoro in sospeso trovato.');
         }
@@ -116,15 +155,7 @@ async function notifyUnconfiguredGuilds(client: Client): Promise<void> {
     let notifiedCount = 0;
 
     for (const [guildId, guild] of guilds) {
-        // DEV_GUILD_ID: If set, only handle that specific guild
-        if (config.discord.devGuildId && guildId !== config.discord.devGuildId) {
-            continue;
-        }
-
-        // IGNORE_GUILD_IDS: Skip these guilds
-        if (config.discord.ignoreGuildIds.includes(guildId)) {
-            continue;
-        }
+        if (!isGuildServed(guildId)) continue;
 
         const cmdChannelId = getGuildConfig(guildId, 'cmd_channel_id');
 
@@ -136,23 +167,7 @@ async function notifyUnconfiguredGuilds(client: Client): Promise<void> {
             }
 
             // Server not configured - send welcome message
-            let targetChannel: TextChannel | null = null;
-
-            if (guild.systemChannel) {
-                targetChannel = guild.systemChannel;
-            } else {
-                // Find first text channel we have permission to send to
-                const textChannels = guild.channels.cache
-                    .filter(ch => ch.type === ChannelType.GuildText)
-                    .filter(ch => {
-                        const perms = ch.permissionsFor(client.user!);
-                        return perms?.has('SendMessages') && perms?.has('ViewChannel');
-                    });
-
-                if (textChannels.size > 0) {
-                    targetChannel = textChannels.first() as TextChannel;
-                }
-            }
+            const targetChannel = firstWritableChannel(guild, client);
 
             if (targetChannel) {
                 try {
@@ -283,26 +298,22 @@ async function recoverIncompleteSessions(): Promise<void> {
 
 
 async function recoverOrphanedFiles(): Promise<string[]> {
-    const recordingsDir = path.join(__dirname, '..', '..', 'recordings'); // Adjusted path: src/bootstrap -> ../../recordings
-    // index.ts was in src/. recordings in root/recordings?
-    // index.ts: path.join(__dirname, '..', 'recordings') -> src/../recordings = root/recordings.
-    // bootstrap/ready.ts: __dirname is src/bootstrap.
-    // So ../../recordings is correct.
+    const recordingsDir = config.paths.recordingsDir;
 
     if (!fs.existsSync(recordingsDir)) return [];
 
     const files = fs.readdirSync(recordingsDir);
-    const mp3Files = files.filter(f => f.endsWith('.mp3'));
+    const audioFiles = files.filter(isRawSegmentKey);
 
-    if (mp3Files.length === 0) return [];
+    if (audioFiles.length === 0) return [];
 
-    console.log(`🔍 Scansione file orfani in corso (${mp3Files.length} file trovati)...`);
+    console.log(`🔍 Scansione file orfani in corso (${audioFiles.length} file trovati)...`);
     let recoveredCount = 0;
     const affectedSessionIds = new Set<string>();
 
-    for (const file of mp3Files) {
+    for (const file of audioFiles) {
         const filePath = path.join(recordingsDir, file);
-        const match = file.match(/^(.+)-(\d+)\.mp3$/);
+        const match = file.match(/^(.+)-(\d+)\.(?:ogg|flac|mp3|pcm)$/i);
         if (!match) continue;
 
         const userId = match[1];
@@ -310,6 +321,22 @@ async function recoverOrphanedFiles(): Promise<string[]> {
 
         const existing = getRecording(file);
         if (existing) continue;
+
+        /*
+         * Thrown away on purpose: leave it thrown away.
+         *
+         * A deleted fragment keeps its local copy — the delete removes the row and the
+         * archived audio, not the file the bot recorded — so without this the scan finds
+         * it, cannot see a row, and recovers it back into the session it was removed
+         * from. Measured on a real table: 78 fragments marked as hallucinations, emptied
+         * from the bin, standing in the transcript again after the next restart. The
+         * local copy goes now, so the question is not asked a third time.
+         */
+        if (isTombstoned(file)) {
+            console.log(`🪦 ${file}: cancellato di proposito, non lo recupero.`);
+            try { fs.unlinkSync(filePath); } catch { }
+            continue;
+        }
 
         if (Date.now() - timestamp < 300000) continue;
 
@@ -337,17 +364,28 @@ async function recoverOrphanedFiles(): Promise<string[]> {
             createSession(sessionId, recoveryGuildId, recoveryCamp!.id);
         }
 
-        addRecording(sessionId, file, filePath, userId, timestamp);
+        /*
+         * With the session's own context, not three nulls.
+         *
+         * An orphan found by this scan belongs to an evening that has a campaign, a place
+         * and a year; registering it without them left rows whose location, character and
+         * year stayed empty for good — the shape that made session 20's lost fragments
+         * unreadable even after they were found.
+         */
+        const recoveredCampaignId = getSessionCampaignId(sessionId);
+        const recoveredPlace = recoveredCampaignId ? getCampaignLocationById(recoveredCampaignId) : null;
+        const recoveredYear = recoveredCampaignId ? getCampaignById(recoveredCampaignId)?.current_year ?? null : null;
+        addRecording(
+            sessionId,
+            file,
+            filePath,
+            userId,
+            timestamp,
+            recoveredPlace?.macro || null,
+            recoveredPlace?.micro || null,
+            recoveredYear,
+        );
         affectedSessionIds.add(sessionId);
-
-        try {
-            const uploaded = await uploadToOracle(filePath, file, sessionId);
-            if (uploaded) {
-                updateRecordingStatus(file, 'SECURED');
-            }
-        } catch (err) {
-            console.error(`[Recovery] Fallimento upload per ${file}:`, err);
-        }
 
         recoveredCount++;
     }

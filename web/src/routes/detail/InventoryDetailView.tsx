@@ -17,6 +17,7 @@ import {
 import { useLocale, useT } from '../../i18n';
 import { EntityDetailHeader } from '../../components/EntityDetailHeader';
 import { formatCellValue } from '../entityConfig';
+import { DescriptionOwnership } from '../../components/DescriptionOwnership';
 
 const CATEGORIES = Object.keys(CATEGORY_ICONS) as InventoryCategory[];
 
@@ -128,6 +129,7 @@ export function InventoryDetailView({
                         <section className="inventory-detail__prose">
                             <h2>{t.fields.description}</h2>
                             <p>{item.description}</p>
+                            <DescriptionOwnership isManual={item.description_is_manual} />
                         </section>
                     )}
                     {item.notes && (

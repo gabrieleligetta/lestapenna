@@ -12,9 +12,9 @@ export const helpCommand: Command = {
     aliases: [],
     requiresCampaign: false,
     usage: [
-        { usage: '$help', descriptionKey: 'help.usage.help.base' },
-        { usage: '$help sessione', descriptionKey: 'help.usage.help.category' },
-        { usage: '$help npc', descriptionKey: 'help.usage.help.command' },
+        { usage: '/help', descriptionKey: 'help.usage.help.base' },
+        { usage: '/help sessione', descriptionKey: 'help.usage.help.category' },
+        { usage: '/help npc', descriptionKey: 'help.usage.help.command' },
     ],
 
     async execute(ctx: CommandContext): Promise<void> {

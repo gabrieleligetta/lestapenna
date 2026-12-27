@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useEntityMutations } from '../api/hooks';
-import type { CrudEntityType, EventMutation, HistoryEvent } from '../api/types';
+import type { EventEditableType, EventMutation, HistoryEvent } from '../api/types';
 import { useT } from '../i18n';
 import { Modal } from './Modal';
 
@@ -36,7 +36,7 @@ export function EventEditorModal({
     open: boolean;
     onClose: (saved?: boolean) => void;
     campaignId: string;
-    entityType: CrudEntityType;
+    entityType: EventEditableType;
     entityId: string;
     event: HistoryEvent | null;
     weighted: boolean;
@@ -47,6 +47,7 @@ export function EventEditorModal({
     const [eventType, setEventType] = useState('NOTE');
     const [moral, setMoral] = useState('0');
     const [ethical, setEthical] = useState('0');
+    const [reputation, setReputation] = useState('0');
 
     useEffect(() => {
         if (!open || !event) return;
@@ -54,6 +55,7 @@ export function EventEditorModal({
         setEventType(event.event_type || 'NOTE');
         setMoral(String(event.moral_weight ?? 0));
         setEthical(String(event.ethical_weight ?? 0));
+        setReputation(String(event.reputation_change_value ?? 0));
         setError(null);
     }, [open, event, setError]);
 
@@ -72,6 +74,9 @@ export function EventEditorModal({
         if (weighted) {
             mutation.moral_weight = clampWeight(moral);
             mutation.ethical_weight = clampWeight(ethical);
+        }
+        if (entityType === 'factions') {
+            mutation.reputation_change_value = Math.max(-50, Math.min(50, Math.trunc(Number(reputation) || 0)));
         }
         const saved = await updateEvent(entityId, event.id, mutation);
         if (saved !== null) onClose(true);
@@ -135,6 +140,21 @@ export function EventEditorModal({
                         </div>
                         <p className="field-hint">{t.events.weightHint}</p>
                     </>
+                )}
+
+                {entityType === 'factions' && (
+                    <label>
+                        <span>{t.reputation.label} (−50…+50)</span>
+                        <input
+                            type="number"
+                            inputMode="numeric"
+                            min={-50}
+                            max={50}
+                            value={reputation}
+                            disabled={busy}
+                            onChange={(input) => setReputation(input.currentTarget.value)}
+                        />
+                    </label>
                 )}
 
                 {error && <p role="alert" className="form-error">{error}</p>}

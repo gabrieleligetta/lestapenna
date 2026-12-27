@@ -2,8 +2,50 @@ import type { TarotArcanum } from '../components/tarot';
 
 // Shape shared by every locale file — add new keys here first (mirrors the
 // bot's own convention: src/i18n/locales/en.ts is the source of types there).
+/** One store's words: what it is, where its two keys hide, and its own fields. */
+export interface StorageProviderCopy {
+    description: string;
+    accessKeyId: string;
+    secret: string;
+    fields: Record<string, { label: string; hint?: string }>;
+}
+
 export interface Messages {
+    resourceProtection: {
+        recoveringTitle: string;
+        changeActions: Record<'replace' | 'remove' | 'disable' | 'migrate', string>;
+        migrationBody: string;
+        dependencies: string;
+        resume: string;
+        cancelChange: string;
+        cancelConfirm: string;
+        changeStates: Record<string, string>;
+        degradedTitle: string;
+        degradedBody: string;
+        /** The account behind a correct key is empty: a payment, not a repair. */
+        degradedQuota: string;
+        /** A key that exists and the provider will not take. */
+        degradedAuth: string;
+        /** The bucket's own key was refused. */
+        degradedStorageAuth: string;
+        /** The bucket named in the settings is not there any more. */
+        degradedBucket: string;
+        maintenanceTitle: string;
+        maintenanceBody: string;
+        repair: string;
+        /** «Go and look» during maintenance: nothing is broken there. */
+        follow: string;
+        /** How a finished change ended, in the hour after it ended. */
+        outcome: { completed: string; stopped: string; cancelled: string };
+        continueReading: string;
+        aiResource: (provider: string) => string;
+        storageResource: string;
+    };
     common: {
+        /** Said, in red, on a page a member may read but not change. */
+        manageServerOnly: string;
+        /** Badge on a setting that works but has not been proven on enough tables. */
+        experimental: string;
         loading: string;
         error: string;
         retry: string;
@@ -12,6 +54,11 @@ export interface Messages {
         next: string;
         logout: string;
         search: string;
+        sortBy: string;
+        ascending: string;
+        descending: string;
+        noResults: string;
+        clearFilters: string;
         all: string;
         yes: string;
         no: string;
@@ -32,12 +79,18 @@ export interface Messages {
         seeAll: string;
         language: string;
         skipToContent: string;
+        /** The scope seal: what the button that opens the switcher promises. */
+        switchScope: string;
+        /** Falls back for the account menu before the session answers with a name. */
+        account: string;
         sections: {
+            server: string;
             campaign: string;
-            adventure: string;
+            chronicle: string;
             company: string;
             world: string;
-            treasures: string;
+            /** The campaign's own settings, apart from its story. */
+            manage: string;
         };
     };
     theme: {
@@ -56,7 +109,6 @@ export interface Messages {
         /** Accessible name of the bar itself. */
         label: string;
         tagline: string;
-        donate: string;
         /** Accessible name of a donation button, naming the platform it opens. */
         donateOn: (platform: string) => string;
         /** Title of the donation item while the channel is not open yet. */
@@ -75,14 +127,37 @@ export interface Messages {
         done: string;
         failed: string;
         /** A restart killed it mid-flight; it may already have been charged. */
+        retrying: (attempt: number) => string;
         interrupted: string;
+        /**
+         * One line per `error_kind`, so a failure is explained in the viewer's
+         * language instead of by whatever text the provider happened to return.
+         * `internal` has none on purpose: there is nothing useful to promise.
+         */
+        errorRefused: string;
+        errorReference: string;
+        errorNotConfigured: string;
+        errorProvider: string;
+        errorStorage: string;
         discarded: string;
+        cancel: string;
+        cancelled: string;
+        /** Runs a failed job again — the person's call, and their account. */
+        retry: string;
+        retryConfirm: string;
+        retryConfirmCharged: (cost: string) => string;
+        actionFailed: string;
         expired: string;
         kind: {
             image: string;
+            scene: string;
             appearance: string;
             'quest-audit': string;
+            'faction-rebuild': string;
             'character-bio': string;
+            ask: string;
+            'embedding-reindex': string;
+            'rag-sweep': string;
         };
     };
     errors: {
@@ -90,6 +165,7 @@ export interface Messages {
         forbidden: string;
         forbiddenHint: string;
         notFound: string;
+        notFoundHint: string;
         /**
          * The AI provider was busy or unreachable. Nothing here is broken and
          * there is nothing to configure: the answer is to click again.
@@ -102,15 +178,43 @@ export interface Messages {
         cta: string;
     };
     guilds: {
+        /** Why a deck carries a red mark: that server cannot record yet. */
+        needsSetup: string;
         title: string;
         subtitle: string;
         empty: string;
         manage: string;
+        /** How many campaigns a server's deck holds. */
+        deckCampaigns: (count: number) => string;
+    };
+    guildSettings: {
+        nav: string;
+        title: string;
+        intro: string;
+        deckTitle: string;
+        deckIntro: string;
+        elsewhereTitle: string;
+        elsewhereIntro: string;
+    };
+    deck: {
+        motifLabel: string;
+        groundLabel: string;
+        metalLabel: string;
+        /** «Automatic (the moon)» — the option says what it would give. */
+        automatic: (drawn: string) => string;
+        automaticShort: string;
+        motifs: Record<'sun' | 'moon' | 'star', string>;
+        metals: Record<'gold' | 'silver', string>;
+        /** The six grounds, named for whoever cannot see the swatch. */
+        grounds: string[];
+        cardGroundHint: string;
     };
     campaigns: {
         title: string;
         active: string;
         empty: string;
+        /** The mark on a campaign whose setup is not finished. */
+        needsSetup: string;
     };
     overview: {
         year: string;
@@ -118,6 +222,9 @@ export interface Messages {
         party: string;
         lastSession: string;
         noSession: string;
+        openSession: string;
+        partyEmpty: string;
+        partyEmptyCta: string;
         counts: {
             sessions: string;
             openQuests: string;
@@ -135,6 +242,11 @@ export interface Messages {
         archiveSubtitle: string;
         archivePagination: string;
         empty: string;
+        archiveWorking: string;
+        archiveFailed: string;
+        archiveChronicleAwaited: string;
+        archiveAudioDegraded: string;
+        transcriptAwaited: string;
         untitled: string;
         openSession: string;
         sessionNumber: (number: number) => string;
@@ -144,24 +256,112 @@ export interface Messages {
         index: string;
         brief: string;
         chronicle: string;
+        chronicleAwaited: string;
+        sessionEnd: (number: number) => string;
+        continuesIn: string;
         participants: string;
         references: string;
         notes: string;
         media: string;
         audio: string;
         audioUnavailable: string;
+        fragmentAudioUnavailable: string;
+        /** The mix answering for a fragment retention pruned. */
+        fragmentFromMaster: string;
+        /** The audio of this session exists only on a disk that gets emptied. */
+        fragmentsLostForever: (count: number) => string;
+        fragmentsNotArchived: (count: number) => string;
+        fragmentsBlocked: (count: number) => string;
+        playRecording: string;
+        pauseRecording: string;
+        recordingPosition: string;
         transcript: string;
-        transcriptSubtitle: string;
         showTranscript: string;
+        downloadRecording: string;
         backToSession: string;
         transcriptEmpty: string;
+        suspectSummary: (count: number) => string;
+        suspectReason: (reason: string) => string;
+        transcriptFilter: { all: string; clean: string; suspect: string; listen: string; skipped: string };
+        /** Why a rule threw a line away, from the pipeline's own reason. */
+        skippedReason: (reason: string) => string;
+        /** The verdict on a discarded line heard as real: it goes back into the transcript. */
+        restoreFragment: string;
+        /** Summary of what is flagged to be listened to: the grey zone and the random sample. */
+        listenSummary: (count: number) => string;
+        /** Name of the seal on a line whose fragment a person listened to and found real. */
+        verifiedSeal: string;
+        /** Withdraws a «real» verdict given by mistake. */
+        undoVerdict: string;
+        /** How many lines one verdict settles, when its fragment holds more than one phrase. */
+        fragmentLines: (count: number) => string;
+        /** Which of the two cuts of the evening the timeline is drawn on. */
+        transcriptCut: { label: string; scene: string; place: string };
+        placeCount: (count: number) => string;
+        keepFragment: string;
+        /** The same verdict on a line nobody doubted: listened to, and real. */
+        verifyFragment: string;
+        /** A fragment no engine could read: shown in the timeline where it was spoken. */
+        lostFragment: string;
+        writeFragment: string;
+        /** Putting right words a line already has, as opposed to filling in a blank. */
+        correctLine: string;
+        writeFragmentPlaceholder: string;
+        writeFragmentSave: string;
+        writeFragmentCancel: string;
+        deleteFragment: string;
+        deleteFragmentTitle: string;
+        deleteFragmentQuestion: string;
+        deleteFragmentConsequences: string;
+        deleteAllSuspect: string;
+        deleteAllSuspectTitle: string;
+        deleteAllSuspectQuestion: (count: number) => string;
         unknownSpeaker: string;
-        beginningOfChronicle: string;
+        /** The transcript's own apparatus: the tools laid beside the document. */
+        unnamedPlace: string;
+        hoursMinutes: (hours: number, minutes: number) => string;
+        lineCount: (count: number) => string;
+        voiceCount: (count: number) => string;
+        sceneCount: (count: number) => string;
+        sessionBar: string;
+        sceneJump: (place: string, at: string) => string;
+        searchTranscript: string;
+        searchMinimum: string;
+        matchCount: (current: number, total: number) => string;
+        noMatches: string;
+        previousMatch: string;
+        nextMatch: string;
+        voicesLabel: string;
+        nothingShown: string;
+        clearFilters: string;
+        transcriptHelp: string;
+        lineActionsHint: string;
+        listenFrom: string;
+        stopListening: string;
+        listenFragment: string;
         endOfChronicle: string;
         /** Act count on the session badge row. */
         acts: (count: number) => string;
         /** Token count on the session badge row; the figure arrives already formatted for the locale. */
         tokens: (formatted: string) => string;
+        /** Diary page-flip controls. */
+        pageNavigation: string;
+        jumpToSection: string;
+        turnHint: string;
+        previousPageHint: string;
+        nextPageHint: string;
+        previousPage: string;
+        nextPage: string;
+        pageOf: (current: number, total: number) => string;
+        pagesOf: (from: number, to: number, total: number) => string;
+        /** Chronicle-events page: same facts the Discord publish and the recap email show. */
+        worldAndFactions: string;
+        reputationChanges: string;
+        characterGrowth: string;
+        partyAlignment: string;
+        worldEvents: string;
+        npcMoments: string;
+        artifactEvents: string;
     };
     statuses: {
         OPEN: string;
@@ -184,9 +384,6 @@ export interface Messages {
         ESCAPED: string;
     };
     quests: {
-        newQuest: string;
-        editQuest: string;
-        deleteQuest: string;
         confirmDelete: (title: string) => string;
         cancel: string;
         save: string;
@@ -200,7 +397,6 @@ export interface Messages {
         dismiss: string;
         auditHistory: string;
         auditing: string;
-        auditDone: (count: number) => string;
         /** The audit now runs on its own; the corner card reports the outcome. */
         auditStarted: string;
         types: {
@@ -227,9 +423,6 @@ export interface Messages {
         estimatedCost: string;
         pricingUnavailable: string;
         localProviderCost: string;
-        exchangeEcb: string;
-        exchangeStale: string;
-        exchangeUnavailable: string;
         disclaimer: string;
         confirm: string;
         runningAction: string;
@@ -250,6 +443,9 @@ export interface Messages {
     timeline: {
         subtitle: string;
         unknownYear: string;
+        /** The party's own present, drawn among the events. */
+        now: string;
+        nowHint: string;
         types: {
             WAR: string;
             POLITICS: string;
@@ -270,6 +466,9 @@ export interface Messages {
         cursed: string;
         category: string;
         allCategories: string;
+        allSessions: string;
+        depleted: string;
+        showDepleted: string;
         saveCategory: string;
         categorySaved: string;
         categories: {
@@ -283,17 +482,76 @@ export interface Messages {
             OTHER: string;
         };
     };
+    scenes: {
+        nav: string;
+        title: string;
+        intro: string;
+        promptLabel: string;
+        promptPlaceholder: string;
+        shape: string;
+        shapes: { landscape: string; portrait: string; square: string };
+        generate: string;
+        gallery: string;
+        galleryLoadError: string;
+        mentionsLoadError: string;
+        empty: string;
+        untitled: string;
+        kept: string;
+        deleteTitle: string;
+        deleteMessage: string;
+        kind: string;
+        invented: string;
+        happened: string;
+        /** Shown once, the moment a first `@mention` silently flips `kind` to
+         *  "happened" for someone who may not be looking at that select. */
+        happenedAutoHint: string;
+        recordsFound: (count: number) => string;
+        recordsEmpty: string;
+        fromSessions: (sessions: string) => string;
+        /** Under the preview, where three choices are open at once. */
+        reviewHint: string;
+        redraw: string;
+        /** Names the two actions that buy another picture. */
+        tryAgain: string;
+        redrawing: string;
+        correct: string;
+        correcting: string;
+        noMatches: string;
+        discardTitle: string;
+        discardMessage: string;
+        correctTitle: string;
+        correctHint: string;
+        correctLabel: string;
+        correctPlaceholder: string;
+        discarded: string;
+
+    };
+    looks: {
+        title: string;
+        intro: string;
+        empty: string;
+        pictures: string;
+        newTitle: string;
+        editTitle: string;
+        nameLabel: string;
+        picturesHint: string;
+        upload: string;
+        deleteTitle: string;
+        deleteMessage: string;
+        originalHint: string;
+    };
     media: {
+        /** Visible AI Act Art. 50 label on a picture an image model drew. */
+        aiBadge: string;
+        aiBadgeTitle: string;
         image: string;
+        imageActions: string;
+        manageTitle: string;
         upload: string;
         replace: string;
         remove: string;
         confirmRemove: string;
         cancel: string;
-        altText: string;
-        focalX: string;
-        focalY: string;
-        saveDetails: string;
         uploadHint: string;
         /** Shown next to every file picker: uploads are not screened, so the rights are the uploader's to hold. */
         rightsHint: string;
@@ -315,6 +573,10 @@ export interface Messages {
          */
         generateTitle: string;
         generateHint: string;
+        advancedTitle: string;
+        advancedSummary: (count: number) => string;
+        sourceTitle: string;
+        sourceHint: string;
         modeAuto: string;
         modeAutoHint: string;
         modePrompt: string;
@@ -323,6 +585,24 @@ export interface Messages {
         modeMixedHint: string;
         promptLabel: string;
         promptPlaceholder: string;
+        mentionInsert: string;
+        mentionHint: string;
+        mentionNeedsAnalysis: string;
+        mentionKind: {
+            character: string;
+            npc: string;
+            location: string;
+            artifact: string;
+            monster: string;
+            faction: string;
+            party: string;
+            look: string;
+        };
+        castTitle: string;
+        castImage: string;
+        castText: string;
+        castNameOnly: string;
+        castAnalyses: (count: number) => string;
         generate: string;
         regenerate: string;
         generating: string;
@@ -331,14 +611,18 @@ export interface Messages {
         keep: string;
         keeping: string;
         discard: string;
+        /** Said after refusing a picture: the panel looks unchanged, so nothing else would. */
+        discarded: string;
         generatedWith: (provider: string, model: string) => string;
         generatedFrom: string;
         actualCost: (cost: string) => string;
         costUnknown: string;
-        noImageModel: string;
         /** Which record the picture was drawn from — the analysed one, or the weaker fallback. */
         drawnFromDossier: string;
         drawnWithoutDossier: string;
+        drawnFromReferences: string;
+        needsLikeness: string;
+        needsPrompt: string;
         referencesUsed: (count: number) => string;
 
         /** The gallery: an entity holds several pictures, one of which the sheet shows. */
@@ -357,6 +641,8 @@ export interface Messages {
          */
         shot: string;
         shotHint: string;
+        /** Why pose, light and background disappear when a reference sheet is chosen. */
+        sheetHint: string;
         framing: string;
         pose: string;
         light: string;
@@ -390,6 +676,8 @@ export interface Messages {
         title: string;
         hint: string;
         appearance: string;
+        face: string;
+        equipment: string;
         personality: string;
         empty: string;
         analyze: string;
@@ -397,7 +685,6 @@ export interface Messages {
         analyzing: string;
         analyzed: string;
         notRecorded: string;
-        keptManual: string;
         manualBadge: string;
         staleBadge: string;
         staleHint: string;
@@ -416,10 +703,6 @@ export interface Messages {
         fromSession: (session: string) => string;
         analyzedWith: (provider: string, model: string) => string;
         edit: string;
-        appearanceLabel: string;
-        personalityLabel: string;
-        appearancePlaceholder: string;
-        personalityPlaceholder: string;
         save: string;
         saving: string;
         saved: string;
@@ -456,12 +739,18 @@ export interface Messages {
         instruction: string;
         instructionPlaceholder: string;
         autoSelect: string;
+        autoSelectHint: string;
+        alwaysUsed: string;
+        /** The badge on the picture a subject's own name resolves to. */
+        defaultLookFor: (mention: string) => string;
+        presetApply: string;
+        presetSave: string;
+        presetSaved: string;
+        presetNamePlaceholder: string;
+        presetPartial: string;
         editDefaults: string;
         saveDefaults: string;
         defaultsSaved: string;
-        moveUp: string;
-        moveDown: string;
-        selectedManifest: string;
         referenceLimit: string;
         artDirection: string;
         artDirectionHint: string;
@@ -470,6 +759,8 @@ export interface Messages {
     /** Column headers and detail-view labels. Until now these were English literals in every locale. */
     fields: {
         id: string;
+        /** Checkbox label: this description is mine, the AI must not rewrite it. */
+        descriptionIsManual: string;
         name: string;
         title: string;
         type: string;
@@ -511,6 +802,7 @@ export interface Messages {
         create: string;
         edit: string;
         delete: string;
+        actions: string;
         save: string;
         saving: string;
         cancel: string;
@@ -520,12 +812,23 @@ export interface Messages {
         deleteCascade: string;
         irreversible: string;
         deleted: (name: string) => string;
-        deleteReport: (history: number, fragments: number) => string;
+        /** The empty choice of a session select. */
+        noSession: string;
         listHint: string;
         fieldRequired: (field: string) => string;
         fieldTooLong: (field: string, max: number) => string;
         fieldNotInteger: (field: string) => string;
         fieldOutOfRange: (field: string, min: number, max: number) => string;
+        /**
+         * Who keeps this entity's description up to date.
+         *
+         * Saving one used to mark it hand-written every time, which took the entity away from
+         * the AI permanently and said nothing about it. The badge answers «who owns this text»
+         * on the card; the checkbox in the editor is the only place it can be decided.
+         */
+        descriptionByAi: string;
+        descriptionByHand: string;
+        descriptionOwnershipHint: string;
     };
     /** Editing the history: description, type and weight on the alignment. */
     events: {
@@ -539,10 +842,11 @@ export interface Messages {
         weightHint: string;
         /** Heading of the delta shown on the event row. */
         alignmentImpact: string;
-        noImpact: string;
         /** Compact axis labels on an event's badge. */
         moralShort: string;
         ethicalShort: string;
+        /** Prefix of a member's action shown on a faction's timeline; corrected on the member's page. */
+        memberAction: string;
         recalculated: string;
     };
     /** Long-term memory (RAG) linked to an entity. */
@@ -595,13 +899,57 @@ export interface Messages {
             CHAOTIC_EVIL: string;
         };
     };
+    /** How a member is affiliated to a faction — the `AffiliationRole` enum. */
+    factionRoles: {
+        LEADER: string;
+        MEMBER: string;
+        ALLY: string;
+        ENEMY: string;
+        CONTROLLED: string;
+        HQ: string;
+        PRESENCE: string;
+        HOSTILE: string;
+        PRISONER: string;
+    };
+    factionMembers: {
+        places: string;
+        add: string;
+        addPlace: string;
+        editRole: string;
+        remove: string;
+        confirmRemove: (name: string) => string;
+        kind: string;
+        search: string;
+        choose: string;
+        noResults: string;
+        role: string;
+        notes: string;
+        /** Why a hand-set membership is marked: sessions leave it alone. */
+        manual: string;
+    };
+    factionRebuild: {
+        title: string;
+        action: string;
+        started: string;
+        running: string;
+        noFragments: string;
+        scope: (count: number) => string;
+        member: string;
+        reputation: string;
+        fragment: string;
+    };
     party: {
         groupAlignment: string;
+        /** The one campaign-scoped seat that narrates instead of owning a PC. */
+        campaignDm: string;
         members: string;
         /** Where the group alignment came from — the party faction, or the campaign fallback. */
         fromFaction: string;
         fromCampaign: string;
         noBio: string;
+        /** Empty roster. It points at the sheet below, because this is the page the
+         *  bot names when it refuses to record for want of a character name. */
+        noMembers: string;
     };
     reputation: {
         label: string;
@@ -709,11 +1057,15 @@ export interface Messages {
         noDuplicates: string;
         /** Toggle to enable semantic (embedding-based) duplicate detection. */
         semanticToggle: string;
+        /** List-page button: ask the server which records look like duplicates. */
+        findDuplicates: string;
+        /** Under the finder's title: these are proposals, nothing merges from here. */
+        duplicatesHint: string;
+        /** On each proposed group: open it in the merge wizard. */
+        reviewCluster: string;
         /** Review step heading. */
         review: string;
         reviewHint: string;
-        /** "Pick the survivor" legend. */
-        survivorPick: string;
         survives: string;
         dies: string;
         historyEvents: (count: number) => string;
@@ -729,8 +1081,6 @@ export interface Messages {
         confirmSummary: string;
         /** Warning when a drop is manual (is_manual=1). */
         manualWarning: string;
-        /** First-click merge button (morphs to confirm). */
-        mergeBtn: string;
         /** Second-click confirm button. */
         confirmMerge: string;
         cancel: string;
@@ -747,16 +1097,6 @@ export interface Messages {
         reportBio: string;
         viewSurvivor: string;
         error: string;
-        /** Loading text while detecting duplicates. */
-        detecting: string;
-        /** Checkbox label: merge this duplicate into the survivor. */
-        mergeThis: string;
-        /** Merge button with count of selected drops. */
-        mergeBtnCount: (count: number) => string;
-        /** State label: member neither survivor nor selected to merge. */
-        leftAlone: string;
-        /** Cluster header summary: total records · to-merge count. */
-        clusterSummary: (total: number, toMerge: number) => string;
         /** Disabled-merge hint when no drop is selected. */
         selectAtLeastOne: string;
         /** Empty state when fewer than 2 entities were selected from the list. */
@@ -785,17 +1125,19 @@ export interface Messages {
         /** Diff counts. */
         eventsRepointed: (count: number) => string;
         relationsPreserved: (count: number) => string;
+        reportMedia: (count: number) => string;
         relationRepointed: string;
         relationDeduplicated: string;
         ragWillDelete: (count: number) => string;
         ragWillConsolidate: (count: number) => string;
         ragWillRewrite: (count: number) => string;
         ragWillKeep: (count: number) => string;
-        keptSeparate: string;
         /** Success report: survivor renamed. */
         reportRenamed: (from: string, to: string) => string;
     };
     bard: {
+        /** AI Act Art. 50(1): whoever chats is told it is a machine. */
+        aiDisclosure: string;
         title: string;
         navLabel: string;
         /** Empty state, before the first conversation exists. */
@@ -803,6 +1145,7 @@ export interface Messages {
         newConversation: string;
         conversations: string;
         noConversations: string;
+        searchConversations: string;
         untitled: string;
         emptyThread: string;
         selectConversation: string;
@@ -824,9 +1167,9 @@ export interface Messages {
         /** Always-visible price line above the composer. */
         /** Provider and model the spend goes to, shown before sending. */
         costLine: (provider: string, model: string) => string;
+        costVaries: string;
         charged: (cost: string) => string;
         answeredBy: (model: string) => string;
-        errorBusy: string;
         errorProvider: string;
     };
     /**
@@ -839,7 +1182,6 @@ export interface Messages {
         sectionTitle: string;
         sectionIntro: string;
         arcanumLabel: string;
-        coverLabel: string;
         coverHint: string;
         chooseCover: string;
         replaceCover: string;
@@ -847,18 +1189,52 @@ export interface Messages {
         removeCoverConfirm: string;
         coverSaved: string;
         coverAlt: (name: string) => string;
-        /** The card of one campaign, read out as a whole: name and arcanum. */
-        cardOf: (name: string, arcanum: string) => string;
         arcana: Record<TarotArcanum, string>;
     };
     campaignAdmin: {
         settingsTitle: string;
+        /** The row of tabs the campaign settings are divided into. */
+        tabs: {
+            campaign: string;
+            members: string;
+            card: string;
+            images: string;
+        };
+        /** The world is filled in on the campaign's setup page, not here. */
+        worldTitle: string;
+        worldElsewhere: string;
+        worldEdit: string;
+        /** The two things this page does decide: what the AI may do at this table. */
+        aiHereTitle: string;
+        aiHereIntro: string;
+        /** The section that says which campaign the next session records into. */
+        activeTitle: string;
+        activeYes: string;
+        activeOther: string;
+        activeNone: string;
+        activate: string;
+        activateHint: string;
         settingsNav: string;
         name: string;
         language: string;
         languageHint: string;
+        /** The empty entry of the spoken-language select: it is asked, not guessed. */
+        languageChoose: string;
         year: string;
+        macroLocation: string;
+        macroLocationHint: string;
+        microLocation: string;
+        microLocationHint: string;
+        yearZeroPlaceholder: string;
+        /** The calendar's origin, asked when the campaign is created. */
+        originEvent: string;
+        originEventHint: string;
+        originYear: string;
+        originYearHint: string;
         partyName: string;
+        /** How many sit at this table, the one running it included. */
+        expectedPlayers: string;
+        expectedPlayersHint: string;
         autoCharacterUpdate: string;
         autoCharacterUpdateHint: string;
         save: string;
@@ -869,8 +1245,6 @@ export interface Messages {
         membersEmpty: string;
         roleMaster: string;
         rolePlayer: string;
-        promote: string;
-        demote: string;
         removeMember: string;
         removeMemberConfirm: (who: string) => string;
         masterOnly: string;
@@ -884,7 +1258,6 @@ export interface Messages {
         createTitle: string;
         createCta: string;
         createIntro: string;
-        createSubmit: string;
         emptyCta: string;
     };
     characterSheet: {
@@ -893,23 +1266,74 @@ export interface Messages {
         race: string;
         class: string;
         biography: string;
-        biographyHint: string;
+        biographyOwnershipHint: string;
+        joinBeforeCreate: string;
         save: string;
         create: string;
         none: string;
         manualBadge: string;
+        /** Heading and explanation when the viewer runs the table: a master has no
+         *  player character, and the name is only how their lines are attributed. */
+        masterTitle: string;
+        masterHint: string;
+        /** Your own address for the recap, and the two lines the master needs. */
+        email: string;
+        emailHint: string;
         regenerate: string;
-        regenerateHint: string;
-        noHistory: string;
+        regenerating: string;
         regenerated: string;
+        /** A player can hold several characters here: one played now, the rest their past. */
+        statusRetired: string;
+        statusDead: string;
+        statusInactive: string;
+        makeCurrent: string;
+        bringBack: string;
+        bringBackHint: string;
+        mineTitle: string;
+        mineHint: string;
+        minePlaying: string;
+        editSheet: string;
+        /** Names the character the death/retirement buttons act on. */
+        succeedFor: (name: string) => string;
+        /** Ending the character you play; creating the next is a separate choice. */
+        succeed: string;
+        succeedHint: string;
+        succeedTitle: string;
+        succeedDead: string;
+        succeedRetired: string;
+        succeedConfirm: (name: string) => string;
+        succeeded: string;
+    };
+
+    /** Bringing somebody to a table already under way. */
+    invite: {
+        button: string;
+        title: string;
+        intro: string;
+        appLabel: string;
+        appHint: string;
+        discordLabel: string;
+        discordHint: string;
+        /** Shown instead of the Discord link when the bot may not create one. */
+        discordMissing: string;
+        copy: string;
+        copied: string;
     };
     aiSettings: {
         title: string;
+        /** The row of tabs this page is divided into. Short: they are labels, not sentences. */
+        tabs: {
+            keys: string;
+            models: string;
+            transcription: string;
+            storage: string;
+            costs: string;
+            phases: string;
+        };
         nav: string;
         intro: string;
         notReady: string;
         ready: string;
-        manageOnly: string;
         keysTitle: string;
         keysIntro: string;
         keyPlaceholder: string;
@@ -918,33 +1342,45 @@ export interface Messages {
         /** Shown under a Gemini key: Google's free tier trains on what it receives. */
         freeTierTrainingWarning: string;
         saveKey: string;
+        rotateKey: string;
+        rotationProbeWarning: string;
         removeKey: string;
         removeKeyConfirm: (provider: string) => string;
         testKey: string;
+        /** The probe call this button makes is real and billed, same as
+         *  rotationProbeWarning describes for a candidate key — this is the
+         *  disclosure for testing one already saved. */
+        testKeyCostNote: string;
+        /** A stored key is not selectable until its verification succeeds. */
+        keyVerificationRequired: string;
         testOk: string;
         testAuthFailed: string;
         testQuotaExhausted: string;
+        /** Link text for the provider's own billing page. Never the raw URL. */
+        openBillingConsole: string;
         testUnreachable: string;
         testUndecryptable: string;
         localNoKey: string;
         modelsTitle: string;
         modelsIntro: string;
+        /** Accessible name for a contextual explanation trigger. */
+        explain: (subject: string) => string;
+        modelsHelp: string;
         tierQuality: string;
         tierQualityHint: string;
+        tierQualityHelp: string;
         tierFast: string;
         tierFastHint: string;
+        tierFastHelp: string;
         provider: string;
-        /**
-         * A provider the table has no key for.
-         *
-         * It stays in the select, disabled: hiding it means nobody ever learns
-         * it was an option.
-         */
-        providerNeedsKey: (provider: string) => string;
-        /** Link next to a blocked select, straight to that provider's key field. */
-        providerAddKey: (provider: string) => string;
-        /** A stored key that last answered with a refusal or an exhausted quota. */
-        providerKeyTroubled: string;
+        providerHelp: string;
+        chooseVerifiedProvider: string;
+        /** The model select's own «nothing chosen yet» entry. */
+        chooseModel: string;
+        noVerifiedProvider: string;
+        verifiedProvidersOnly: string;
+        /** Why a keyless provider is in a list that says "verified only". */
+        ollamaNeedsNoKey: string;
         /**
          * The two groups sitting on different providers.
          *
@@ -954,19 +1390,35 @@ export interface Messages {
          */
         mixedProviders: (quality: string, fast: string) => string;
         model: string;
+        modelHelp: string;
         modelCustom: string;
         recommended: string;
-        useDefault: string;
         save: string;
         saved: string;
         effectiveTitle: string;
         effectiveIntro: string;
         phase: string;
+        /** What a newly-created campaign on this server starts with, in plain terms. */
+        defaultsTitle: string;
+        defaultsIntro: string;
+        defaultsQuality: (provider: string, model: string) => string;
+        defaultsFast: (provider: string, model: string) => string;
+        defaultsImage: (provider: string, model: string) => string;
+        defaultsImageNone: string;
         campaignTitle: string;
         campaignIntro: string;
+        campaignLink: string;
+        campaignNav: string;
         manageLink: string;
         advancedTitle: string;
         advancedIntro: string;
+        /** The two halves of the advanced section: how it is written, and with what. */
+        advancedTabs: {
+            flow: string;
+            models: string;
+        };
+        /** Shown under the merged Analyst+Writer row when the explicit cache couples them. */
+        cacheSharedNote: string;
         /** Indexing is not overridable here: it is pinned to the campaign and changed by a reindex. */
         embeddingElsewhere: string;
 
@@ -1000,8 +1452,26 @@ export interface Messages {
             bio_batch: string;
             moral_reassessment: string;
         };
+        /**
+         * What actually spends on a phase, for the four that are not obvious.
+         *
+         * A name says what a phase *is*; it does not say that pressing "Scena"
+         * bills the analyst, which is what someone reading this table wants to
+         * know before they change a model. The phases with no line here are the
+         * session pipeline and nothing else.
+         */
+        phaseUses: {
+            metadata: string;
+            analyst: string;
+            chat: string;
+            image: string;
+        };
+        /**
+         * Only the providers actually offered. A provider that is supported but
+         * not on the list is named by `UNOFFERED_PROVIDER_NAMES` in
+         * `components/aiLabels.ts` instead — trade names, not translations.
+         */
         providerNames: {
-            openai: string;
             gemini: string;
             ollama: string;
         };
@@ -1011,10 +1481,22 @@ export interface Messages {
         /** A rate we do not know. Never rendered as zero. */
         priceUnknown: string;
         onYourHardware: string;
+        /**
+         * Said only when the weights alone exceed the machine's free memory —
+         * never the reverse, which the weights cannot establish on their own.
+         */
+        modelTooBig: string;
+        /** What the table's machine is, so a size next to it means something. */
+        nodeHardware: (accelerator: string, free: string) => string;
+        /** The machine answered, but reports no graphics card. */
+        nodeNoGpu: (cpu: string) => string;
         perMillionTokens: (input: string, output: string) => string;
         contextWindow: (tokens: string) => string;
         catalogRefreshed: (when: string) => string;
         catalogCurated: string;
+        modelsLive: string;
+        modelsCached: string;
+        modelsUnreachable: string;
         /** Cost of this phase alone, on a session of the given length. */
         estimateFor: (cost: string, hours: string) => string;
         estimateUnknown: string;
@@ -1026,8 +1508,189 @@ export interface Messages {
         /** The model that draws entity portraits, and its per-picture rate. */
         imageTitle: string;
         imageIntro: string;
+        imageHelp: string;
         imageNone: string;
         perImage: (price: string) => string;
+        /** The thinking level, per phase, for the providers whose level a table may set. */
+        reasoningEffort: string;
+        reasoningDefault: string;
+        reasoningLow: string;
+        reasoningMedium: string;
+        reasoningHigh: string;
+        reasoningMax: string;
+        /** The level in one word, for the column of the summary table. */
+        reasoningShort: (level: string) => string;
+        reasoningInForce: (level: string) => string;
+        localTuning: string;
+        localTuningHint: string;
+        temperature: string;
+        contextTokens: string;
+        temperatureInForce: (value: number) => string;
+        contextInForce: (tokens: number) => string;
+    };
+
+    /**
+     * The table's own object store, and the deletion policy that comes with it.
+     *
+     * BYOB: the recordings and the generated images live on storage the table
+     * owns, so the words here have to be honest about two things a settings page
+     * does not usually say — that this software will delete from somebody else's
+     * account, and that refusing to let it is a choice with consequences.
+     */
+    /** The two managed changes — the archive and a provider key — as wizards. */
+    changeWizard: {
+        cancel: string;
+        stepDestination: string;
+        stepProvider: string;
+        stepKey: string;
+        stepConfirm: string;
+        needSecret: string;
+        needStorageMode: string;
+        needKey: string;
+        needProvider: string;
+        /** The box on the storage page that opens the archive wizard. */
+        storageTitle: string;
+        storageBody: string;
+        storageCta: string;
+        destinationIntro: string;
+        keyIntro: string;
+        fromTo: (from: string, to: string) => string;
+        /** Same bucket, new secret: a key rotation, with nothing to copy. */
+        sameLocation: string;
+        copyPlan: (size: string, objects: number) => string;
+        copyPlanUnknown: string;
+        sourceKept: string;
+        storageModeTitle: string;
+        storageModes: Record<'copy' | 'keep_readonly' | 'detach', { label: string; description: string }>;
+        detachWarning: (exclusive: number, conflicts: number) => string;
+        emptyBucket: string;
+        startChange: string;
+        startRotation: string;
+        /** The box on the keys page that opens the credential wizard. */
+        keyTitle: string;
+        keyBody: string;
+        keyCta: string;
+        providerIntro: string;
+        keyPasteIntro: string;
+        keyReview: (provider: string) => string;
+        keyDrain: string;
+        keyRetained: string;
+        startKey: string;
+    };
+    storage: {
+        title: string;
+        nav: string;
+        intro: string;
+        /** Shown when nothing is configured: recording cannot start at all. */
+        notConfigured: string;
+        providerLabel: string;
+        providerHelp: string;
+        /** «10 GB free» beside a provider in the list. */
+        freeTier: (gb: number) => string;
+        noFreeTier: string;
+        cardRequired: string;
+        noCardRequired: string;
+        openConsole: string;
+        bucketLabel: string;
+        bucketPlaceholder: string;
+        accessKeyIdLabel: string;
+        accessKeyIdHint: string;
+        secretLabel: string;
+        secretPlaceholder: string;
+        secretConfigured: (hint: string) => string;
+        secretMissing: string;
+        endpointResolved: (url: string) => string;
+        /** Which single piece is still missing, and which step holds it. */
+        stillNeeded: {
+            provider: string;
+            bucket: string;
+            accessKey: string;
+        };
+        saving: string;
+        savedAutomatically: string;
+        /** The cleanup policy is decided, not typed: this is the press that records it. */
+        janitorDecide: string;
+        saveSecret: string;
+        removeSecret: string;
+        removeSecretConfirm: string;
+        test: string;
+        testOk: string;
+        testAuthFailed: string;
+        testBucketInvalid: string;
+        testUnreachable: string;
+        testUndecryptable: string;
+        /** The janitor switch: what it does, and what switching it off means. */
+        janitorApply: string;
+        janitorTitle: string;
+        janitorIntro: string;
+        janitorEnabled: string;
+        janitorDisabled: string;
+        janitorEnableConfirm: string;
+        janitorDisableConfirm: string;
+        janitorAlwaysRuns: string;
+        quotaLabel: string;
+        quotaHelp: string;
+        retentionLabel: string;
+        retentionHelp: string;
+        retentionForever: string;
+        decidedBy: (who: string, when: string) => string;
+        usageTitle: string;
+        usage: (used: string, objects: number) => string;
+        usageOfQuota: (percent: string) => string;
+        usageNearQuota: string;
+        /** Recordings that have not reached the bucket yet. */
+        backlogTitle: string;
+        /** Simply queued: nothing is wrong and nobody has to do anything. */
+        backlogWaiting: (count: number) => string;
+        /** A provider's free daily allowance is spent; it resumes at a known time. */
+        backlogCapped: (count: number, when: string) => string;
+        /** Nothing will retry these until somebody fixes the archive. */
+        backlogBlocked: (count: number) => string;
+        usageUnknown: string;
+        previousTitle: string;
+        previousIntro: string;
+        previousReplaced: (when: string) => string;
+        previousStatusFallback: string;
+        previousStatusActive: string;
+        previousStatusDetached: string;
+        previousExclusiveUnknown: string;
+        previousDetach: string;
+        previousReattach: string;
+        previousDetachConfirm: string;
+        inventoryMissing: string;
+        inventoryRunning: string;
+        inventoryRebuild: string;
+        inventoryOwned: (objects: number, size: string) => string;
+        inventoryCopies: (exclusive: number, probable: number, confirmed: number, conflicts: number) => string;
+        inventoryUnassigned: (objects: number) => string;
+        /**
+         * What each store is called in this language, keyed by the registry's
+         * own id.
+         *
+         * The provider list is server-side data on purpose — a contributor adds
+         * a store by adding an entry — so the words that describe it arrive in
+         * English. They are looked up here and fall back to what the server
+         * sent, which keeps «add a provider without touching the UI» true while
+         * translating the six that ship.
+         */
+        providers: Record<string, StorageProviderCopy>;
+        /** Refusals from the storage endpoint, by the code it sends with them. */
+        errors: {
+            providerUnknown: string;
+            bucketRequired: string;
+            bucketInvalid: string;
+            accessKeyRequired: string;
+            fieldRequired: (field: string) => string;
+            fieldNotAllowed: (field: string, value: string) => string;
+            endpointInvalid: (address: string) => string;
+            endpointScheme: string;
+            endpointNotHttps: string;
+            endpointWrongHost: (provider: string) => string;
+            endpointPrivate: string;
+            quotaInvalid: string;
+            quotaRequired: string;
+            retentionInvalid: (max: string) => string;
+        };
     };
 
     /** The transcription model for one campaign. The engine belongs to the server. */
@@ -1037,6 +1700,7 @@ export interface Messages {
         engine: string;
         engineRemote: string;
         engineCloud: string;
+        engineBatch: string;
         engineNone: string;
         engineHint: string;
         model: string;
@@ -1053,8 +1717,22 @@ export interface Messages {
     transcription: {
         title: string;
         intro: string;
+        destinationTitle: string;
+        destRemote: string;
+        destRemoteHint: string;
+        destRemoteNoAsr: string;
+        machineNotConfigured: string;
+        destGemini: string;
+        destGeminiHint: string;
+        destOpenai: string;
+        destOpenaiHint: string;
+        geminiModeTitle: string;
+        batchTierHint: string;
+        batchPaidConfirm: string;
+        geminiFreePriceHint: string;
+        experimental: string;
+        configureRemote: string;
         engineRemote: string;
-        engineRemoteHint: string;
         engineCloud: string;
         engineCloudHint: string;
         engineNone: string;
@@ -1069,8 +1747,6 @@ export interface Messages {
         wake: string;
         testOk: string;
         testUnreachable: string;
-        testUnauthorized: string;
-        testNotConfigured: string;
         shutdown: string;
         shutdownHint: string;
         wakeTitle: string;
@@ -1078,14 +1754,61 @@ export interface Messages {
         wakeMethod: string;
         macAddress: string;
         macAddressHint: string;
+        /** The model select label for the "own machine" destination — distinct
+         *  from cloudModel below, which labels the cloud-destination select. */
+        model: string;
+        /** The machine being off is its normal state, not an error: a choice
+         *  made now still saves once it answers again. */
+        pcOff: string;
+        pcUnauthorized: string;
+        /** Let lesta-penna-ai-server use its own WHISPER_MODEL setting. */
+        machineModelDefault: string;
         cloudModel: string;
         cloudModelHint: string;
+        cloudConcurrency: string;
+        cloudConcurrencyHint: string;
+        engineBatch: string;
+        engineBatchHint: string;
+        batchModel: string;
+        batchModelHint: string;
         pricePerMinute: (usd: string) => string;
         priceUnknown: string;
         sessionEstimate: (hours: string, usd: string) => string;
         freeOnOwnMachine: string;
         save: string;
         saved: string;
+    };
+    sessionProcessing: {
+        title: string;
+        pausedTitle: string;
+        retry: string;
+        waitGeminiDaily: (time: string) => string;
+        waitStorageDaily: (time: string) => string;
+        waitStorageRate: (time: string) => string;
+        /** Moving, but not at a stage worth naming. */
+        working: string;
+        stageRecording: string;
+        stageMixing: string;
+        stageTranscribing: string;
+        stageWriting: string;
+        stageFiling: string;
+        stagePublishing: string;
+        /** It stopped on something that is not the table's to fix. */
+        stopped: string;
+        /** What to do about a stop, with and without fragments to write out by hand. */
+        howToFix: string;
+        howToFixWithHoles: (count: number) => string;
+        /** Fragments finished, out of the session's total. */
+        /** Transcribed, and only that: the silences are counted on their own. */
+        countDone: (done: number) => string;
+        countWorking: (count: number) => string;
+        /** Fragments the voice filter dropped: finished, but never read by an engine. */
+        countSilent: (count: number) => string;
+        countFailed: (count: number) => string;
+        /** A batch transcription is outstanding: this is where the hours go. */
+        batchWaiting: (fileCount: number) => string;
+        /** The session stopped waiting for a repair only this table can make. */
+        blocked: string;
     };
     /**
      * The guided first configuration, and the checklist that summarises it.
@@ -1099,9 +1822,6 @@ export interface Messages {
         nav: string;
         title: string;
         intro: string;
-        /** Shown to someone who can read the settings but not change them. */
-        readOnly: string;
-        exit: string;
 
         checklistTitle: string;
         checklistReady: string;
@@ -1111,10 +1831,66 @@ export interface Messages {
         checkKeys: string;
         checkKeysDone: string;
         checkKeysMissing: (providers: string) => string;
+        /** The key is there and correct; the account behind it is empty. */
+        checkKeysSpent: (providers: string) => string;
+        /** The key is there and the provider will not accept it. */
+        checkKeysRejected: (providers: string) => string;
         checkModels: string;
         checkModelsDone: string;
-        /** Leaving the instance default is a choice, not a gap. */
-        checkModelsDefault: string;
+        checkModelsMissing: string;
+        /** The two wizards, and the gate that waits for both. */
+        hubTitle: string;
+        hubIntro: string;
+        hubBlocked: string;
+        /** The four steps of the setup page, in the order the welcome message lists them. */
+        hubStepChannels: string;
+        hubStepChannelsWhat: string;
+        hubStepKeys: string;
+        hubStepKeysWhat: string;
+        hubStepCampaignWhat: string;
+        hubStepCharacters: string;
+        hubStepCharactersWhat: string;
+        /** The same step, once the table has declared how big it is. */
+        hubStepCharactersCount: (present: string, expected: string) => string;
+        /** The voice channel, as the setup page reports it. */
+        voiceTitle: string;
+        voiceHint: string;
+        voiceReady: string;
+        voiceMissing: string;
+        wizardKeys: string;
+        wizardKeysWhat: string;
+        wizardStorage: string;
+        wizardStorageWhat: string;
+        wizardDone: string;
+        wizardTodo: string;
+        wizardOpen: string;
+        /** For a wizard already begun: «start» would read as an offer to throw it away. */
+        wizardResume: string;
+        wizardReview: string;
+        hubReady: string;
+        /** Said on the server's page once its own two steps are done. */
+        serverDoneNext: string;
+        serverDoneGo: string;
+        /** The campaign's own page: its heading before it has a name, and its two lines. */
+        campaignPageNew: string;
+        campaignPageIntro: string;
+        campaignPageReady: string;
+        campaignPageBlocked: string;
+        /** Said under step four when nobody, or more than one, says they run the table. */
+        masterMissing: string;
+        masterReady: string;
+        masterNominationHint: string;
+        nominateMaster: string;
+        masterTwice: (count: string) => string;
+        /** The dialog that closes the setup: the last thing to do is not on this site. */
+        doneTitle: string;
+        doneIntro: string;
+        doneHow: string;
+        doneGo: string;
+        backToHub: string;
+        checkStorage: string;
+        checkStorageDone: string;
+        checkStorageMissing: string;
         checkTranscription: string;
         checkTranscriptionDone: string;
         checkTranscriptionNoKey: string;
@@ -1126,37 +1902,40 @@ export interface Messages {
         stepKey: string;
         stepModels: string;
         stepTranscription: string;
-        stepCampaign: string;
-        stepReady: string;
+        embeddingServerHint: string;
+        /** The three steps of the storage wizard: bucket, keys, cleanup. */
+        storageStepBucket: string;
+        storageStepKeys: string;
+        storageStepCleanup: string;
+        storageTitle: string;
+        storageIntro: string;
         back: string;
         next: string;
         finish: string;
 
         keyTitle: string;
         keyIntro: string;
-        keyProviderOllama: string;
-        keyProviderOllamaHint: string;
         keySaveAndVerify: string;
         keyVerified: string;
         keyStored: (hint: string) => string;
 
         modelsTitle: string;
         modelsIntro: string;
+        /** What the models step is still waiting for before it can be saved. */
+        modelStillNeeded: string;
+        /** The third model of the step, the one that belongs to a campaign and not to the server. */
+        embeddingScope: (name: string) => string;
         transcriptionTitle: string;
         transcriptionIntro: string;
 
         campaignTitle: string;
         campaignIntro: string;
+        /** Reopening the campaign form on the setup page, and why every field of it matters. */
+        campaignEdit: string;
+        campaignAllRequired: string;
         campaignAlready: (name: string) => string;
-
-        readyTitle: string;
-        readyIntro: string;
-        /** The non-AI prerequisites `$listen` still checks before recording. */
-        readyWorld: string;
-        readyWorldHint: string;
         readyNickname: string;
         readyNicknameHint: string;
-        readyGoToCampaign: string;
     };
 
     /**
@@ -1166,11 +1945,26 @@ export interface Messages {
      * computer. Everything here says so — the status is a fact with a timestamp,
      * waking it is its own button, and shutting it down asks first.
      */
+    remoteServer: {
+        machineTitle: string;
+        shutdownTitle: string;
+        machineHelp: string;
+        nav: string;
+        title: string;
+        intro: string;
+        companionLink: string;
+        saved: string;
+        save: string;
+    };
     remotePc: {
         title: string;
         intro: string;
         statusOnline: string;
         statusOffline: string;
+        capabilityApp: string;
+        capabilityAsr: string;
+        capabilityOllama: string;
+        statusIncompatible: string;
         statusBooting: string;
         statusUnauthorized: string;
         statusNotConfigured: string;
@@ -1193,6 +1987,51 @@ export interface Messages {
         shutdownToken: string;
         shutdownTokenHint: string;
     };
+    /**
+     * The server's own explanations, keyed by `detail_key`.
+     *
+     * The API sends a key plus an English `detail`; the wording is the viewer's,
+     * because the web app's language is the browser's and not the guild's. A
+     * `detail` with no key is a provider's or a machine's own words and is shown
+     * as it came.
+     */
+    /** The editorial notes on a model, keyed by `label_key` of an AiModelOption. */
+    modelLabel: {
+        mostCapable: string;
+        mostCapableMostExpensive: string;
+        balanced: string;
+        lightAndFast: string;
+        cheap: string;
+        cheapest: string;
+        fastWideContext: string;
+        fastAndCheap: string;
+        goodOn12GbGpu: string;
+        lighter: string;
+        alternative: string;
+        newest: string;
+        previousStillGood: string;
+        mostFaithfulMostExpensive: string;
+        legacy: string;
+    };
+    serverDetail: {
+        remoteNotConfigured: string;
+        remoteIncompatible: string;
+        remoteBadToken: string;
+        wakeNoMac: string;
+        shutdownRefused: string;
+        providerNoKey: string;
+        changeCandidateGone: string;
+        changeActiveMoved: string;
+        changeCandidateUndecryptable: string;
+        changeMetadataIncomplete: string;
+        changeVerificationTimedOut: string;
+        archiveRoundTripFailed: string;
+        archiveCandidateUndecryptable: string;
+        archiveDestinationOccupied: string;
+        archiveSourceUnreadable: string;
+        archiveSourceRemoved: string;
+        archiveProfilesMismatch: string;
+    };
     summaryFlow: {
         title: string;
         intro: string;
@@ -1200,6 +2039,35 @@ export interface Messages {
         legacyHint: string;
         agentic: string;
         agenticHint: string;
+        toolsTitle: string;
+        toolsJson: string;
+        toolsJsonHint: string;
+        toolsCode: string;
+        toolsCodeHint: string;
+        toolsOnlyAgentic: string;
+        cacheTitle: string;
+        cacheLabel: string;
+        cacheHint: string;
+        cacheNote: string;
+        sweepTitle: string;
+        sweepLabel: string;
+        sweepHint: string;
+        sweepNote: string;
+        cacheUnsupported: string;
+        cacheNotOnInteractions: string;
+        /** Which of Gemini's two APIs this table speaks, and what it buys. */
+        transportTitle: string;
+        transportChats: string;
+        transportChatsHint: string;
+        transportInteractions: string;
+        transportInteractionsHint: string;
+        transportUnsupported: string;
+        /** What the table pays for capacity. The multiplier belongs in the option label. */
+        tierTitle: string;
+        tierFlex: string;
+        tierStandard: string;
+        tierPriority: string;
+        tierNote: string;
         costWarning: string;
         save: string;
         saved: string;
@@ -1207,18 +2075,35 @@ export interface Messages {
     embedding: {
         title: string;
         intro: string;
+        /** Why the choice is a provider choice, and why it is not the one made elsewhere. */
+        help: string;
         currentModel: (model: string, fragments: string) => string;
         notIndexed: string;
         noOptions: string;
+        /** Picking a model for the first time: free, nothing to recalculate. */
+        chooseFirst: string;
+        chooseFirstHint: string;
+        confirmExistingHint: string;
+        chooseFirstCta: string;
+        choosing: string;
+        chosen: (model: string) => string;
+        /** Replacing the pinned model, which costs a full reindex. */
         change: string;
         estimate: (fragments: string, usd: string) => string;
         estimateFree: (fragments: string) => string;
+        estimateUnknown: (fragments: string) => string;
         warning: string;
         reindex: string;
         reindexing: string;
         done: (reindexed: string) => string;
         partial: (failed: string) => string;
         free: string;
+        /** The pass is a job now: accepted, moving, stopped, or waiting out a provider. */
+        jobQueued: string;
+        jobRunning: (done: string, total: string) => string;
+        jobFailed: (reason: string) => string;
+        jobWaiting: (attempts: string) => string;
+        retry: string;
     };
     costs: {
         title: string;
@@ -1255,6 +2140,7 @@ export interface Messages {
     legal: {
         title: string;
         intro: string;
+        declareAdult: string;
         acceptTerms: string;
         acknowledgePrivacy: string;
         recordingWarning: string;

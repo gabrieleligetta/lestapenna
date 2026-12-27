@@ -3,7 +3,6 @@
  */
 
 import * as nodemailer from 'nodemailer';
-import OpenAI from 'openai';
 import { config } from '../config';
 import { routeFor } from '../bard/config';
 

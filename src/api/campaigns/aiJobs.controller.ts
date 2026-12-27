@@ -1,11 +1,12 @@
-import { Controller, Get, Param, Query, Req, UseGuards } from '@nestjs/common';
-import { ApiOkResponse, ApiQuery, ApiTags } from '@nestjs/swagger';
+import { Controller, Get, HttpCode, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { ApiNoContentResponse, ApiOkResponse, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { SessionGuard } from '../auth/session.guard';
 import type { AuthenticatedRequest } from '../auth/types';
 import { CampaignAccessGuard } from './campaignAccess.guard';
 import { AiJobsService } from './aiJobs.service';
 import { AI_JOB_STATUSES, AiJobDto } from './dto/aiJob.dto';
 import type { AiJobStatus } from '../../db/repositories/AiJobRepository';
+import { assertMutationOrigin } from '../common/mutationOrigin';
 
 /**
  * The table's register of paid AI work.
@@ -45,5 +46,21 @@ export class AiJobsController {
     @ApiOkResponse({ type: AiJobDto })
     getOne(@Req() request: AuthenticatedRequest, @Param('jobId') jobId: string): AiJobDto {
         return this.jobs.getOne(request, jobId);
+    }
+
+    @Post(':campaignId/ai-jobs/:jobId/retry')
+    @HttpCode(204)
+    @ApiNoContentResponse()
+    retry(@Req() request: AuthenticatedRequest, @Param('jobId') jobId: string): void {
+        assertMutationOrigin(request);
+        this.jobs.retryFailed(request, jobId);
+    }
+
+    @Post(':campaignId/ai-jobs/:jobId/cancel')
+    @HttpCode(204)
+    @ApiNoContentResponse()
+    cancel(@Req() request: AuthenticatedRequest, @Param('jobId') jobId: string): void {
+        assertMutationOrigin(request);
+        this.jobs.cancelQueued(request, jobId);
     }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { screen } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 import { renderWithProviders } from '../test/renderWithProviders';
 import { Modal } from './Modal';
 import { useAnyModalOpen } from './modalStack';
@@ -67,5 +67,28 @@ describe('Modal', () => {
             new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
         );
         expect(onClose).toHaveBeenCalled();
+    });
+
+    /**
+     * Selecting text in a field and letting go past the dialog's edge fires a
+     * click on the scrim (the common ancestor of press and release) and used to
+     * discard the whole form.
+     */
+    it('closes on a scrim click only when the press started on the scrim', () => {
+        const onClose = vi.fn();
+        renderWithProviders(
+            <Modal open onClose={onClose} title="Dialog">
+                <textarea />
+            </Modal>,
+        );
+        const scrim = document.querySelector('.modal-overlay')!;
+
+        fireEvent.mouseDown(screen.getByRole('textbox'));
+        fireEvent.click(scrim);
+        expect(onClose).not.toHaveBeenCalled();
+
+        fireEvent.mouseDown(scrim);
+        fireEvent.click(scrim);
+        expect(onClose).toHaveBeenCalledTimes(1);
     });
 });

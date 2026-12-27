@@ -4,8 +4,13 @@
  * item), no longer through `ingestGenericEvent`: the test asserted on the mock of the
  * old function, which was never called, and read `calls[0]` of an
  * empty array.
+ *
+ * It drives the batch pass, which is now the only pass. The single-entity
+ * `syncInventoryEntryIfNeeded` it used to call had no caller in the application at all — and
+ * an unreachable path is exactly where the two halves of this layer drifted apart over what
+ * an empty `manual_description` means.
  */
-import { syncInventoryEntryIfNeeded } from '../../../../src/bard/sync/inventory';
+import { syncAllDirtyInventory } from '../../../../src/bard/sync/inventory';
 import * as db from '../../../../src/db';
 import * as rag from '../../../../src/bard/rag';
 
@@ -23,7 +28,7 @@ describe('Inventory Optimization', () => {
 
     test('should NOT generate bio for standard items (Currency/Standard)', async () => {
         // Setup standard item
-        mockDb.getInventoryItemByName.mockReturnValue({
+        mockDb.getDirtyInventoryItems.mockReturnValue([{
             id: 1,
             item_name: '450 mo',
             quantity: 450,
@@ -33,12 +38,12 @@ describe('Inventory Optimization', () => {
             last_updated: Date.now(),
             session_id: 's1',
             is_manual: 0
-        } as any);
+        }] as any);
 
         // Mock Artifact check to return null (not an artifact)
-        mockDb.getArtifactByName.mockReturnValue(null);
+        mockDb.findArtifactByName.mockReturnValue(null);
 
-        await syncInventoryEntryIfNeeded(1, '450 mo');
+        await syncAllDirtyInventory(1);
 
         // No bio generation: the inventory sync no longer imports
         // generateBio, so it is enough to look at what ends up in the RAG.
@@ -52,8 +57,10 @@ describe('Inventory Optimization', () => {
 
     test('should link to Artifact if item is an Artifact', async () => {
         // Setup item that is also an artifact
-        mockDb.getInventoryItemByName.mockReturnValue({
+        mockDb.getDirtyInventoryItems.mockReturnValue([{
             id: 2,
+            // The pairing is the key, kept by the triggers of migration 1008.
+            artifact_id: 10,
             item_name: 'Anello del Potere',
             quantity: 1,
             rag_sync_needed: 1,
@@ -62,23 +69,14 @@ describe('Inventory Optimization', () => {
             last_updated: Date.now(),
             session_id: 's1',
             is_manual: 0
-        } as any);
+        }] as any);
 
-        // Mock Artifact check to return the artifact
-        mockDb.getArtifactByName.mockReturnValue({
-            id: 10,
-            campaign_id: 1,
-            name: 'Anello del Potere',
-            description: 'Un anello molto potente',
-            is_analyzed: 1
-        } as any);
-
-        await syncInventoryEntryIfNeeded(1, 'Anello del Potere');
+        await syncAllDirtyInventory(1);
 
         const ragContent = mockRag.ingestEntitySnapshot.mock.calls[0][2];
 
         // Should contain link to artifact
-        expect(ragContent).toContain("IDENTIFICAZIONE: Questo oggetto è un Artefatto conosciuto");
-        expect(ragContent).toContain("[[SCHEDA ARTEFATTO UFFICIALE: Anello del Potere]]");
+        expect(ragContent).toContain("IDENTIFICATION: This item is a known Artifact");
+        expect(ragContent).toContain("[[OFFICIAL ARTIFACT RECORD: Anello del Potere]]");
     });
 });

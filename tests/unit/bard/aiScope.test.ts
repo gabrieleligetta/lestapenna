@@ -88,7 +88,7 @@ describe('deriving the scope', () => {
     it('does not resolve a campaign that does not exist', () => {
         // There is no fallback scope: if we do not know which table pays, the
         // call is not made. The caller passed a wrong id.
-        expect(() => scopeForCampaign(999_999)).toThrow(/non si sa chi paga/);
+        expect(() => scopeForCampaign(999_999)).toThrow(/no way to tell who pays/);
     });
 });
 

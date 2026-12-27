@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Cookies — Lestapenna</title>
-    <meta name="description" content="Lestapenna sets one cookie, to keep you logged in. No tracking, no analytics, no advertising.">
+    <meta name="description" content="Lestapenna sets two cookies, to log you in and keep you logged in. No tracking, no analytics, no advertising.">
     <meta name="robots" content="index, follow">
     <meta name="theme-color" content="#100c18">
     <link rel="canonical" href="https://lestapenna.quest/cookies">
@@ -15,10 +15,10 @@
 <main class="legal-shell">
 <a class="legal-back" href="/">← Back to Lestapenna</a>
 <h1>Cookies</h1>
-<p class="legal-meta">Last updated: 3 August 2026</p>
+<p class="legal-meta">Last updated: 27 December 2026</p>
 
-<p>Short version: <strong>one cookie, and only after you log in.</strong> No banner is
-shown because there is nothing to consent to — a strictly necessary session cookie does
+<p>Short version: <strong>two cookies, and only to log you in.</strong> No banner is
+shown because there is nothing to consent to — strictly necessary cookies do
 not require consent under the ePrivacy Directive, and we set nothing else.</p>
 
 <h2>What we set</h2>
@@ -33,10 +33,16 @@ not require consent under the ePrivacy Directive, and we set nothing else.</p>
                 it you would be asked to sign in on every page.</td>
             <td>30 days, or until you log out</td>
         </tr>
+        <tr>
+            <td><code>lp_oauth_state</code></td>
+            <td>Set when you start signing in with Discord, to check that the answer coming
+                back belongs to the request you made.</td>
+            <td>10 minutes, or until the sign-in completes</td>
+        </tr>
     </tbody>
 </table>
-<p>It is <code>HttpOnly</code> (JavaScript cannot read it), <code>Secure</code> and
-<code>SameSite</code>-restricted. It contains an opaque identifier, not your data.</p>
+<p>Both are <code>HttpOnly</code> (JavaScript cannot read it), <code>Secure</code> and
+<code>SameSite</code>-restricted. They contain an opaque identifier, not your data.</p>
 
 <h2>What we do not set</h2>
 <p>No analytics cookie, no advertising cookie, no third-party pixel, no fingerprinting,

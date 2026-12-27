@@ -80,12 +80,25 @@ export const tenantAiSettingsRepository = {
             ON CONFLICT(scope, scope_id) DO UPDATE SET
                 schema_version = excluded.schema_version,
                 settings_json = excluded.settings_json,
-                updated_at = excluded.updated_at,
+                updated_at = MAX(tenant_ai_settings.updated_at + 1, excluded.updated_at),
                 updated_by = excluded.updated_by
         `).run(
             scope, scopeId, TENANT_AI_SETTINGS_SCHEMA_VERSION,
             JSON.stringify(settings), Date.now(), updatedBy,
         );
+    },
+
+    /**
+     * Every scope id that has a settings row, for a job that has to visit them all.
+     *
+     * The janitor is the caller: after BYOB there is no single bucket to sweep,
+     * so the cycle is a loop over the tables that brought one. A guild with no
+     * row has nothing to configure and therefore nothing to clean.
+     */
+    listScopeIds(scope: string): string[] {
+        return (db.prepare(
+            'SELECT scope_id FROM tenant_ai_settings WHERE scope = ? ORDER BY scope_id',
+        ).all(scope) as { scope_id: string }[]).map(row => row.scope_id);
     },
 
     remove(scope: SecretScope, scopeId: string): boolean {

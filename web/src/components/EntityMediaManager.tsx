@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { apiFetch } from '../api/client';
-import { SUBJECT_KIND } from '../api/types';
-import type { EntityImage, MediaEntityType, ReferenceRole } from '../api/types';
+import type { EntityImage, MediaEntityType } from '../api/types';
 import { useEntityImages } from '../api/hooks';
 import { useT } from '../i18n';
+import { ZoomableImage } from './ZoomableImage';
 import { ConfirmModal } from './ConfirmModal';
 import { EntityImageGenerator } from './EntityImageGenerator';
+import { EntityLooks } from './EntityLooks';
 import { Icon } from './icons';
-import { ReferenceMetadataFields } from './ReferenceMetadataFields';
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const ACCEPTED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -33,20 +33,15 @@ export function EntityMediaManager({
     const fileRef = useRef<HTMLInputElement>(null);
     const summaryRef = useRef<HTMLElement>(null);
     const [file, setFile] = useState<File | null>(null);
-    const [altText, setAltText] = useState(image?.altText ?? '');
-    const [focalX, setFocalX] = useState(image?.focalX ?? 50);
-    const [focalY, setFocalY] = useState(image?.focalY ?? 50);
-    const [busy, setBusy] = useState<'upload' | 'metadata' | 'remove' | null>(null);
+    const [busy, setBusy] = useState<'upload' | 'remove' | null>(null);
     const [confirmingRemove, setConfirmingRemove] = useState(false);
     const [message, setMessage] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
+    const [activeTool, setActiveTool] = useState<'manage' | 'generate' | 'looks'>('manage');
 
     useEffect(() => {
-        setAltText(image?.altText ?? '');
-        setFocalX(image?.focalX ?? 50);
-        setFocalY(image?.focalY ?? 50);
         setConfirmingRemove(false);
-    }, [image?.id, image?.altText, image?.focalX, image?.focalY]);
+    }, [image?.id]);
 
     if (!canEdit) return null;
 
@@ -118,38 +113,11 @@ export function EntityMediaManager({
         setError(null);
         const form = new FormData();
         form.append('file', file);
-        if (altText.trim()) form.append('altText', altText.trim());
 
         try {
             await apiFetch<EntityImage>(imagePath, { method: 'PUT', body: form });
             setFile(null);
             if (fileRef.current) fileRef.current.value = '';
-            await refresh();
-            setMessage(t.media.updated);
-        } catch (reason) {
-            setError(reason instanceof Error ? reason.message : t.common.error);
-        } finally {
-            setBusy(null);
-        }
-    }
-
-    async function saveMetadata(event: FormEvent) {
-        event.preventDefault();
-        if (!image || busy) return;
-        setBusy('metadata');
-        setMessage(null);
-        setError(null);
-
-        try {
-            await apiFetch<EntityImage>(`/campaigns/${campaignId}/media/${image.id}`, {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    altText: altText.trim() || null,
-                    focalX,
-                    focalY,
-                }),
-            });
             await refresh();
             setMessage(t.media.updated);
         } catch (reason) {
@@ -193,7 +161,16 @@ export function EntityMediaManager({
                             <ul>
                                 {gallery.map((picture) => (
                                     <li key={picture.id}>
-                                        <img src={picture.thumbnailUrl} alt={picture.altText ?? ''} loading="lazy" />
+                                        <ZoomableImage
+                                            src={picture.thumbnailUrl}
+                                            full={picture.displayUrl}
+                                            alt={picture.altText ?? ''}
+                                            loading="lazy"
+                                            images={gallery.map((entry) => ({
+                                                src: entry.displayUrl,
+                                                alt: entry.altText ?? '',
+                                            }))}
+                                        />
                                         {picture.isPrimary ? (
                                             <span className="card-meta">{t.media.primary}</span>
                                         ) : (
@@ -214,7 +191,6 @@ export function EntityMediaManager({
                                         </button>
                                         <GalleryReferenceEditor
                                             campaignId={campaignId}
-                                            entityType={entityType}
                                             picture={picture}
                                             onSaved={refresh}
                                         />
@@ -224,84 +200,95 @@ export function EntityMediaManager({
                         </section>
                     )}
 
-                    <form className="entity-media-manager__upload" onSubmit={(event) => void upload(event)}>
-                <label
-                    className="entity-media-manager__dropzone"
-                    onDragOver={(event) => event.preventDefault()}
-                    onDrop={dropFile}
-                >
-                    <span>{t.media.upload}</span>
-                    <input
-                        ref={fileRef}
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        onChange={(event) => chooseFile(event.currentTarget.files?.[0] ?? null)}
-                    />
-                </label>
-                <small>{t.media.uploadHint}</small>
-                <p className="settings-hint">{t.media.rightsHint}</p>
-                <button type="submit" disabled={!file || busy !== null}>
-                    <Icon name="edit" />
-                    {t.media.upload}
-                </button>
-                    </form>
+                    <div className="entity-media-manager__tools" role="group" aria-label={t.media.imageActions}>
+                        <button
+                            type="button"
+                            className="entity-media-manager__tool"
+                            aria-pressed={activeTool === 'manage'}
+                            onClick={() => setActiveTool('manage')}
+                        >
+                            {t.media.manageTitle}
+                        </button>
+                        <button
+                            type="button"
+                            className="entity-media-manager__tool"
+                            aria-pressed={activeTool === 'generate'}
+                            onClick={() => setActiveTool('generate')}
+                        >
+                            <Icon name="sparkles" /> {t.media.generateTitle}
+                        </button>
+                        <button
+                            type="button"
+                            className="entity-media-manager__tool"
+                            aria-pressed={activeTool === 'looks'}
+                            onClick={() => setActiveTool('looks')}
+                        >
+                            {t.looks.title}
+                        </button>
+                    </div>
 
-                    {image && (
-                        <form className="entity-media-manager__metadata" onSubmit={(event) => void saveMetadata(event)}>
-                    <label>
-                        <span>{t.media.altText}</span>
-                        <input
-                            type="text"
-                            value={altText}
-                            maxLength={300}
-                            onChange={(event) => setAltText(event.currentTarget.value)}
-                        />
-                    </label>
-                    <label>
-                        <span>{t.media.focalX}: {focalX}%</span>
-                        <input
-                            type="range"
-                            min="0"
-                            max="100"
-                            value={focalX}
-                            onChange={(event) => setFocalX(Number(event.currentTarget.value))}
-                        />
-                    </label>
-                    <label>
-                        <span>{t.media.focalY}: {focalY}%</span>
-                        <input
-                            type="range"
-                            min="0"
-                            max="100"
-                            value={focalY}
-                            onChange={(event) => setFocalY(Number(event.currentTarget.value))}
-                        />
-                    </label>
-                    <button type="submit" disabled={busy !== null}>
-                        {t.media.saveDetails}
-                    </button>
-                        </form>
-                    )}
+                    {activeTool === 'manage' && (
+                        <div className="entity-media-manager__panel">
+                            <form className="entity-media-manager__upload" onSubmit={(event) => void upload(event)}>
+                                <label
+                                    className="entity-media-manager__dropzone"
+                                    onDragOver={(event) => event.preventDefault()}
+                                    onDrop={dropFile}
+                                >
+                                    <span>{t.media.upload}</span>
+                                    <input
+                                        ref={fileRef}
+                                        type="file"
+                                        accept="image/jpeg,image/png,image/webp"
+                                        onChange={(event) => chooseFile(event.currentTarget.files?.[0] ?? null)}
+                                    />
+                                </label>
+                                <small>{t.media.uploadHint}</small>
+                                <p className="settings-hint">{t.media.rightsHint}</p>
+                                <button type="submit" disabled={!file || busy !== null}>
+                                    <Icon name="edit" />
+                                    {t.media.upload}
+                                </button>
+                            </form>
 
-                    {image && (
-                        <div className="entity-media-manager__remove">
-                            <button
-                                type="button"
-                                className="text-button text-button--danger"
-                                onClick={() => setConfirmingRemove(true)}
-                            >
-                                {t.media.remove}
-                            </button>
+                            {image && (
+                                <div className="entity-media-manager__remove">
+                                    <button
+                                        type="button"
+                                        className="text-button text-button--danger"
+                                        onClick={() => setConfirmingRemove(true)}
+                                    >
+                                        {t.media.remove}
+                                    </button>
+                                </div>
+                            )}
                         </div>
                     )}
 
-                    <EntityImageGenerator
-                        campaignId={campaignId}
-                        entityType={entityType}
-                        entityId={entityId}
-                        image={image}
-                        onGenerated={refresh}
-                    />
+                    {activeTool === 'generate' && (
+                        <div className="entity-media-manager__panel">
+                            <EntityImageGenerator
+                                campaignId={campaignId}
+                                entityType={entityType}
+                                entityId={entityId}
+                                image={image}
+                                onGenerated={refresh}
+                            />
+                        </div>
+                    )}
+
+                    {activeTool === 'looks' && (
+                        <div className="entity-media-manager__panel">
+                            {/* The subject's own looks stay beside its pictures,
+                                but no longer compete with generation and upload. */}
+                            <EntityLooks
+                                campaignId={campaignId}
+                                entityType={entityType}
+                                entityId={entityId}
+                                image={image}
+                            />
+                        </div>
+                    )}
 
                     <div className="entity-media-manager__feedback" aria-live="polite">
                         {busy && <span>{t.common.loading}</span>}
@@ -342,28 +329,22 @@ export function EntityMediaManager({
 
 function GalleryReferenceEditor({
     campaignId,
-    entityType,
     picture,
     onSaved,
 }: {
     campaignId: string;
-    entityType: MediaEntityType;
     picture: EntityImage;
     onSaved: () => Promise<void>;
 }) {
     const t = useT();
     const [open, setOpen] = useState(false);
-    const [roles, setRoles] = useState<ReferenceRole[]>(picture.referenceRoles ?? ['subject_identity']);
     const [instruction, setInstruction] = useState(picture.referenceInstruction ?? '');
-    const [autoSelect, setAutoSelect] = useState(picture.referenceAutoSelect ?? false);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
-        setRoles(picture.referenceRoles ?? ['subject_identity']);
         setInstruction(picture.referenceInstruction ?? '');
-        setAutoSelect(picture.referenceAutoSelect ?? false);
-    }, [picture.id, picture.referenceRoles, picture.referenceInstruction, picture.referenceAutoSelect]);
+    }, [picture.id, picture.referenceInstruction]);
 
     async function save() {
         setSaving(true);
@@ -373,9 +354,7 @@ function GalleryReferenceEditor({
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    referenceRoles: roles,
                     referenceInstruction: instruction.trim() || null,
-                    referenceAutoSelect: autoSelect,
                 }),
             });
             await onSaved();
@@ -394,20 +373,17 @@ function GalleryReferenceEditor({
             </button>
             {open && (
                 <>
-                    <ReferenceMetadataFields
-                        roles={roles}
-                        instruction={instruction}
-                        autoSelect={autoSelect}
-                        kind={SUBJECT_KIND[entityType]}
-                        disabled={saving}
-                        // The main portrait is a contextual default. It remains
-                        // visible and deselectable in each generation; this
-                        // persistent toggle applies to the rest of the gallery.
-                        showAutoSelect={!picture.isPrimary}
-                        onRolesChange={setRoles}
-                        onInstructionChange={setInstruction}
-                        onAutoSelectChange={setAutoSelect}
-                    />
+                    <label>
+                        <span>{t.references.instruction}</span>
+                        <textarea
+                            rows={2}
+                            maxLength={300}
+                            value={instruction}
+                            disabled={saving}
+                            placeholder={t.references.instructionPlaceholder}
+                            onChange={(event) => setInstruction(event.currentTarget.value)}
+                        />
+                    </label>
                     <button type="button" disabled={saving} onClick={() => void save()}>
                         {t.references.saveDefaults}
                     </button>

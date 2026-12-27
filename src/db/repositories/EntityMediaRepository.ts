@@ -15,12 +15,14 @@ export type NewEntityMedia = Omit<
     | 'reference_roles_json'
     | 'reference_instruction'
     | 'reference_auto_select'
+    | 'is_reference_sheet'
 > & Partial<Pick<
     EntityMediaEntry,
     | 'generation_request_json'
     | 'reference_roles_json'
     | 'reference_instruction'
     | 'reference_auto_select'
+    | 'is_reference_sheet'
 >>;
 
 /** How many pictures one entity may hold. Enough for a gallery, short of a folder. */
@@ -39,13 +41,30 @@ export const entityMediaRepository = {
         ) ?? null;
     },
 
-    /** The picture the sheet shows. Falls back to the oldest if none is marked. */
-    getForEntity(campaignId: number, entityType: EntityMediaType, entityKey: string): EntityMediaEntry | null {
+    /**
+     * The picture the card shows. Falls back to the oldest if none is marked.
+     *
+     * `preferSheet` asks a different question — «which picture should a model be
+     * given to draw this subject again from» — and that is the reference sheet
+     * when there is one: full body, several views, flat light, neutral ground.
+     * Only the scene composer passes it (`promptCast.ts#pictureOf`). Cards,
+     * lists and the bot's thumbnails keep the portrait, which is what they are
+     * for, and `getForEntities` below is left alone for the same reason.
+     */
+    getForEntity(
+        campaignId: number,
+        entityType: EntityMediaType,
+        entityKey: string,
+        options: { preferSheet?: boolean } = {},
+    ): EntityMediaEntry | null {
+        const order = options.preferSheet
+            ? 'is_reference_sheet DESC, is_primary DESC, created_at ASC'
+            : 'is_primary DESC, created_at ASC';
         return (
             db.prepare(`
                 SELECT * FROM entity_media
                 WHERE campaign_id = ? AND entity_type = ? AND entity_key = ?
-                ORDER BY is_primary DESC, created_at ASC
+                ORDER BY ${order}
                 LIMIT 1
             `).get(campaignId, entityType, entityKey) as EntityMediaEntry | undefined
         ) ?? null;
@@ -116,7 +135,7 @@ export const entityMediaRepository = {
                     width, height, size_bytes, focal_x, focal_y, alt_text,
                     source, generation_mode, generation_prompt, generation_user_prompt,
                     generation_request_json, reference_roles_json, reference_instruction,
-                    reference_auto_select,
+                    reference_auto_select, is_reference_sheet,
                     is_primary, uploaded_by, created_at, updated_at
                 ) VALUES (
                     @id, @campaign_id, @entity_type, @entity_key,
@@ -124,13 +143,14 @@ export const entityMediaRepository = {
                     @width, @height, @size_bytes, @focal_x, @focal_y, @alt_text,
                     @source, @generation_mode, @generation_prompt, @generation_user_prompt,
                     @generation_request_json, @reference_roles_json, @reference_instruction,
-                    @reference_auto_select,
+                    @reference_auto_select, @is_reference_sheet,
                     @is_primary, @uploaded_by, @created_at, @updated_at
             )`).run({
                 generation_request_json: null,
                 reference_roles_json: null,
                 reference_instruction: null,
                 reference_auto_select: 0,
+                is_reference_sheet: 0,
                 ...entry,
                 is_primary: existing.length === 0 ? 1 : 0,
                 created_at: now,
@@ -148,6 +168,48 @@ export const entityMediaRepository = {
                 db.prepare('DELETE FROM entity_media WHERE id = ?').run(row.id);
             }
             return evicted;
+        })();
+    },
+
+    /**
+     * Moves every picture of one entity onto another, for a merge.
+     *
+     * The survivor keeps the picture its sheet already shows and the absorbed
+     * ones join its gallery — losing a face to a merge is not something the
+     * absorbing entity should be able to do. When the survivor has none, the
+     * absorbed main picture stays main, because an entity with pictures and no
+     * main one renders as though it had none.
+     *
+     * Deliberately does not enforce MAX_IMAGES_PER_ENTITY. Deleting here would
+     * have to happen inside the caller's synchronous transaction, which cannot
+     * await the bucket, and a row dropped without its objects is the orphan this
+     * whole method exists to prevent. The ceiling guards a gallery filling up by
+     * upload, not a merge someone confirmed; `add` trims the surplus — objects
+     * and all — the next time a picture is added.
+     */
+    transferTo(
+        campaignId: number,
+        entityType: EntityMediaType,
+        fromKey: string,
+        toKey: string,
+    ): { moved: number } {
+        if (fromKey === toKey) return { moved: 0 };
+
+        return db.transaction(() => {
+            const incoming = entityMediaRepository.listForEntity(campaignId, entityType, fromKey);
+            if (incoming.length === 0) return { moved: 0 };
+
+            const survivorKeepsPrimary = entityMediaRepository
+                .listForEntity(campaignId, entityType, toKey)
+                .some((row) => row.is_primary === 1);
+
+            db.prepare(`
+                UPDATE entity_media
+                SET entity_key = ?, is_primary = CASE WHEN ? = 1 THEN 0 ELSE is_primary END, updated_at = ?
+                WHERE campaign_id = ? AND entity_type = ? AND entity_key = ?
+            `).run(toKey, survivorKeepsPrimary ? 1 : 0, Date.now(), campaignId, entityType, fromKey);
+
+            return { moved: incoming.length };
         })();
     },
 

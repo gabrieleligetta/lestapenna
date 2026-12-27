@@ -5,7 +5,9 @@ import {
     campaignEmbeddingModel,
     estimateEmbeddingCostUsd,
     pinEmbeddingModel,
+    tenantOllamaUrl,
 } from '../ai/embeddings';
+import { ensureLocalEmbeddingModel } from '../ai/embeddingRuntime';
 import { embedTexts } from '../llm/embeddings';
 import { scopeForCampaign } from '../ai/scope';
 
@@ -41,6 +43,13 @@ export interface ReindexResult {
     model: string;
 }
 
+/** How far a pass has got, for whoever is watching it happen. */
+export interface ReindexProgress {
+    done: number;
+    total: number;
+    failed: number;
+}
+
 /** How many fragments there are and what moving them to another model would cost. */
 export function estimateReindex(campaignId: number, targetModel: string): ReindexEstimate {
     const currentModel = campaignEmbeddingModel(campaignId);
@@ -63,11 +72,24 @@ export function estimateReindex(campaignId: number, targetModel: string): Reinde
 
 const REINDEX_BATCH = 32;
 
-export async function reindexCampaign(campaignId: number, targetModel: string): Promise<ReindexResult> {
+export async function reindexCampaign(
+    campaignId: number,
+    targetModel: string,
+    onProgress?: (progress: ReindexProgress) => void,
+): Promise<ReindexResult> {
     const info = EMBEDDING_MODELS[targetModel];
     if (!info) throw new Error(`Modello di embedding sconosciuto: ${targetModel}`);
 
     const currentModel = campaignEmbeddingModel(campaignId);
+    const scope = scopeForCampaign(campaignId);
+    if (info.provider === 'ollama') {
+        const baseUrl = tenantOllamaUrl(scope);
+        if (!baseUrl) throw new Error('OLLAMA_EMBEDDING_URL_MISSING');
+        // The click is explicit and the UI says this may install the model.
+        // Do it before changing the campaign pin, so an installation failure
+        // leaves every existing fragment readable in its previous space.
+        await ensureLocalEmbeddingModel(scope, baseUrl, info.model);
+    }
 
     /**
      * The campaign is already on the target model: this is a **recovery** pass
@@ -88,8 +110,6 @@ export async function reindexCampaign(campaignId: number, targetModel: string): 
     // The model is pinned BEFORE embedding, or `embedTexts` would still resolve
     // the old one and the work would be pointless.
     pinEmbeddingModel(campaignId, info.model, info.dimension);
-    const scope = scopeForCampaign(campaignId);
-
     const rebuilt: Array<{ id: number; vector: number[] }> = [];
     let failed = 0;
 
@@ -98,22 +118,36 @@ export async function reindexCampaign(campaignId: number, targetModel: string): 
             const batch = fragments.slice(start, start + REINDEX_BATCH);
             const vectors = await embedTexts(batch.map(f => f.content), scope);
 
+            const converted: Array<{ id: number; vector: number[] }> = [];
             batch.forEach((fragment, index) => {
                 const vector = vectors[index];
                 if (!vector || (info.dimension > 0 && vector.length !== info.dimension)) {
                     failed++;
                     return;
                 }
-                rebuilt.push({ id: fragment.id, vector });
+                converted.push({ id: fragment.id, vector });
             });
 
-            console.log(`[RAG] 🔁 Reindicizzazione: ${Math.min(start + REINDEX_BATCH, fragments.length)}/${fragments.length}`);
+            // Written batch by batch, not once at the end. A pass interrupted
+            // halfway keeps what it already computed, and the next one asks
+            // `getFragmentsNotOnModel` for the rest — so a retry resumes rather
+            // than paying a second time for the same fragments.
+            knowledgeRepository.applyReindexedVectors(campaignId, info.model, info.dimension, converted);
+            rebuilt.push(...converted);
+
+            const done = Math.min(start + REINDEX_BATCH, fragments.length);
+            onProgress?.({ done, total: fragments.length, failed });
+            console.log(`[RAG] 🔁 Reindicizzazione: ${done}/${fragments.length}`);
         }
     } catch (error) {
-        // We roll back: the campaign stays on the model that can still
-        // read it. Not in recovery, where the old model is the one of the few
-        // fragments left behind and going back to it would hide all the others.
-        if (!isRecovery) pinEmbeddingModel(campaignId, currentModel, fragments[0]?.vector_dimension ?? 0);
+        // The campaign goes back to the model that can still read it — but only
+        // while nothing has moved yet. Once a batch is written, the old pin
+        // would hide the fragments already converted, which is the larger half
+        // of the memory; there the campaign stays on the new model and the
+        // remaining fragments are picked up by the next pass.
+        if (!isRecovery && rebuilt.length === 0) {
+            pinEmbeddingModel(campaignId, currentModel, fragments[0]?.vector_dimension ?? 0);
+        }
         throw error;
     }
 
@@ -126,6 +160,5 @@ export async function reindexCampaign(campaignId: number, targetModel: string): 
         throw new Error('REINDEX_FAILED: nessun frammento reindicizzato, la campagna resta sul modello precedente');
     }
 
-    knowledgeRepository.applyReindexedVectors(campaignId, info.model, info.dimension, rebuilt);
     return { reindexed: rebuilt.length, failed, model: targetModel };
 }

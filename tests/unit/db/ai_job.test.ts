@@ -47,6 +47,21 @@ describe('ai job register', () => {
         expect(job.usage_run_id).toBeNull();
     });
 
+    test('what a run has already bought is written back into the request', () => {
+        const job = request({ targetKey: 'remember1' });
+        const params = parseAiJobParams<{ mode: string }>(job)!;
+
+        // A scene keeps the reading it paid for here, so the attempt after an
+        // unreachable provider re-uses it instead of buying it again.
+        aiJobRepository.rememberParams(job.id, { ...params, brief: { found: true, scene: [] } });
+
+        const reread = parseAiJobParams<{ mode: string; brief: { found: boolean } }>(
+            aiJobRepository.getById(job.id)!,
+        )!;
+        expect(reread.mode).toBe('auto');
+        expect(reread.brief.found).toBe(true);
+    });
+
     test('a second job on the same target is refused while the first is alive', () => {
         expect(() => request()).toThrow(ActiveJobExistsError);
 
@@ -62,6 +77,20 @@ describe('ai job register', () => {
         expect(aiJobRepository.claim(job.id)).toBe(true);
         expect(aiJobRepository.claim(job.id)).toBe(false);
         expect(aiJobRepository.getById(job.id)?.status).toBe('running');
+    });
+
+    test('a queued job can be cancelled atomically, but a claimed one cannot', () => {
+        const waiting = request({ targetKey: 'cancel-waiting' });
+        expect(aiJobRepository.cancelQueued(waiting.id)).toBe(true);
+        expect(aiJobRepository.getById(waiting.id)).toMatchObject({
+            status: 'cancelled',
+            next_attempt_at: null,
+        });
+
+        const claimed = request({ targetKey: 'cancel-claimed' });
+        expect(aiJobRepository.claim(claimed.id)).toBe(true);
+        expect(aiJobRepository.cancelQueued(claimed.id)).toBe(false);
+        expect(aiJobRepository.getById(claimed.id)?.status).toBe('running');
     });
 
     test('the target is free again once the job is finished', () => {
@@ -104,6 +133,33 @@ describe('ai job register', () => {
         expect(closed.error_message).toMatch(/may already have been charged/i);
         // A queued job never reached a provider, so a restart leaves it alone.
         expect(aiJobRepository.getById(queued.id)?.status).toBe('queued');
+    });
+
+    /**
+     * The counterpart of the test above: the crash refuses to re-run the job,
+     * and this is the one path that may — because a person asked for it, having
+     * been shown what it already cost.
+     */
+    test('a person can put a failed job back in the queue, and only a failed one', () => {
+        const job = request({ targetKey: 'retried' });
+        aiJobRepository.claim(job.id);
+        aiJobRepository.recordSpend(job.id, {
+            usageRunId: 'AIJOB:retried', provider: 'gemini', model: 'x', pricingAvailable: true,
+        });
+        aiJobRepository.failInterrupted();
+
+        expect(aiJobRepository.retryFailed(job.id)).toBe(true);
+        const back = aiJobRepository.getById(job.id)!;
+        expect(back.status).toBe('queued');
+        // A fresh decision, so the backoff starts short again.
+        expect(back.attempts).toBe(0);
+        expect(back.error_kind).toBeNull();
+        expect(back.finished_at).toBeNull();
+        // The ledger pointer survives: a retry does not unspend what was spent.
+        expect(back.usage_run_id).toBe('AIJOB:retried');
+
+        // Now queued, so a second press changes nothing.
+        expect(aiJobRepository.retryFailed(job.id)).toBe(false);
     });
 
     test('the bell counts finished work nobody has looked at yet', () => {

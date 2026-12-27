@@ -4,8 +4,9 @@ import { SessionGuard } from '../auth/session.guard';
 import { CampaignAccessGuard } from './campaignAccess.guard';
 import { AuthenticatedRequest } from '../auth/types';
 import { PartyDto, toAlignmentDto } from './dto/party.dto';
-import { campaignRepository, characterRepository, factionRepository } from '../../db';
+import { campaignMemberRepository, campaignRepository, characterRepository, factionRepository } from '../../db';
 import { EntityMediaService } from './entityMedia.service';
+import { resolveGuildDisplayNames } from '../../services/discordDirectory';
 
 /**
  * The party.
@@ -24,7 +25,7 @@ export class PartyController {
 
     @Get(':campaignId/party')
     @ApiOkResponse({ type: PartyDto })
-    getParty(@Req() request: AuthenticatedRequest): PartyDto {
+    async getParty(@Req() request: AuthenticatedRequest): Promise<PartyDto> {
         const campaignId = request.campaignId!;
         const campaign = campaignRepository.getCampaignById(campaignId)!;
         const faction = factionRepository.getPartyFaction(campaignId);
@@ -40,9 +41,11 @@ export class PartyController {
         const roster = characterRepository.getPartyRoster(campaignId);
         const images = this.entityMedia.getImages(
             campaignId,
-            roster.map((member) => ({ entityType: 'character', entityKey: member.user_id })),
+            roster.map((member) => ({ entityType: 'character', entityKey: String(member.id) })),
         );
         const members = roster.map((member) => ({
+            shortId: member.short_id,
+            id: member.id,
             userId: member.user_id,
             name: member.character_name,
             race: member.race,
@@ -50,10 +53,20 @@ export class PartyController {
             role: member.role,
             alignment: toAlignmentDto(member.moral_score, member.ethical_score),
             hasBio: !!member.description,
-            image: this.entityMedia.imageFromMap(images, 'character', member.user_id),
+            image: this.entityMedia.imageFromMap(images, 'character', String(member.id)),
         }));
+        const master = campaignMemberRepository.list(campaignId).find((member) => member.role === 'MASTER');
+        const discord = master
+            ? await resolveGuildDisplayNames(campaign.guild_id, [master.user_id])
+            : new Map();
+        const masterDiscord = master ? discord.get(master.user_id) : null;
 
         return {
+            dm: master ? {
+                userId: master.user_id,
+                displayName: masterDiscord?.displayName ?? null,
+                username: masterDiscord?.username ?? null,
+            } : null,
             name: faction?.name ?? campaign.name,
             factionShortId: faction?.short_id ?? null,
             alignmentSource,

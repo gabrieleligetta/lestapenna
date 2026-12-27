@@ -1,21 +1,15 @@
 import { db } from '../client';
-import { getByShortId, resolveEntityId, getHistoryByEntity, listEntities, countEntities, ListOptions } from './shared';
+import { getByShortId, getById, findByName, historyOf, clearDirty, listEntities, countEntities, ListOptions, EntityNameConflictError, NO_LIMIT } from './shared';
 import { BestiaryEntry, MonsterDetails } from '../types';
-import { generateShortId } from '../utils/idGenerator';
-
-// Helper per unire JSON arrays
-const mergeJsonArrays = (json1: string | null, json2: string | null): string | null => {
-    let arr1: string[] = [];
-    let arr2: string[] = [];
-
-    try { if (json1) arr1 = JSON.parse(json1); } catch (e) { }
-    try { if (json2) arr2 = JSON.parse(json2); } catch (e) { }
-
-    const set = new Set([...arr1, ...arr2]);
-    return JSON.stringify(Array.from(set));
-};
+import { withShortIdRetry } from '../utils/idGenerator';
+import { mergeJsonArrays } from '../utils';
 
 export const bestiaryRepository = {
+    /**
+     * The boundary write by name: find-or-create in one immediate transaction — the bot and the
+     * worker both write — keyed on the spelling already stored, so «goblin» lands on «Goblin».
+     * Answers the id it wrote.
+     */
     upsertMonster: (
         campaignId: number,
         name: string,
@@ -25,7 +19,7 @@ export const bestiaryRepository = {
         originalName?: string,
         isManual: boolean = false,
         timestamp?: number
-    ): void => {
+    ): number => db.transaction((): number => {
         // Sanitize
         const safeDesc = details?.description ?
             ((typeof details.description === 'object') ? JSON.stringify(details.description) : String(details.description))
@@ -43,11 +37,11 @@ export const bestiaryRepository = {
             variantsJson = JSON.stringify([originalName]);
         }
 
-        // Check if exists to determine if we need a new short_id
-        const existing = bestiaryRepository.getMonsterByName(campaignId, name);
-        const shortId = existing?.short_id || generateShortId('bestiary');
+        // The stored spelling, when there is one: the conflict target below is exact.
+        const existing = findByName<BestiaryEntry>('bestiary', campaignId, [name]);
+        if (existing) name = existing.name;
 
-        db.prepare(`
+        const upsert = db.prepare(`
             INSERT INTO bestiary (
                 campaign_id, name, status, session_id, last_seen,
                 description, abilities, weaknesses, resistances, notes, variants, first_session_id, rag_sync_needed, is_manual, short_id, manual_description
@@ -67,8 +61,8 @@ export const bestiaryRepository = {
                 resistances = COALESCE($res, resistances),
                 notes = COALESCE($notes, notes),
                 -- Merge variants: appende la nuova variante se non esiste
-                variants = CASE 
-                    WHEN $variants IS NOT NULL THEN 
+                variants = CASE
+                    WHEN $variants IS NOT NULL THEN
                         (
                             SELECT json_group_array(DISTINCT value)
                             FROM (
@@ -82,7 +76,9 @@ export const bestiaryRepository = {
                 rag_sync_needed = 1,
                 is_manual = CASE WHEN $isManual = 1 THEN 1 ELSE is_manual END,
                 manual_description = CASE WHEN $isManual = 1 THEN $desc ELSE manual_description END
-        `).run({
+            RETURNING id
+        `);
+        const baseParams = {
             campaignId,
             name,
             status,
@@ -94,15 +90,26 @@ export const bestiaryRepository = {
             res: safeResistances,
             notes: safeNotes,
             variants: variantsJson,
-            isManual: isManual ? 1 : 0,
-            shortId
-        });
+            isManual: isManual ? 1 : 0
+        };
+        // Keep the existing row's short_id on update; on insert, let the DB
+        // unique index guarantee uniqueness and recover the rare race via retry.
+        let shortId: string;
+        let id = 0;
+        const write = (sid: string) => { id = (upsert.get({ ...baseParams, shortId: sid }) as { id: number }).id; };
+        if (existing?.short_id) {
+            shortId = existing.short_id;
+            write(shortId);
+        } else {
+            shortId = withShortIdRetry('bestiary', write);
+        }
 
         const variantInfo = (originalName && originalName.toLowerCase() !== name.toLowerCase())
             ? ` (Var: ${originalName})`
             : '';
         console.log(`[Bestiary] 👹 Mostro tracciato/aggiornato: ${name}${variantInfo} [#${shortId}]`);
-    },
+        return id;
+    }).immediate(),
 
     listAllMonsters: (campaignId: number): BestiaryEntry[] => {
         return db.prepare(`
@@ -112,95 +119,46 @@ export const bestiaryRepository = {
         `).all(campaignId) as BestiaryEntry[];
     },
 
-    getMonsterByName: (campaignId: number, name: string): BestiaryEntry | null => {
-        // Look for the most recent entry for this monster
-        return db.prepare(`
-            SELECT * FROM bestiary 
-            WHERE campaign_id = ? AND lower(name) = lower(?)
-            ORDER BY last_seen DESC
-            LIMIT 1
-        `).get(campaignId, name) as BestiaryEntry | null;
-    },
+    getMonster: (id: number): BestiaryEntry | null => getById<BestiaryEntry>('bestiary', id),
+
+    /** Exact, case-insensitive. For what a model wrote or a person typed — never as a key. */
+    findMonsterByName: (campaignId: number, name: string): BestiaryEntry | null =>
+        findByName<BestiaryEntry>('bestiary', campaignId, [name]),
 
     getMonsterByShortId: (campaignId: number, shortId: string): BestiaryEntry | null =>
         getByShortId<BestiaryEntry>('bestiary', campaignId, shortId, { orderBy: 'last_seen DESC' }),
 
-    mergeMonsters: (
-        campaignId: number,
-        oldName: string,
-        newName: string,
-        mergedDescription?: string
-    ): boolean => {
-        const source = bestiaryRepository.getMonsterByName(campaignId, oldName);
-        const target = bestiaryRepository.getMonsterByName(campaignId, newName); // It may not exist, in which case we simply rename
-
-        if (!source) return false;
+    /** Folds `sourceId` into `targetId`: the lists are unioned, history follows, the source goes. */
+    mergeMonsters: (sourceId: number, targetId: number, mergedDescription?: string): boolean => {
+        const source = getById<BestiaryEntry>('bestiary', sourceId);
+        const target = getById<BestiaryEntry>('bestiary', targetId);
+        if (!source || !target || source.id === target.id) return false;
 
         db.transaction(() => {
-            // If the target already exists, merge the data into it and delete the source
-            // But careful: there can be MULTIPLE rows for oldName (different sessions).
-
-            // 1. Rename ALL rows of oldName to newName
-            //    This may cause UNIQUE conflicts if newName already exists in the same session.
-
-            const sources = db.prepare(`SELECT * FROM bestiary WHERE campaign_id = ? AND lower(name) = lower(?)`).all(campaignId, oldName) as BestiaryEntry[];
-            const sourceIds = sources.map(s => s.id);
-
-            for (const s of sources) {
-                // For each source entry, check whether a target entry already exists for the same session
-                const conflict = db.prepare(`
-                    SELECT id, abilities, weaknesses, resistances, description, notes 
-                    FROM bestiary 
-                    WHERE campaign_id = ? AND lower(name) = lower(?) AND session_id = ?
-                `).get(campaignId, newName, s.session_id) as BestiaryEntry | undefined;
-
-                if (conflict) {
-                    // Smart merge of the data
-                    const newAbil = mergeJsonArrays(conflict.abilities, s.abilities);
-                    const newWeak = mergeJsonArrays(conflict.weaknesses, s.weaknesses);
-                    const newRes = mergeJsonArrays(conflict.resistances, s.resistances);
-                    const newDesc = mergedDescription || (conflict.description ? conflict.description : s.description);
-                    const newNotes = (conflict.notes || '') + '\n' + (s.notes || '');
-
-                    db.prepare(`
-                        UPDATE bestiary 
-                        SET abilities = ?, weaknesses = ?, resistances = ?, description = ?, notes = ?
-                        WHERE id = ?
-                    `).run(newAbil, newWeak, newRes, newDesc, newNotes, conflict.id);
-
-                    // Delete the source, now merged
-                    db.prepare(`DELETE FROM bestiary WHERE id = ?`).run(s.id);
-                } else {
-                    // No conflict for this session: simply rename
-                    db.prepare(`UPDATE bestiary SET name = ? WHERE id = ?`).run(newName, s.id);
-                    // If there is a merged description, use it
-                    if (mergedDescription) {
-                        db.prepare(`UPDATE bestiary SET description = ? WHERE id = ?`).run(mergedDescription, s.id);
-                    }
-                }
-            }
-
-            // Move history (name + entity_id → the target's canonical id, the way
-            // getHistoryByEntity will resolve it; also covers the ids of deleted sources)
-            const targetId = resolveEntityId('bestiary', 'name', campaignId, newName);
-            const idPlaceholders = sourceIds.map(() => '?').join(',');
             db.prepare(`
-                UPDATE bestiary_history
-                SET monster_name = ?, entity_id = ?
-                WHERE campaign_id = ?
-                  AND (entity_id IN (${idPlaceholders || 'NULL'})
-                       OR (entity_id IS NULL AND lower(monster_name) = lower(?)))
-            `).run(newName, targetId, campaignId, ...sourceIds, oldName);
+                UPDATE bestiary
+                SET abilities = ?, weaknesses = ?, resistances = ?, description = ?, notes = ?, rag_sync_needed = 1
+                WHERE id = ?
+            `).run(
+                mergeJsonArrays(target.abilities, source.abilities),
+                mergeJsonArrays(target.weaknesses, source.weaknesses),
+                mergeJsonArrays(target.resistances, source.resistances),
+                mergedDescription || target.description || source.description,
+                [target.notes, source.notes].filter(Boolean).join('\n') || null,
+                target.id,
+            );
+            db.prepare('UPDATE bestiary_history SET monster_name = ?, entity_id = ? WHERE entity_id = ?')
+                .run(target.name, target.id, source.id);
+            db.prepare('DELETE FROM bestiary WHERE id = ?').run(source.id);
         })();
-
-        console.log(`[Bestiary] 🔀 Merged: ${oldName} -> ${newName}`);
+        console.log(`[Bestiary] 🔀 Merged: ${source.name} -> ${target.name}`);
         return true;
     },
 
     // Returns the unique entries (by name), taking the most recent one.
     // The GROUP BY name must be passed to the count as well, otherwise the total counts
     // duplicate rows and pagination promises pages that do not exist.
-    listMonsters: (campaignId: number, limit: number = 20, offset: number = 0, opts: ListOptions = {}): BestiaryEntry[] =>
+    listMonsters: (campaignId: number, limit: number = NO_LIMIT, offset: number = 0, opts: ListOptions = {}): BestiaryEntry[] =>
         listEntities<BestiaryEntry>(
             'bestiary',
             'id, short_id, name, status, MAX(last_seen) as last_seen, session_id',
@@ -221,45 +179,22 @@ export const bestiaryRepository = {
         `).all(sessionId) as BestiaryEntry[];
     },
 
-    addBestiaryEvent: (campaignId: number, name: string, sessionId: string, description: string, type: string, isManual: boolean = false, timestamp?: number) => {
-        const entityId = resolveEntityId('bestiary', 'name', campaignId, name);
+    addBestiaryEvent: (monsterId: number, sessionId: string, description: string, type: string, isManual: boolean = false, timestamp?: number) => {
         db.prepare(`
-            INSERT INTO bestiary_history (campaign_id, monster_name, session_id, description, event_type, timestamp, is_manual, entity_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(campaignId, name, sessionId, description, type, timestamp || Date.now(), isManual ? 1 : 0, entityId);
+            INSERT INTO bestiary_history (campaign_id, entity_id, monster_name, session_id, description, event_type, timestamp, is_manual)
+            SELECT campaign_id, id, name, ?, ?, ?, ?, ? FROM bestiary WHERE id = ?
+        `).run(sessionId || null, description, type, timestamp || Date.now(), isManual ? 1 : 0, monsterId);
     },
 
-    getBestiaryHistory: (campaignId: number, name: string): any[] => {
-        return getHistoryByEntity('bestiary_history', 'monster_name', 'bestiary', 'name', campaignId, name);
-    },
+    getBestiaryHistory: (monsterId: number): any[] => historyOf('bestiary', monsterId),
 
-    updateBestiaryDescription: (campaignId: number, name: string, description: string) => {
-        // Update the main description (and sets dirty = 0 because this comes from bio generator?)
-        // Actually BioGenerator usually sets dirty=1 to trigger RAG sync.
-        // Let's stick to pattern: Update Desc -> Dirty=1 -> RAG Sync -> Dirty=0.
-        db.prepare(`
-            UPDATE bestiary 
-            SET description = ?, rag_sync_needed = 1
-            WHERE campaign_id = ? AND lower(name) = lower(?)
-        `).run(description, campaignId, name);
-        // Note: Bestiary rows are PER SESSION in the current design (unique idx on session_id).
-        // If we want a GLOBAL description, we should update ALL rows for that monster? 
-        // OR we should have a "Canonical" entry with session_id = NULL?
-        // The implementation plan implies a global entity.
-        // Current Bestiary schema: unique per session.
-        // `getMonsterByName` gets the MOST RECENT.
-        // If we update description, we probably want to update the MOST RECENT one or all?
-        // Let's update ALL for now to keep them consistent, or just the latest?
-        // Updating all is safer for "Knowledge".
-        db.prepare(`
-            UPDATE bestiary 
-            SET description = ?, rag_sync_needed = 1
-            WHERE campaign_id = ? AND lower(name) = lower(?)
-        `).run(description, campaignId, name);
-    },
-
-    markBestiaryDirty: (campaignId: number, name: string) => {
-        db.prepare('UPDATE bestiary SET rag_sync_needed = 1 WHERE campaign_id = ? AND lower(name) = lower(?)').run(campaignId, name);
+    updateBestiaryDescription: (id: number, description: string) => {
+        // "AND is_manual = 0" is the guarantee, not the convention: every caller of this helper is
+        // the AI bio pipeline, and a row the DM wrote by hand must survive regeneration even when a
+        // future call site forgets to check first. (A second, unguarded UPDATE used to follow and
+        // overwrote it anyway.)
+        db.prepare('UPDATE bestiary SET description = ?, rag_sync_needed = 1 WHERE id = ? AND is_manual = 0')
+            .run(description, id);
     },
 
     getDirtyBestiaryEntries: (campaignId: number): BestiaryEntry[] => {
@@ -267,22 +202,16 @@ export const bestiaryRepository = {
         return db.prepare('SELECT * FROM bestiary WHERE campaign_id = ? AND rag_sync_needed = 1 GROUP BY name').all(campaignId) as BestiaryEntry[];
     },
 
-    clearBestiaryDirtyFlag: (campaignId: number, name: string) => {
-        db.prepare('UPDATE bestiary SET rag_sync_needed = 0 WHERE campaign_id = ? AND lower(name) = lower(?)').run(campaignId, name);
-    },
+    clearBestiaryDirtyFlag: (id: number): void => clearDirty('bestiary', id),
 
-    deleteMonster: (campaignId: number, name: string): boolean => {
-        const res = db.prepare('DELETE FROM bestiary WHERE campaign_id = ? AND lower(name) = lower(?)').run(campaignId, name);
-        // Also delete history?
-        if (res.changes > 0) {
-            db.prepare('DELETE FROM bestiary_history WHERE campaign_id = ? AND lower(monster_name) = lower(?)').run(campaignId, name);
-        }
-        return res.changes > 0;
-    },
+    deleteMonster: (id: number): boolean => db.transaction(() => {
+        db.prepare('DELETE FROM bestiary_history WHERE entity_id = ?').run(id);
+        return db.prepare('DELETE FROM bestiary WHERE id = ?').run(id).changes > 0;
+    })(),
 
+    /** A rename refuses a name another monster has: two become one only through a merge. */
     updateBestiaryFields: (
-        campaignId: number,
-        name: string,
+        id: number,
         fields: Partial<{
             status: string;
             description: string;
@@ -293,9 +222,13 @@ export const bestiaryRepository = {
             name: string;
         }>,
         isManual: boolean = false
-    ): boolean => {
-        const monster = bestiaryRepository.getMonsterByName(campaignId, name);
+    ): boolean => db.transaction((): boolean => {
+        const monster = getById<BestiaryEntry>('bestiary', id);
         if (!monster) return false;
+        if (fields.name !== undefined) {
+            const other = findByName<BestiaryEntry>('bestiary', monster.campaign_id, [fields.name]);
+            if (other && other.id !== id) throw new EntityNameConflictError('bestiary', fields.name);
+        }
 
         const updates: string[] = [];
         const params: any = { id: monster.id };
@@ -340,9 +273,7 @@ export const bestiaryRepository = {
             updates.push('manual_description = $description');
         }
 
-        // Note: this updates the MOST RECENT entry found by getMonsterByName if they are per session.
-        // In this system, bestiary entries are somewhat per-session but grouped.
         db.prepare(`UPDATE bestiary SET ${updates.join(', ')} WHERE id = $id`).run(params);
         return true;
-    }
+    }).immediate()
 };

@@ -32,6 +32,10 @@ export interface ReconcilerSpec<T> {
     confirmSemanticPrompt(newName: string, newDesc: string, candName: string, candDesc: string): string;
     /** true (monster): passes the description as context to the confirmation on the name. */
     passDescriptionToNameConfirm?: boolean;
+    /** The entity's public short id, when it has one — the answer, not a hint. */
+    getShortId?(entity: T): string | null | undefined;
+    /** Aliases already recorded for this entity, as facts a person or a past merge established. */
+    getAliases?(entity: T): string[];
 }
 
 export interface ReconcileMatch<T> {
@@ -47,13 +51,42 @@ export function createNameReconciler<T>(spec: ReconcilerSpec<T>) {
     return async function reconcileName(
         campaignId: number,
         newName: string,
-        newDescription: string = ''
+        newDescription: string = '',
+        declaredId?: string | null
     ): Promise<ReconcileMatch<T> | null> {
         const existingEntities = spec.listEntities(campaignId);
         if (existingEntities.length === 0) return null;
 
         const newNameLower = newName.toLowerCase().trim();
         const newNameClean = stripPrefix(newNameLower);
+
+        // 0a. The short id the model was handed in the roster and gave back.
+        //
+        // This is not evidence to weigh, it is the identifier: the roster the Analyst reads lists
+        // every entity with its `[ID: xxxxx]` and the output schema asks for it back. Reconciling
+        // by name anyway meant asking a model whether "Trillo" is "Trillo" while holding `98see`,
+        // and paying for the chance it answers no — which splits one character into two.
+        if (declaredId && spec.getShortId) {
+            const byId = existingEntities.find(e => spec.getShortId!(e) === declaredId);
+            if (byId) {
+                console.log(`[${spec.label}] 🆔 "${newName}" → "${spec.getName(byId)}" via short id ${declaredId}`);
+                return { canonicalName: spec.getName(byId), existing: byId };
+            }
+        }
+
+        // 0b. An alias already on file.
+        //
+        // An alias is a settled fact — a person wrote it, or a previous reconciliation confirmed
+        // it. `Vierre` has `Pierre` and `Pier`; `Mangiatrice di Farfalle` has `Entità
+        // mangia-farfalle`. Asking a model to re-decide that replaces a certainty with a guess.
+        if (spec.getAliases) {
+            const byAlias = existingEntities.find(e =>
+                spec.getAliases!(e).some(alias => alias.toLowerCase().trim() === newNameLower));
+            if (byAlias) {
+                console.log(`[${spec.label}] 🏷️ "${newName}" → "${spec.getName(byAlias)}" via alias registrato`);
+                return { canonicalName: spec.getName(byAlias), existing: byAlias };
+            }
+        }
 
         // 1. Match esatto (case-insensitive)
         const exactMatch = existingEntities.find(e => spec.getName(e).toLowerCase() === newNameLower);

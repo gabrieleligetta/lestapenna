@@ -3,55 +3,43 @@
  * Single card builder + shared batch loop (see entitySync.ts).
  */
 
-import { getQuestByTitle, clearQuestDirtyFlag, getDirtyQuests, getQuestHistory } from '../../db';
+import { getQuest, clearQuestDirtyFlag, getDirtyQuests, getQuestHistory } from '../../db';
 import { questRepository } from '../../db/repositories/QuestRepository';
 import { ingestEntitySnapshot } from '../rag';
-import { generateBio } from '../bio';
-import { syncDirtyInBatches, formatHistoryEvents, RAG_PRIORITY_FOOTER } from './entitySync';
+import { syncDirtyInBatches, formatHistoryEvents, manualBioOverride, RAG_PRIORITY_FOOTER } from './entitySync';
+import { logger } from '../../utils/logger';
+
+const log = logger('Sync/Quest');
+import { officialQuestHeader } from '../rag/cardHeaders';
+import { createEntityRef } from '../../db/utils';
 
 function buildQuestRagContent(quest: any, bio: string): string {
-    let ragContent = `[[SCHEDA MISSIONE UFFICIALE: ${quest.title}]]\n`;
-    ragContent += `TIPO: ${quest.type || 'MAJOR'}\n`;
-    ragContent += `STATO: ${quest.status}\n`;
-    if (bio) ragContent += `DIARIO COMPLETO: ${bio}\n`;
+    let ragContent = `${officialQuestHeader(quest.title)}\n`;
+    ragContent += `TYPE: ${quest.type || 'MAJOR'}\n`;
+    ragContent += `STATUS: ${quest.status}\n`;
+    if (bio) ragContent += `FULL JOURNAL: ${bio}\n`;
     return ragContent + RAG_PRIORITY_FOOTER;
 }
 
-async function ingestQuest(campaignId: number, quest: any, bio: string): Promise<void> {
-    await ingestEntitySnapshot(campaignId, 'QUEST_UPDATE', buildQuestRagContent(quest, bio), [], 'QUEST');
-    clearQuestDirtyFlag(campaignId, quest.title);
+/** Writes the card and lowers the flag, and lowers it only if the card was written. */
+async function ingestQuest(campaignId: number, quest: any, bio: string): Promise<boolean> {
+    const written = await ingestEntitySnapshot(campaignId, 'QUEST_UPDATE', buildQuestRagContent(quest, bio), [],
+        undefined, createEntityRef('quest', quest.id));
+    if (written) clearQuestDirtyFlag(quest.id);
+    return written;
 }
 
 /**
- * Syncs a single quest into the RAG (with bio regeneration).
+ * The quest's card, written from what is already stored.
+ *
+ * No model is asked anything, which is what makes it usable on a rename and on a hand-written
+ * edit: the name or the words change, and the words are already there. Same shape as
+ * `rebuildAtlasCard` and `rebuildNpcCard`, which the rename cascade already uses.
  */
-export async function syncQuestEntryIfNeeded(
-    campaignId: number,
-    questTitle: string,
-    force: boolean = false
-): Promise<void> {
-    const quest = getQuestByTitle(campaignId, questTitle);
-    if (!quest) return;
-
-    const needsSync = (quest as any).rag_sync_needed === 1;
-    if (!force && !needsSync) return;
-
-    console.log(`[Sync] Avvio sync Quest per ${questTitle}...`);
-
-    const history = getQuestHistory(campaignId, questTitle)
-        .map((h: any) => ({ description: h.description, event_type: h.event_type }));
-
-    // generateBio already persists the description (see bio.ts, QUEST branch)
-    const newBio = await generateBio('QUEST', {
-        campaignId,
-        name: questTitle,
-        role: quest.status,
-        currentDesc: quest.description || '',
-        manualDescription: (quest as any).manual_description || undefined
-    }, history);
-
-    await ingestQuest(campaignId, quest, newBio);
-    console.log(`[Sync] Quest ${questTitle} sincronizzata.`);
+export async function rebuildQuestCard(campaignId: number, questId: number): Promise<boolean> {
+    const quest = getQuest(questId);
+    if (!quest) return false;
+    return ingestQuest(campaignId, quest, quest.description ?? '');
 }
 
 /**
@@ -59,9 +47,14 @@ export async function syncQuestEntryIfNeeded(
  */
 export async function syncAllDirtyQuests(campaignId: number): Promise<number> {
     const dirty = getDirtyQuests(campaignId);
-    if (dirty.length === 0) return 0;
+    if (dirty.length === 0) {
+        log.info(`Campaign ${campaignId}: no quest is waiting.`);
+        return 0;
+    }
 
-    console.log(`[Sync] 📥 Inizio sync per ${dirty.length} quest...`);
+    log.info(`Campaign ${campaignId}: ${dirty.length} quests to sync`, {
+        entities: dirty.map((q: any) => q.title).join(', '),
+    });
 
     return syncDirtyInBatches(dirty, 'QUEST',
         (q: any) => ({
@@ -72,14 +65,13 @@ export async function syncAllDirtyQuests(campaignId: number): Promise<number> {
                 role: q.status,
                 campaignId,
                 currentDesc: q.description || '',
-                manualDescription: q.manual_description || undefined
+                manualDescription: manualBioOverride(q) ?? undefined,
             },
-            history: formatHistoryEvents(getQuestHistory(campaignId, q.title) as any)
+            history: formatHistoryEvents(getQuestHistory(q.id) as any)
         }),
         async (q: any, newBio: string) => {
-            questRepository.updateQuestDescription(campaignId, q.title, newBio);
+            questRepository.updateQuestDescription(q.id, newBio);
             await ingestQuest(campaignId, q, newBio);
-            console.log(`[Sync] ✅ Quest ${q.title} sincronizzata.`);
         }
     );
 }

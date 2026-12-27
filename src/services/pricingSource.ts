@@ -2,8 +2,8 @@ import type { AIProvider } from '../config';
 import { resolvePricing, type ModelPricing } from '../monitor/costs';
 import { catalogPricing, imagePricePerImage } from '../bard/ai/modelCatalog';
 import { tenantAiSettingsRepository } from '../db/repositories/TenantAiSettingsRepository';
-import type { TenantAiSettings } from '../bard/ai/resolver';
-import type { AiScope } from '../bard/ai/types';
+import { serviceTierFor, type TenantAiSettings } from '../bard/ai/resolver';
+import type { AiScope, ServiceTier } from '../bard/ai/types';
 
 /**
  * Where the price we show comes from, and whether it is a price at all.
@@ -39,7 +39,16 @@ export type PricingSource =
     | 'tenant_override'
     /** Runs on the table's own hardware: zero is the truth. */
     | 'free'
-    /** Flat plan: the marginal cost is zero, but there is a quota being spent. */
+    /**
+     * Flat plan: the marginal cost is zero, but there is a quota being spent.
+     *
+     * Nothing produces this today. It was Ollama Cloud's, and that provider is
+     * gone — a `:cloud` model now reaches the same plan through the table's own
+     * node, and what that plan costs is a monthly bill nobody here can
+     * apportion per token, so it is reported as `free` along with the rest of
+     * Ollama. The category stays because the distinction is real and the next
+     * provider on a flat plan will need it; it is simply unused.
+     */
     | 'subscription'
     /** Non conosciamo la tariffa. **Non** è zero. */
     | 'unknown';
@@ -55,6 +64,16 @@ export interface ResolvedPricing {
      * the catalogue, which `imageCostUsdFor` consults on its own.
      */
     perImageUsd?: number | null;
+    /**
+     * The capacity tier the request will actually go out on, when it is one we price.
+     *
+     * It rides here rather than being an argument at every call site because it *was*
+     * an argument, and not one of the ten callers passed it: every row in
+     * `ai_usage_log`, every session estimate and the whole cost breakdown stated the
+     * standard rate for requests already leaving at half it. A figure nobody can
+     * forget to pass is the only kind that stays true.
+     */
+    tier?: ServiceTier;
 }
 
 /** Rates declared by the table, by exact model or by prefix. */
@@ -75,10 +94,15 @@ export interface TenantPricingOverride {
     perImageUsd?: number;
 }
 
-/** Providers that bill on a flat plan rather than per use. */
-const SUBSCRIPTION_PROVIDERS: AIProvider[] = ['ollama-cloud'];
-
-/** Providers that run on the hardware of whoever uses them. */
+/**
+ * Providers that cost the table nothing per use.
+ *
+ * Ollama is one of two things and both land here: the model runs on their own
+ * GPU, or their node forwards it to Ollama's cloud on a flat monthly plan. The
+ * second is not free in the world, but it is not measured per token and it is
+ * not ours to apportion — a figure derived from tokens would match no line on
+ * their bill. Zero, and the token counts stay true.
+ */
 const LOCAL_PROVIDERS: AIProvider[] = ['ollama'];
 
 function overridesFor(scope: AiScope | undefined): TenantPricingOverride[] {
@@ -110,6 +134,13 @@ export function resolvePricingFor(
     model: string,
     scope?: AiScope,
 ): ResolvedPricing {
+    // Only on the rates we looked up. A table that declared its own rate declared what
+    // it pays — applying a capacity multiplier on top would bill its tier twice.
+    // And only on what carries the field: Gemini, embeddings excluded.
+    const tier = scope && provider === 'gemini' && !model.includes('embedding')
+        ? serviceTierFor(scope)
+        : undefined;
+
     const override = matchOverride(overridesFor(scope), model);
     if (override) {
         return {
@@ -127,19 +158,11 @@ export function resolvePricingFor(
         return { source: 'free', pricing: { input: 0, output: 0, cachedInput: 0 } };
     }
 
-    if (SUBSCRIPTION_PROVIDERS.includes(provider)) {
-        // No euro figure derived from the tokens: that plan does not measure tokens but
-        // GPU-time, and amortizing the subscription would produce a figure matching
-        // no transaction at all. Usage is told in tokens, which stay true
-        // information.
-        return { source: 'subscription', pricing: null };
-    }
-
     // The catalogue first: it knows models released after the committed table
     // was last edited, which is precisely the case where that table answers
     // `unknown` for something whose price is perfectly public.
     const listed = catalogPricing(model) ?? resolvePricing(model);
-    if (listed) return { source: 'builtin', pricing: listed };
+    if (listed) return { source: 'builtin', pricing: listed, tier };
 
     /*
      * An image model has no per-token rate to find, and that is not the same as
@@ -153,13 +176,47 @@ export function resolvePricingFor(
      * one travels in its own field.
      */
     const perImage = imagePricePerImage(model);
-    if (perImage !== null) return { source: 'builtin', pricing: null, perImageUsd: perImage };
+    if (perImage !== null) return { source: 'builtin', pricing: null, perImageUsd: perImage, tier };
 
     return { source: 'unknown', pricing: null };
 }
 
 /**
+ * What a service tier does to the bill.
+ *
+ * Google prices capacity, not just tokens: `flex` and `batch` are half the standard
+ * rate in exchange for minutes of latency and best-effort availability, `priority` is
+ * 1.8x for the lowest latency. The catalogue knows one price per model — the standard
+ * one — so the tier has to arrive here or the figure is wrong by up to 80%, on the
+ * table's own provider account, with nothing saying so.
+ */
+export const SERVICE_TIER_MULTIPLIER: Record<ServiceTier, number> = {
+    flex: 0.5,
+    standard: 1,
+    priority: 1.8,
+    batch: 0.5,
+};
+
+/**
+ * The multiplier for a tier: 1 when none was named, `null` when one was and we do
+ * not recognise it.
+ *
+ * The two absences are different and must not collapse. No tier means the request
+ * ran where every request has always run, at the standard rate. An unrecognised tier
+ * means Google has a price we have not learned — and answering `1` there would state
+ * a figure we have no basis for, which is the shape of the `0`-for-unknown bug this
+ * whole module exists to have stopped.
+ */
+export function serviceTierMultiplier(tier: ServiceTier | undefined): number | null {
+    if (tier === undefined) return 1;
+    return SERVICE_TIER_MULTIPLIER[tier] ?? null;
+}
+
+/**
  * Cost in USD, or `null` when it cannot be stated.
+ *
+ * `tier` overrides the one `resolvePricingFor` already put on `resolved`; leave it
+ * out and the resolved one is used, which is what every caller wants.
  *
  * `null` and `0` are different answers and have to stay different all the way to
  * the UI: `calculateCost` returned zero for an unknown model, that is, it answered
@@ -168,12 +225,26 @@ export function resolvePricingFor(
 export function costUsdFor(
     resolved: ResolvedPricing,
     usage: { input: number; output: number; cached?: number },
+    tier?: ServiceTier,
 ): number | null {
     if (!resolved.pricing) return null;
+    const multiplier = serviceTierMultiplier(tier ?? resolved.tier);
+    if (multiplier === null) return null;
     const { input, output, cachedInput } = resolved.pricing;
-    return (usage.input / 1_000_000) * input
+    // `cached` is a SUBSET of `input`, not an addition to it: every provider reports the cached
+    // portion inside its prompt token count (Gemini's `cachedContentTokenCount` within
+    // `promptTokenCount`, OpenAI's `prompt_tokens_details.cached_tokens` within `prompt_tokens`).
+    // Measured, not assumed — a probe against the live API returned `prompt=35214` with
+    // `cached=35201` for a question worth thirteen tokens.
+    //
+    // Adding the two therefore billed every cached token twice: once at the full rate and again
+    // at the discounted one, which is worse than merely wrong. It inverted the sign of the thing
+    // it was measuring — a phase that read 75.066 of its 76.404 input tokens from cache was
+    // reported as having got *more expensive*, so the cheaper run looked like the dearer one.
+    const fresh = Math.max(0, usage.input - (usage.cached ?? 0));
+    return ((fresh / 1_000_000) * input
         + (usage.output / 1_000_000) * output
-        + ((usage.cached ?? 0) / 1_000_000) * cachedInput;
+        + ((usage.cached ?? 0) / 1_000_000) * cachedInput) * multiplier;
 }
 
 /**
@@ -191,10 +262,13 @@ export function imageCostUsdFor(
     resolved: ResolvedPricing,
     model: string,
     images: number,
+    tier?: ServiceTier,
 ): number | null {
     const perImage = resolved.perImageUsd ?? imagePricePerImage(model);
     if (perImage === null) return null;
-    return perImage * images;
+    const multiplier = serviceTierMultiplier(tier ?? resolved.tier);
+    if (multiplier === null) return null;
+    return perImage * images * multiplier;
 }
 
 /** True when the figure shown is a figure and not an absence. */
